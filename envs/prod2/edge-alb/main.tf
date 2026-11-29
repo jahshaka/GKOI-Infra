@@ -905,7 +905,12 @@ resource "aws_lb_listener_rule" "cms_forbidden" {
 # everything else (admin, auth incl. the one-shot register, devices, /me) 404. The CMS (and the engine pilot) used a
 # PRIVATE listener (172.26.7.222:3210) open to the site box only. Here: the public paths for everyone, every other path
 # only from var.cms_source_cidrs (the NAT every ECS task leaves by), else 404.
-# (cdn.gkoi.com's /thumbs/* behaviour uses files.gkoi.com as its origin — /thumbs/* is public on purpose.)
+# 1.1.8 (P7): the public list is the REBUILT file server's (variables.tf fm_public_paths: health, /api/v2/assets[/*],
+# /api/v2/publish/*, /public/*, /web/*); /api/v1/app/* and /thumbs/* are gone (cdn.gkoi.com's /thumbs/* is retired).
+# What the ALB can NOT copy from fm-proxy.conf.example: its raw-URI guard (400 on a dot segment, an encoded `.` / `/`
+# or `//`). The ALB has no raw-URI condition (and, as the ALB documentation lists them, `%` is not a path-pattern
+# character — not re-checked against AWS here); the private doors behind it carry their own credential (the site's
+# signed note on /api/v2/admin/**, a password + TOTP session on /ops/**).
 resource "aws_lb_listener_rule" "files_public" {
   for_each     = local.fm_public_path_groups
   listener_arn = aws_lb_listener.https.arn

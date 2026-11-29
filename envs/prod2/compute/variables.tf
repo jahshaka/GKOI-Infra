@@ -145,6 +145,8 @@ variable "secrets" {
       "COMMERCE_PAYOUT_KEY",
       "RATE_LIMIT_REDIS_URL",
       "SMTP_PASS",
+      "APP_SYNC_SECRET",          # 1.1.8 P7: seals the site's sync signing keys (kernel config.ts; unset = every sync 503 sync_signing_unavailable)
+      "FILES_CLIENT_KEYS_SECRET", # 1.1.8 P7: seals the file server's client pull keys the site holds (packages/files env.ts)
     ]
     engine = [
       "POSTGRES_APP_PASSWORD",
@@ -159,6 +161,7 @@ variable "secrets" {
       "TWITCH_CLIENT_SECRET",
       "GOOGLE_CLIENT_SECRET",
       "KICK_CLIENT_SECRET",
+      "CONTROL_TOKEN_KEY", # 1.1.8 P7: the grant's control token key — the api AND the migrator refuse to boot without it in gateway mode
     ]
     fm = [
       "POSTGRES_APP_PASSWORD",
@@ -195,6 +198,9 @@ variable "cms_server_secret_env" {
     RATE_LIMIT_REDIS_URL  = "cms/RATE_LIMIT_REDIS_URL"
     GATEWAY_SHARED_SECRET = "engine/GATEWAY_SHARED_SECRET"
     FILES_SHARED_SECRET   = "fm/GATEWAY_SHARED_SECRET"
+    # 1.1.8 P7. A secret that is not in this map never reaches the container (the dev box's explicit-env trap).
+    APP_SYNC_SECRET          = "cms/APP_SYNC_SECRET"
+    FILES_CLIENT_KEYS_SECRET = "cms/FILES_CLIENT_KEYS_SECRET"
   }
 }
 
@@ -218,6 +224,9 @@ variable "engine_secret_env" {
     MK_POOL_READ_SECRET   = "engine/MK_POOL_READ_SECRET"
     MK_POOL_API_PASS      = "engine/MK_POOL_API_PASS"
     PREVIEW_TOKEN_KEY     = "engine/PREVIEW_TOKEN_KEY"
+    # 1.1.8 P7 (engine config.ts: required when AUTH_MODE=gateway, >= 32 bytes). migrate.tf's engine-migrate is built
+    # from the same container (merge(local.engine_api, …)), so the migrator carries it too.
+    CONTROL_TOKEN_KEY = "engine/CONTROL_TOKEN_KEY"
   }
 }
 
@@ -306,6 +315,21 @@ variable "fm_env" {
   description = "fm-api, fm-worker and the FM migrator share it."
   type        = map(string)
   default     = {}
+}
+
+# 1.1.8 P7: the file server's ops console bootstrap (filemanager apps/api/src/config.ts BOOTSTRAP_ADMIN_EMAIL): the ONLY
+# address POST /ops/auth/bootstrap accepts, once, while there is no ops admin. null (the default) = the key is NOT set
+# = bootstrap closed (404 bootstrap_not_configured). Never "" — the FM's schema reads "" as an invalid address and the
+# api refuses to boot — so the validation refuses it. Set inside the stop (runbook §4.1a step 5); no address is
+# committed as a default.
+variable "fm_bootstrap_admin_email" {
+  description = "BOOTSTRAP_ADMIN_EMAIL of fm-api / fm-worker / the FM migrator; null = unset (bootstrap closed)."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.fm_bootstrap_admin_email == null || can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.fm_bootstrap_admin_email))
+    error_message = "fm_bootstrap_admin_email: null or one e-mail address (never \"\": the file server refuses to boot on an empty value)."
+  }
 }
 
 # =================================================================================================================

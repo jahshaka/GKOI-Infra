@@ -94,6 +94,8 @@ locals {
   vod_buckets = var.rehearsal ? [local.engine_bucket] : distinct(concat([var.engine_vod_bucket], var.engine_extra_vod_buckets))
   # Rehearsal: no right on the live vod.gkoi.com distribution.
   vod_distribution_ids = var.rehearsal ? [] : var.engine_cloudfront_distribution_ids
+  # 1.1.8 P7: the archive bucket's ARN (null in rehearsal mode or before data has it — the preflight refuses the latter).
+  engine_archive_arn = var.rehearsal || local.vod_archive_bucket == null ? null : "arn:aws:s3:::${local.vod_archive_bucket}"
 }
 
 resource "aws_iam_role" "task" {
@@ -162,6 +164,24 @@ data "aws_iam_policy_document" "engine" {
       "s3:ListMultipartUploadParts",
     ]
     resources = [for b in local.vod_buckets : "arn:aws:s3:::${b}/*"]
+  }
+  # 1.1.8 P7: the private archive of deleted recordings (the worker's server-side copy in and out, its list, the erase;
+  # the api's reads). Absent in rehearsal mode (no VOD_ARCHIVE_BUCKET then) and until the data stack has the bucket.
+  dynamic "statement" {
+    for_each = local.engine_archive_arn == null ? [] : [1]
+    content {
+      sid       = "VodArchiveBucket"
+      actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
+      resources = [local.engine_archive_arn]
+    }
+  }
+  dynamic "statement" {
+    for_each = local.engine_archive_arn == null ? [] : [1]
+    content {
+      sid       = "VodArchiveObjects"
+      actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+      resources = ["${local.engine_archive_arn}/*"]
+    }
   }
   dynamic "statement" {
     for_each = length(local.vod_distribution_ids) > 0 ? [1] : []

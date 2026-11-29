@@ -205,9 +205,39 @@ variable "apex_redirect" {
 }
 
 variable "fm_public_paths" {
-  description = "files.gkoi.com paths open to everyone (prod's public file-manager listener). Every other path: cms_source_cidrs only, else 404."
+  description = <<-EOT
+    files.gkoi.com paths open to everyone — the rebuilt file server's public locations (1.1.8 P7; filemanager
+    infra/nginx/fm-proxy.conf.example): the health pair, the pull API (/api/v2/assets + /api/v2/assets/*), the publish
+    API (/api/v2/publish/*), the public media copies (/public/*) and a browser client's plain-gated files (/web/*).
+    Every other path: cms_source_cidrs only, else 404 — so /api/v2/admin/* (the site's signed note) and /ops/* (the ops
+    console) stay private. ALB path patterns: `*` matches any characters INCLUDING `/`, case-sensitive, the whole path.
+    The old file manager's /api/v1/app/* and /thumbs/* were dropped with 1.1.8 (cdn.gkoi.com's /thumbs/* is retired).
+  EOT
   type        = list(string)
-  default     = ["/api/v1/app/*", "/thumbs/*", "/api/v1/healthz", "/api/v1/readyz"]
+  default = [
+    "/api/v1/healthz",
+    "/api/v1/readyz",
+    "/api/v2/assets",
+    "/api/v2/assets/*",
+    "/api/v2/publish/*",
+    "/public/*",
+    "/web/*",
+  ]
+  validation {
+    # 3 paths per rule (main.tf fm_public_path_groups), priorities 300–318: rule 319 (publishers) must stay above them.
+    condition     = length(var.fm_public_paths) >= 1 && length(var.fm_public_paths) <= 57 && alltrue([for p in var.fm_public_paths : startswith(p, "/") && length(p) <= 128])
+    error_message = "fm_public_paths: 1–57 patterns, each starting with / and at most 128 characters."
+  }
+  validation {
+    # No public pattern may match a private door — tested against sample paths, with `*` / `?` as the ALB reads them.
+    condition = alltrue(flatten([
+      for p in var.fm_public_paths : [
+        for probe in ["/api/v2/admin", "/api/v2/admin/clients", "/ops", "/ops/auth/bootstrap", "/api/v1/admin/assets"] :
+        !can(regex("^${replace(replace(replace(replace(replace(p, ".", "\\."), "+", "\\+"), "$", "\\$"), "?", "."), "*", ".*")}$", probe))
+      ]
+    ]))
+    error_message = "fm_public_paths: a pattern matches a private path (/api/v2/admin/*, /ops/*, /api/v1/admin/*) — those stay behind cms_source_cidrs."
+  }
 }
 
 variable "create_engine_internal_alb" {

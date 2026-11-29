@@ -132,7 +132,13 @@ locals {
   # engine never invalidates the live distribution. Merged over the defaults, under var.engine_env.
   rehearsal_engine_env = var.rehearsal ? { CDN_DOWNLOAD_BASE = "", CDN_DISTRIBUTION_ID = "" } : {}
   # var.engine_env is merged last: in rehearsal mode it must not bring a bucket or the CDN back.
-  rehearsal_env_conflicts = var.rehearsal ? sort([for k in ["S3_BUCKET", "VOD_BUCKETS", "CDN_DOWNLOAD_BASE", "CDN_DISTRIBUTION_ID"] : k if contains(keys(var.engine_env), k)]) : []
+  rehearsal_env_conflicts = var.rehearsal ? sort([for k in ["S3_BUCKET", "VOD_BUCKETS", "CDN_DOWNLOAD_BASE", "CDN_DISTRIBUTION_ID", "VOD_ARCHIVE_BUCKET"] : k if contains(keys(var.engine_env), k)]) : []
+
+  # 1.1.8 P7 — the private archive of deleted recordings (data stack, vod-archive-bucket.tf; null until data is applied
+  # with it). VOD_ARCHIVE_BUCKET on the api + worker (+ the migrator: one engine env) and the task roles' grants. Not in
+  # rehearsal mode: the scratch engine archives state-only and its roles never reach the live archive.
+  vod_archive_bucket = try(local.data.vod_archive_bucket.name, null)
+  engine_archive_env = var.rehearsal ? {} : { VOD_ARCHIVE_BUCKET = coalesce(local.vod_archive_bucket, "UNRESOLVED-vod-archive-bucket") }
 
   # --- plain environment (computed base, then the variable maps on top) -------------------------------------
   cms_server_env = merge(
@@ -175,6 +181,7 @@ locals {
     local.default_engine_env,
     local.rehearsal_engine_env,
     local.ingest_engine_env,
+    local.engine_archive_env,
     var.engine_env,
   )
   # SPEC-ONE-INGEST-ADDRESS-V1 (1.1.8): empty at the defaults (the task definitions do not change).
@@ -207,6 +214,8 @@ locals {
       TRUSTED_PROXIES  = local.vpc_cidr # the ALB nodes
     },
     local.default_fm_env,
+    # 1.1.8 P7: absent (not "") while the variable is null — an empty value stops the FM's boot.
+    var.fm_bootstrap_admin_email == null ? {} : { BOOTSTRAP_ADMIN_EMAIL = var.fm_bootstrap_admin_email },
     var.fm_env,
   )
 
@@ -250,6 +259,10 @@ resource "terraform_data" "preflight" {
     precondition {
       condition     = !var.rehearsal || length(local.rehearsal_must_park) == 0
       error_message = "rehearsal = true runs the engine alone; these share the LIVE buckets and must stay in parked_services: ${join(", ", local.rehearsal_must_park)}."
+    }
+    precondition {
+      condition     = var.rehearsal || local.vod_archive_bucket != null
+      error_message = "The engine's VOD_ARCHIVE_BUCKET needs the data stack's archive bucket (output vod_archive_bucket): apply data first (1.1.8 P7)."
     }
     precondition {
       condition     = length(local.rehearsal_env_conflicts) == 0
