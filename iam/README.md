@@ -35,3 +35,19 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 # check from the dev box, after edge-alb created the secret (prints 0, no AccessDenied):
 gkoi-aws secretsmanager list-secret-version-ids --secret-id gkoi/prod2/edge/site-origin --query 'length(Versions)'
 ```
+
+- `gkoi-orchestrator-stats-bootstrap.json` — what the orchestrator needs to run the stats stack's ONE-OFF database
+  bootstrap (`envs/prod2/stats/README.md` "Apply order" step 5): `ssm:GetParameter` on
+  `/gkoi/prod2/stats/db-bootstrap-run-config`; `ecs:RunTask` on the `gkoi-prod2-stats-db-bootstrap` family only, only in
+  cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-stats-db-bootstrap` only (the task has NO task role,
+  so that is the one role to pass), only to ECS tasks; `ecs:DescribeTasks` in that cluster (the exit code);
+  `logs:GetLogEvents` on `/gkoi/prod2/ecs/stats-db-bootstrap` (its `@@BEGIN` … `@@END rc=0` lines). Nothing else — no
+  Secrets Manager (the task reads the RDS master + `gkoi/prod2/stats/DB_PASSWORD` itself, through its execution role),
+  no ECS Exec, no overrides needed. Attach it AFTER the stats stack's `stage = "full"` apply:
+
+```bash
+aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-stats-bootstrap \
+  --policy-document file://iam/gkoi-orchestrator-stats-bootstrap.json
+# check from the dev box (prints the run config JSON, no AccessDenied):
+gkoi-aws ssm get-parameter --name /gkoi/prod2/stats/db-bootstrap-run-config --query Parameter.Value --output text
+```
