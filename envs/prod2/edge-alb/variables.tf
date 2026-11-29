@@ -224,19 +224,26 @@ variable "fm_public_paths" {
     "/web/*",
   ]
   validation {
-    # 3 paths per rule (main.tf fm_public_path_groups), priorities 300–318: rule 319 (publishers) must stay above them.
-    condition     = length(var.fm_public_paths) >= 1 && length(var.fm_public_paths) <= 57 && alltrue([for p in var.fm_public_paths : startswith(p, "/") && length(p) <= 128])
-    error_message = "fm_public_paths: 1–57 patterns, each starting with / and at most 128 characters."
+    # 3 paths per rule (main.tf fm_public_path_groups), priorities 300–319: the private rule (320) must stay above them.
+    # Only the ALB's path-pattern characters (A–Z a–z 0–9 _ - . $ / ~ " ' @ : + & and the wildcards * ?).
+    condition     = length(var.fm_public_paths) >= 1 && length(var.fm_public_paths) <= 60 && alltrue([for p in var.fm_public_paths : length(p) <= 128 && can(regex("^/[A-Za-z0-9_.$/~\"'@:+&*?-]*$", p))])
+    error_message = "fm_public_paths: 1–60 patterns, each starting with /, at most 128 characters, only ALB path-pattern characters."
   }
   validation {
-    # No public pattern may match a private door — tested against sample paths, with `*` / `?` as the ALB reads them.
+    # A GUARANTEE, not a sample: an ALB pattern matches the whole path case-sensitively, so its literal prefix (the text
+    # before the first `*` or `?`) is a prefix of every path it matches. A pattern can match a path under a private
+    # prefix P only if (a) its literal prefix starts with P, or (b) its literal prefix is a PROPER prefix of P and a
+    # wildcard follows (a wildcard-free pattern matches only itself, which is then shorter than P). Both are refused.
+    # The regex here is fixed (never built from the input), so it cannot be invalid.
     condition = alltrue(flatten([
       for p in var.fm_public_paths : [
-        for probe in ["/api/v2/admin", "/api/v2/admin/clients", "/ops", "/ops/auth/bootstrap", "/api/v1/admin/assets"] :
-        !can(regex("^${replace(replace(replace(replace(replace(p, ".", "\\."), "+", "\\+"), "$", "\\$"), "?", "."), "*", ".*")}$", probe))
+        for priv in ["/ops", "/api/v2/admin", "/api/v1/admin"] : !(
+          startswith(regex("^[^*?]*", p), priv) ||
+          (length(regex("^[^*?]*", p)) < length(priv) && startswith(priv, regex("^[^*?]*", p)) && length(regex("^[^*?]*", p)) < length(p))
+        )
       ]
     ]))
-    error_message = "fm_public_paths: a pattern matches a private path (/api/v2/admin/*, /ops/*, /api/v1/admin/*) — those stay behind cms_source_cidrs."
+    error_message = "fm_public_paths: a pattern could match a private path (/ops…, /api/v2/admin…, /api/v1/admin…) — those stay behind cms_source_cidrs."
   }
 }
 
@@ -295,19 +302,4 @@ variable "engine_internal_idle_timeout" {
   }
 }
 
-variable "fm_publisher_cidrs" {
-  description = <<-EOT
-    Build boxes that publish to the file manager with a scoped BUILD KEY (fm-publish; GKOI Live's cook boxes). They may
-    reach files.gkoi.com /api/v1/admin/* (every route there still needs its own credential: a build key, the gateway
-    identity or an admin session). Empty = no rule. At most 3 IPv4 CIDRs, /24 or narrower.
-  EOT
-  type        = list(string)
-  default     = ["88.20.102.164/32"]
-  validation {
-    condition = (
-      length(var.fm_publisher_cidrs) <= 3 &&
-      alltrue([for c in var.fm_publisher_cidrs : can(regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}/(2[4-9]|3[0-2])$", c)) && can(cidrhost(c, 0))])
-    )
-    error_message = "fm_publisher_cidrs: at most 3 IPv4 CIDRs, prefix /24 to /32."
-  }
-}
+# (fm_publisher_cidrs — the build boxes allowed to the old /api/v1/admin/* — was removed with 1.1.8 P7, with its rule 319.)

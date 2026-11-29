@@ -70,7 +70,6 @@ locals {
     [aws_lb_listener_rule.cms],
     aws_lb_listener_rule.cms_forbidden,
     values(aws_lb_listener_rule.files_public),
-    aws_lb_listener_rule.files_publishers,
     [aws_lb_listener_rule.files_private, aws_lb_listener_rule.files_other],
   )
   tg_name = { for k, t in aws_lb_target_group.svc : t.arn => k }

@@ -320,14 +320,22 @@ variable "fm_env" {
 # 1.1.8 P7: the file server's ops console bootstrap (filemanager apps/api/src/config.ts BOOTSTRAP_ADMIN_EMAIL): the ONLY
 # address POST /ops/auth/bootstrap accepts, once, while there is no ops admin. null (the default) = the key is NOT set
 # = bootstrap closed (404 bootstrap_not_configured). Never "" — the FM's schema reads "" as an invalid address and the
-# api refuses to boot — so the validation refuses it. Set inside the stop (runbook §4.1a step 5); no address is
-# committed as a default.
+# api refuses to boot — so the validation refuses it. STAYS null for 1.1.8 (decision after the P7 audit): prod has no
+# route to the ops console yet, and while the address is set with no admin, anything leaving through the NAT could
+# reach /ops/auth/bootstrap. It is set ONLY together with that route (an after-release decision: ECS Exec
+# port-forward or a source-IP rule) — README "1.1.8 release (P7)". No address is ever committed as a default.
 variable "fm_bootstrap_admin_email" {
   description = "BOOTSTRAP_ADMIN_EMAIL of fm-api / fm-worker / the FM migrator; null = unset (bootstrap closed)."
   type        = string
   default     = null
   validation {
-    condition     = var.fm_bootstrap_admin_email == null || can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.fm_bootstrap_admin_email))
+    # zod's .email() as the file server runs it (zod 3.25.76, v3/types.js:384, read from the fm/api image):
+    #   /^(?!\.)(?!.*\.\.)([A-Z0-9_'+\-\.]*)[A-Z0-9_+-]@([A-Z0-9][A-Z0-9\-]*\.)+[A-Z]{2,}$/i
+    # RE2 has no look-ahead, so the two (?!…) are the startswith / strcontains checks.
+    condition = var.fm_bootstrap_admin_email == null || (
+      can(regex("^[A-Za-z0-9_'+.-]*[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$", var.fm_bootstrap_admin_email)) &&
+      !startswith(coalesce(var.fm_bootstrap_admin_email, "x"), ".") && !strcontains(coalesce(var.fm_bootstrap_admin_email, "x"), "..")
+    )
     error_message = "fm_bootstrap_admin_email: null or one e-mail address (never \"\": the file server refuses to boot on an empty value)."
   }
 }

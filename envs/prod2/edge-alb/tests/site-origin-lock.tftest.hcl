@@ -104,7 +104,8 @@ variables {
 
 # Lock off (the default): the listener as it is live on 2026-11-17 (18 rules + the default) PLUS ONE: 207, the labs
 # host's keep-out robots.txt (owner 2026-11-17) = 19 rules. 1.1.8 (P7): the files public rules are the rebuilt file
-# server's paths in THREE rules (300–302, was two) = 20 rules. Every other line is today's, unchanged.
+# server's paths in THREE rules (300–302, was two) and the old publishers rule 319 (/api/v1/admin/*) is gone = 19
+# rules. Every other line is today's, unchanged.
 run "lock_off_is_todays_table" {
   command = apply
   assert {
@@ -126,15 +127,14 @@ run "lock_off_is_todays_table" {
       "300" = "host=files.gkoi.com path=/api/v1/healthz,/api/v1/readyz,/api/v2/assets => forward:fm-api"
       "301" = "host=files.gkoi.com path=/api/v2/assets/*,/api/v2/publish/*,/public/* => forward:fm-api"
       "302" = "host=files.gkoi.com path=/web/* => forward:fm-api"
-      "319" = "host=files.gkoi.com path=/api/v1/admin/* source=88.20.102.164/32 => forward:fm-api"
       "320" = "host=files.gkoi.com source=32.189.104.202/32 => forward:fm-api"
       "321" = "host=files.gkoi.com => fixed:404"
     }
-    error_message = "lock off must be today's 18 rules plus 207 (labs robots.txt), with the 1.1.8 files paths in 300–302"
+    error_message = "lock off must be today's 18 rules plus 207 (labs robots.txt), with the 1.1.8 files paths in 300–302 and no 319"
   }
   assert {
-    condition     = length(output.listener_rule_table) == 20 && aws_lb_listener_rule.cms_labs_robots.action[0].fixed_response[0].message_body == "User-agent: *\nDisallow: /\n" && aws_lb_listener_rule.cms_labs_robots.action[0].fixed_response[0].content_type == "text/plain"
-    error_message = "20 rules; the robots body is exactly the two lines"
+    condition     = length(output.listener_rule_table) == 19 && aws_lb_listener_rule.cms_labs_robots.action[0].fixed_response[0].message_body == "User-agent: *\nDisallow: /\n" && aws_lb_listener_rule.cms_labs_robots.action[0].fixed_response[0].content_type == "text/plain"
+    error_message = "19 rules; the robots body is exactly the two lines"
   }
   assert {
     condition     = length(data.aws_secretsmanager_secret_version.site_origin) == 0 && length(data.aws_cloudfront_distribution.site) == 0 && output.site_origin_lock.accepted_values == 0
@@ -146,7 +146,7 @@ run "lock_off_is_todays_table" {
   }
 }
 
-# Lock on: 29 rules (28 + the third files rule, 1.1.8 P7); every cms forward demands the secret; a 403 closes each
+# Lock on: 28 rules (1.1.8 P7: + the third files rule, − the publishers rule 319); every cms forward demands the secret; a 403 closes each
 # host; one door on origin-www.
 run "lock_on" {
   command = apply
@@ -181,15 +181,14 @@ run "lock_on" {
       "300" = "host=files.gkoi.com path=/api/v1/healthz,/api/v1/readyz,/api/v2/assets => forward:fm-api"
       "301" = "host=files.gkoi.com path=/api/v2/assets/*,/api/v2/publish/*,/public/* => forward:fm-api"
       "302" = "host=files.gkoi.com path=/web/* => forward:fm-api"
-      "319" = "host=files.gkoi.com path=/api/v1/admin/* source=88.20.102.164/32 => forward:fm-api"
       "320" = "host=files.gkoi.com source=32.189.104.202/32 => forward:fm-api"
       "321" = "host=files.gkoi.com => fixed:404"
     }
-    error_message = "lock on: the 29-rule table"
+    error_message = "lock on: the 28-rule table"
   }
   assert {
-    condition     = length(output.listener_rule_table) == 29
-    error_message = "29 rules with the lock on"
+    condition     = length(output.listener_rule_table) == 28
+    error_message = "28 rules with the lock on"
   }
   assert {
     condition     = output.site_origin_lock.accepted_values == 1 && output.listener_rule_max_values <= 5
@@ -242,11 +241,10 @@ run "lock_on_with_a_pending_value" {
       "300" = "host=files.gkoi.com path=/api/v1/healthz,/api/v1/readyz,/api/v2/assets => forward:fm-api"
       "301" = "host=files.gkoi.com path=/api/v2/assets/*,/api/v2/publish/*,/public/* => forward:fm-api"
       "302" = "host=files.gkoi.com path=/web/* => forward:fm-api"
-      "319" = "host=files.gkoi.com path=/api/v1/admin/* source=88.20.102.164/32 => forward:fm-api"
       "320" = "host=files.gkoi.com source=32.189.104.202/32 => forward:fm-api"
       "321" = "host=files.gkoi.com => fixed:404"
     }
-    error_message = "rotation: the same 29 rules, two accepted values each"
+    error_message = "rotation: the same 28 rules, two accepted values each"
   }
   assert {
     condition     = output.site_origin_lock.accepted_values == 2 && output.listener_rule_max_values == 5
@@ -336,8 +334,12 @@ run "files_public_paths_are_the_file_servers" {
     error_message = "the public files paths are exactly the health pair + pull + publish + public + web"
   }
   assert {
-    condition     = length(aws_lb_listener_rule.files_public) == 3 && alltrue([for r in aws_lb_listener_rule.files_public : r.priority >= 300 && r.priority < 319])
-    error_message = "three public rules, all below the publishers' 319"
+    condition     = length(aws_lb_listener_rule.files_public) == 3 && alltrue([for r in aws_lb_listener_rule.files_public : r.priority >= 300 && r.priority < 320])
+    error_message = "three public rules, all below the private rule 320"
+  }
+  assert {
+    condition     = length([for k, v in output.listener_rule_table : k if strcontains(v, "/api/v1/admin")]) == 0
+    error_message = "no rule forwards the old /api/v1/admin/* (rule 319 removed)"
   }
 }
 
@@ -363,4 +365,49 @@ run "files_catch_all_is_never_public" {
     fm_public_paths = ["/*"]
   }
   expect_failures = [var.fm_public_paths]
+}
+
+# Audit of acf1ad4 #3: the literal-prefix guarantee (each refused case below passed the old sample check, or would).
+run "files_ops_subtree_is_never_public" {
+  command = plan
+  variables {
+    fm_public_paths = ["/api/v1/healthz", "/ops/api/*"]
+  }
+  expect_failures = [var.fm_public_paths]
+}
+
+run "files_admin_exact_path_is_never_public" {
+  command = plan
+  variables {
+    fm_public_paths = ["/api/v1/healthz", "/api/v2/admin/sync"]
+  }
+  expect_failures = [var.fm_public_paths]
+}
+
+run "files_api_wildcard_is_never_public" {
+  command = plan
+  variables {
+    fm_public_paths = ["/api/v1/healthz", "/api/*"]
+  }
+  expect_failures = [var.fm_public_paths]
+}
+
+run "files_unbalanced_paren_is_refused" {
+  command = plan
+  variables {
+    fm_public_paths = ["/api/v1/healthz", "/api/v2/*("]
+  }
+  expect_failures = [var.fm_public_paths]
+}
+
+# The guarantee does not over-refuse: a wildcard-free path shorter than a private prefix, and siblings, stay allowed.
+run "files_near_misses_are_allowed" {
+  command = plan
+  variables {
+    fm_public_paths = ["/api/v1/healthz", "/api", "/api/v2/adm", "/api/v2/assets/*"]
+  }
+  assert {
+    condition     = length(aws_lb_listener_rule.files_public) == 2
+    error_message = "four allowed patterns = two rules"
+  }
 }

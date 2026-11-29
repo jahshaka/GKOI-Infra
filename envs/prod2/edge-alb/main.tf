@@ -960,28 +960,9 @@ resource "aws_lb_listener_rule" "files_private" {
   }
 }
 
-# Build boxes with a scoped build key (fm-publish): the admin API only, from var.fm_publisher_cidrs. The uploads themselves
-# go to the bucket by presigned URL, not through here.
-resource "aws_lb_listener_rule" "files_publishers" {
-  count        = length(var.fm_publisher_cidrs) > 0 ? 1 : 0
-  listener_arn = aws_lb_listener.https.arn
-  priority     = 319
-
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.svc["fm-api"].arn
-  }
-
-  condition {
-    host_header { values = local.fm_fqdns }
-  }
-  condition {
-    source_ip { values = var.fm_publisher_cidrs }
-  }
-  condition {
-    path_pattern { values = ["/api/v1/admin/*"] }
-  }
-}
+# (Rule 319 `files_publishers` — the old file manager's /api/v1/admin/* for fm-publish build boxes, from
+# fm_publisher_cidrs — was removed with 1.1.8 P7: the rebuilt file server has no /api/v1/admin; build boxes publish
+# through the public /api/v2/publish/* with their client key. Workspace rule 10: old paths are removed.)
 
 resource "aws_lb_listener_rule" "files_other" {
   listener_arn = aws_lb_listener.https.arn

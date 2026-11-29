@@ -92,8 +92,8 @@ distribution adds as an origin custom header; everything else on those hosts is 
 | 230 / 231 | www, origin-www | secret / everything else | → cms / 403 |
 
 The whole listener, one line per priority, is the output `listener_rule_table`; `envs/prod2/edge-alb/tests/` pins it for
-lock off (the 18 rules live on 2026-11-17 + 207, the labs robots.txt = 19; + a third files rule with 1.1.8 P7 = 20),
-lock on (29) and a rotation (29, two accepted values, no rule above 5 condition values).
+lock off (the 18 rules live on 2026-11-17 + 207, the labs robots.txt = 19; 1.1.8 P7: + a third files rule − the old
+publishers rule 319 = still 19), lock on (28) and a rotation (28, two accepted values, no rule above 5 condition values).
 `tools/tf-run.sh` runs those tests before every edge-alb plan / apply (a failure = exit 4, no plan).
 
 - **Which Host CloudFront sends:** www's default behaviour forwards the viewer's Host (`www.gkoi.com`, the managed
@@ -323,22 +323,24 @@ boxes' SRT ports are the one-ingest-address work: `envs/prod2/media/README.md`.)
 
 | Stack | Change |
 |---|---|
-| `edge-alb` | `fm_public_paths` = the rebuilt file server's public locations: `/api/v1/healthz`, `/api/v1/readyz`, `/api/v2/assets`, `/api/v2/assets/*`, `/api/v2/publish/*`, `/public/*`, `/web/*`. `/api/v1/app/*` and `/thumbs/*` are dropped. Three paths per rule (2 hosts + 3 paths ≤ the ALB's 5 condition values), so 7 paths = THREE rules, priorities 300–302 (was 300–301). `/api/v2/admin/*` and `/ops/*` stay behind `cms_source_cidrs` (rule 320) or the 404 (321). A validation refuses any public pattern that matches `/api/v2/admin…`, `/ops…` or `/api/v1/admin…`. The nginx raw-URI guard of `fm-proxy.conf.example` (a dot segment, `%2e` / `%2f`, `//`) has NO ALB equivalent; the private doors rely on their own credential. |
+| `edge-alb` | `fm_public_paths` = the rebuilt file server's public locations: `/api/v1/healthz`, `/api/v1/readyz`, `/api/v2/assets`, `/api/v2/assets/*`, `/api/v2/publish/*`, `/public/*`, `/web/*`. `/api/v1/app/*` and `/thumbs/*` are dropped. Three paths per rule (2 hosts + 3 paths ≤ the ALB's 5 condition values), so 7 paths = THREE rules, priorities 300–302 (was 300–301). `/api/v2/admin/*` and `/ops/*` stay behind `cms_source_cidrs` (rule 320) or the 404 (321). A validation GUARANTEES no public pattern can match `/ops…`, `/api/v2/admin…` or `/api/v1/admin…`: it refuses any pattern whose literal prefix (the text before its first `*` / `?`) starts with one of them, or is a proper prefix of one and is followed by a wildcard (`/api/*`, `/*`, `/api/v2/*`); a fixed regex (never built from the input) reads the prefix, and a second validation allows only the ALB's path-pattern characters (so `/api/v2/*(` is refused). Rule 319 (`files_publishers`: the old `/api/v1/admin/*` from `fm_publisher_cidrs`, `88.20.102.164/32`) is DELETED with its variable — the rebuilt file server has no `/api/v1/admin`; build boxes publish through the public `/api/v2/publish/*` (workspace rule 10). The nginx raw-URI guard of `fm-proxy.conf.example` (a dot segment, `%2e` / `%2f`, `//`) has NO ALB equivalent; the private doors rely on their own credential. |
 | `data` | NEW `vod-archive-bucket.tf`: the bucket `gkoi-prod2-vod-archive-127214190346` (us-west-2): every public-access block on, `BucketOwnerEnforced`, SSE-S3, a TLS-only policy, abort incomplete multipart uploads after 7 days, NO expiry, NO versioning (an admin erase must erase), `prevent_destroy`. Not an origin of any CloudFront distribution. Output `vod_archive_bucket`. |
-| `compute` | Secrets: `cms/APP_SYNC_SECRET`, `cms/FILES_CLIENT_KEYS_SECRET`, `engine/CONTROL_TOKEN_KEY` created EMPTY; `cms_server_secret_env` maps `APP_SYNC_SECRET` + `FILES_CLIENT_KEYS_SECRET`, `engine_secret_env` maps `CONTROL_TOKEN_KEY` (the api, the worker AND `gkoi-prod2-engine-migrate` — the migrator is `merge(local.engine_api, …)`, the same secrets list). The execution roles' `GetSecretValue` lists follow from the maps (`iam.tf` `exec_apps`), nothing hand-listed. Engine env: `VOD_ARCHIVE_BUCKET` = the data output (api, worker and migrator share one env); `SITE_SERVICE_URL` removed. Engine task roles (`engine-api`, `engine-worker`): `s3:ListBucket` + `GetBucketLocation` on the archive bucket, `Get` / `Put` / `DeleteObject` on its objects. Not in rehearsal mode (no variable, no grant). The plan stops when the data stack has no `vod_archive_bucket` output. FM env: `BOOTSTRAP_ADMIN_EMAIL` from `fm_bootstrap_admin_email` (default `null` = the key is absent = bootstrap closed; `""` is refused, it would stop the FM's boot); `PUBLIC_BASE_URL`, `THUMBS_PUBLIC_BASE_URL`, `ASSETS_ORPHAN_SWEEP_MODE`, `ASSETS_AUTO_SYNC_MAX_BYTES` removed. |
+| `compute` | Secrets: `cms/APP_SYNC_SECRET`, `cms/FILES_CLIENT_KEYS_SECRET`, `engine/CONTROL_TOKEN_KEY` created EMPTY; `cms_server_secret_env` maps `APP_SYNC_SECRET` + `FILES_CLIENT_KEYS_SECRET`, `engine_secret_env` maps `CONTROL_TOKEN_KEY` (the api, the worker AND `gkoi-prod2-engine-migrate` — the migrator is `merge(local.engine_api, …)`, the same secrets list). The execution roles' `GetSecretValue` lists follow from the maps (`iam.tf` `exec_apps`), nothing hand-listed. Engine env: `VOD_ARCHIVE_BUCKET` = the data output (api, worker and migrator share one env); `SITE_SERVICE_URL` removed. Engine task roles (`engine-api`, `engine-worker`): `s3:ListBucket` + `GetBucketLocation` on the archive bucket, `Get` / `Put` / `DeleteObject` on its objects. Not in rehearsal mode (no variable, no grant). The plan stops when the data stack has no `vod_archive_bucket` output. FM env: `BOOTSTRAP_ADMIN_EMAIL` from `fm_bootstrap_admin_email` (default `null` = the key is absent = bootstrap closed; `""` and anything zod's `.email()` refuses are refused, they would stop the FM's boot) — **it stays `null` for 1.1.8: the stop does NOT bootstrap the ops console** (below); `PUBLIC_BASE_URL`, `THUMBS_PUBLIC_BASE_URL`, `ASSETS_ORPHAN_SWEEP_MODE`, `ASSETS_AUTO_SYNC_MAX_BYTES` removed. |
 
-Tests (offline, mock provider): `envs/prod2/edge-alb/tests/site-origin-lock.tftest.hcl` (the tables now pin 300–302;
-20 / 29 / 29 rules; four new runs: the exact public set, admin / ops / catch-all refused) and the new
-`envs/prod2/compute/tests/release-118.tftest.hcl` (six runs: the secrets and their maps incl. the migrator, the archive
-env + grants, rehearsal without them, the plan refused without the data output, the bootstrap address set / `""` refused).
+Tests (offline, mock provider): `envs/prod2/edge-alb/tests/site-origin-lock.tftest.hcl` (the tables now pin 300–302 and
+no 319; 19 / 28 / 28 rules; new runs: the exact public set and no `/api/v1/admin` rule, `/api/v2/*`, `/o?s/*`, `/*`,
+`/ops/api/*`, `/api/v2/admin/sync`, `/api/*`, `/api/v2/*(` refused, near misses allowed) and the new
+`envs/prod2/compute/tests/release-118.tftest.hcl` (ten runs: the secrets and their maps incl. the migrator, the archive
+env + grants, rehearsal without them, the plan refused without the data output, the bootstrap address set; `""`,
+`ops@example.c`, `o!ps@example.com`, `o..ps@…`, `.ops@…` refused).
 
 **Expected plan shape** (estimated from the code — NOT a plan; read the real one row by row)
 
 | Stack | Add | Change | Destroy | Rows |
 |---|---|---|---|---|
 | `data` | 6 | 0 | 0 | `aws_s3_bucket` + public-access block, ownership, encryption, lifecycle, bucket policy (`vod_archive`) |
-| `edge-alb` | 1 | 2 | 0 | `files_public["2"]` created; `files_public["0"]`, `["1"]` updated in place (new path values, same priorities) |
-| `compute` | 11 | 9 | 8 | 3 secrets; 8 task definitions REPLACED (cms, engine-api, engine-worker, fm-api, fm-worker, the 3 migrators) = 8 add + 8 destroy; services cms, engine-api, engine-worker, fm-api, fm-worker updated (new revision); `aws_iam_role_policy.exec["cms"]`, `["engine"]` and `aws_iam_role_policy.engine["engine-api"]`, `["engine-worker"]` updated. The release pins and `ingest_auto_host` replace the SAME task definitions, so committed together the counts stay the same. Replaced task definitions need `--allow-destroy`. |
+| `edge-alb` | 1 | 2 | 1 | `files_public["2"]` created; `files_public["0"]`, `["1"]` updated in place (new path values, same priorities); `files_publishers[0]` (rule 319) DESTROYED — expected, so this apply needs `--allow-destroy` |
+| `compute` | 11 | 9 | 8 | 3 secrets; 8 task definitions REPLACED (cms, engine-api, engine-worker, fm-api, fm-worker, the 3 migrators) = 8 add + 8 destroy; services cms, engine-api, engine-worker, fm-api, fm-worker updated (new revision); `aws_iam_role_policy.exec["cms"]`, `["engine"]` and `aws_iam_role_policy.engine["engine-api"]`, `["engine-worker"]` updated. The release pins replace the SAME task definitions, so with the pins the counts stay the same. `ingest_auto_host` is NEVER committed with P7: it is a separate, later compute apply (runbook §5.5, after the media certificates) with its own plan. Replaced task definitions need `--allow-destroy`. |
 
 Anything else in a plan (a bucket or secret DESTROYED, an RDS / EFS / ALB row) = stop and find out why.
 
@@ -357,8 +359,7 @@ a compute apply, so that apply must come BEFORE the migrators run — with every
 1. The release pins committed (`gkoi-release` for the three repos, the images already in ECR) together with this change.
 2. `data` apply (the archive bucket; additive) — first, because compute's plan stops without its output.
 3. `compute` apply with `parked_services` = all six (the stop's park, §2): the new pins + P7 — the empty secrets, the
-   IAM, the new task definitions and migrators; nothing runs. `edge-alb` apply (the P7 paths) beside it. Set
-   `fm_bootstrap_admin_email` for this apply (or a later one before §4.1a step 5).
+   IAM, the new task definitions and migrators; nothing runs. `edge-alb` apply (the P7 paths) beside it.
 4. Put the three secret values (above). Check: none is still empty (an empty ECS secret stops the task).
 5. The migrators in the runbook's order (file manager → engine → site) from the generated revisions — no hand-made
    revision. Check: no `FATAL` line in the engine-migrate log.
@@ -370,7 +371,15 @@ execution role `gkoi-prod2-exec-engine` must already read that ARN — which onl
 either, the migrator exits with `FATAL: CONTROL_TOKEN_KEY is required`.
 
 The runbook's §5 order (media images first, the media apply, the boxes, then compute's `ingest_auto_host`) is
-unchanged; the `ingest_auto_host` compute apply is a second compute apply after step 6.
+unchanged; the `ingest_auto_host` compute apply is a separate, later compute apply (§5.5, after the media
+certificates) — never committed with P7.
+
+**The ops console is NOT bootstrapped in the 1.1.8 stop** (decision after the P7 audit). Prod has no route to it, and
+while `BOOTSTRAP_ADMIN_EMAIL` is set with no ops admin yet, anything that leaves through the NAT (every ECS task: the
+NAT address is in `cms_source_cidrs`) can reach `/ops/auth/bootstrap`. So `fm_bootstrap_admin_email` stays `null` (the
+key absent, bootstrap answers 404) and the runbook's §4.1a step 5 is skipped. The access route — an ECS Exec
+port-forward to fm-api, or a source-IP rule on the ALB — is an AFTER-RELEASE decision, and the address is set ONLY
+together with that route, in the same change.
 
 ## The compute stack (`envs/prod2/compute`)
 

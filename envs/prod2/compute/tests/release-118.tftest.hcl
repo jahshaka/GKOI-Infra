@@ -182,6 +182,39 @@ run "bootstrap_email_empty_refused" {
   expect_failures = [var.fm_bootstrap_admin_email]
 }
 
+# Audit of acf1ad4 #5: the validation is zod's .email() — what it refuses, the file server would refuse at boot.
+run "bootstrap_email_one_letter_tld_refused" {
+  command = plan
+  variables {
+    fm_bootstrap_admin_email = "ops@example.c"
+  }
+  expect_failures = [var.fm_bootstrap_admin_email]
+}
+
+run "bootstrap_email_bang_refused" {
+  command = plan
+  variables {
+    fm_bootstrap_admin_email = "o!ps@example.com"
+  }
+  expect_failures = [var.fm_bootstrap_admin_email]
+}
+
+run "bootstrap_email_double_dot_refused" {
+  command = plan
+  variables {
+    fm_bootstrap_admin_email = "o..ps@example.com"
+  }
+  expect_failures = [var.fm_bootstrap_admin_email]
+}
+
+run "bootstrap_email_leading_dot_refused" {
+  command = plan
+  variables {
+    fm_bootstrap_admin_email = ".ops@example.com"
+  }
+  expect_failures = [var.fm_bootstrap_admin_email]
+}
+
 run "rehearsal_has_no_archive" {
   command = apply
   variables {
