@@ -1,5 +1,6 @@
 # stats — the statistics system on prod 2 (GKOIBuilder_AI docs/specs/SPEC-STATS-ON-AWS-V1.md §0 AMENDMENT): statd (the
-# receiver, 0.5.0) + the stats app (0.3.0, the database writer + admin pages), stats.gkoi.com.
+# receiver, 0.5.0) + the stats app (0.4.0, the database writer + admin pages), stats.gkoi.com. Both images are built
+# from GKOI_Analytics tag stats-0.5.0-app-0.4.0 (= 9f6179c) and run pinned by digest.
 #
 # A STAND-ALONE stack that only ADDS: it reads network / compute / edge-alb / data by remote state (and the zone + the
 # internal ALB by data source) and never re-applies a shared stack. On the shared security groups (public ALB, RDS,

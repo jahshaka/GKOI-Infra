@@ -114,7 +114,7 @@ locals {
   }
 
   # ---------------------------------------------------------------------------------------------------------------
-  # the stats app (DEPLOY.md A3; app 0.3.0 app/api/src/config.ts)
+  # the stats app (DEPLOY.md A3; app 0.4.0 app/api/src/config.ts — unchanged since 0.3.0)
   # ---------------------------------------------------------------------------------------------------------------
   # RDS forces TLS (rds.force_ssl=1). node-postgres 8.23 / pg-connection-string 2.14 read sslmode=require as
   # verify-full, and no image carries the RDS CA bundle yet (README "TLS to RDS" in the repo root), so: no-verify =

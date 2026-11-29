@@ -10,7 +10,7 @@
 #   - THE PUBLIC PATHS: rules 500–509 exactly; /v1/ingest is a 404 on every public host and is never forwarded, nor in
 #     a CloudFront behaviour; every forward on the CloudFront origin needs the origin header; https-only everywhere.
 #   - THE ADMIN HOST: open access for now (operator 2026-11-30) — no source_ip condition, the app's sign-in only.
-#   - statd.json / the app's env as the kit (0.5.0 / 0.3.0) needs them; no secret value anywhere.
+#   - statd.json / the app's env as the kit (statd 0.5.0 / app 0.4.0) needs them; no secret value anywhere.
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
@@ -179,7 +179,7 @@ run "full_parked" {
       "501" = "host=stats-origin.gkoi.com path=/v1/collect method=OPTIONS,POST x-origin-verify×1 => forward:statd:8997"
       "502" = "host=stats-origin.gkoi.com path=/v1/events/* method=POST x-origin-verify×1 => forward:statd:8997"
       "503" = "host=stats-origin.gkoi.com path=/v1/sources/gkoi-live/events method=POST x-origin-verify×1 => forward:statd:8998"
-      "504" = "host=stats-origin.gkoi.com path=/healthz method=GET,HEAD x-origin-verify×1 => forward:statd:8997"
+      "504" = "host=stats-origin.gkoi.com path=/healthz method=GET x-origin-verify×1 => forward:statd:8997"
       "505" = "host=stats-origin.gkoi.com => fixed:404"
       "506" = "host=stats-admin.gkoi.com path=/,/assets/*,/v1/auth/* => forward:stats-app:8860"
       "507" = "host=stats-admin.gkoi.com path=/v1/game/*,/v1/gkoi-live/* => forward:stats-app:8860"
@@ -242,7 +242,7 @@ run "full_parked" {
   }
   assert {
     condition     = output.endpoints.cloudfront.ordered["/healthz"].methods == "GET,HEAD" && output.endpoints.cloudfront.default_cache_policy == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" && output.endpoints.cloudfront.ordered["/v1/collect"].methods == "DELETE,GET,HEAD,OPTIONS,PATCH,POST,PUT"
-    error_message = "/healthz is GET/HEAD only; the intakes take POST"
+    error_message = "/healthz: CloudFront's smallest method set (GET, HEAD); the intakes take POST"
   }
   assert {
     condition     = jsonencode(output.endpoints.cloudfront.default_methods) == jsonencode(["GET", "HEAD"]) && jsonencode(output.endpoints.cloudfront.aliases) == jsonencode(["stats.gkoi.com"])
@@ -321,6 +321,15 @@ run "full_parked" {
       "rds-sg sg-pg"                            = ["ingress 5432 <- stats-app", "ingress 5432 <- stats-db-bootstrap"]
     })
     error_message = "shared objects: ${jsonencode(module.stack[0].shared_touch)}"
+  }
+
+  # --- the buffer EFS: mounts only through a mount target AND statd's access point --------------------------------
+  assert {
+    condition = jsonencode(module.stack[0].efs.allow_conditions) == jsonencode([
+      { test = "Bool", variable = "elasticfilesystem:AccessedViaMountTarget", values = ["true"] },
+      { test = "StringEquals", variable = "elasticfilesystem:AccessPointArn", values = [module.stack[0].efs.access_point_arn] },
+    ]) && module.stack[0].efs.access_point_arn != ""
+    error_message = "the EFS policy must allow mounts only via a mount target through statd's access point: ${jsonencode(module.stack[0].efs.allow_conditions)}"
   }
 
   # --- parked + the services' shape -----------------------------------------------------------------------------

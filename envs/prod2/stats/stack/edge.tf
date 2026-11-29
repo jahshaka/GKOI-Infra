@@ -26,7 +26,8 @@ locals {
     collect = "/v1/collect"
     events  = "/v1/events/*"
     live    = "/v1/sources/gkoi-live/events"
-    healthz = "/healthz" # GET / HEAD only (below): the prod proof and monitoring
+    healthz = "/healthz" # the prod proof and monitoring: GET (rule 504). CloudFront's smallest method set is GET + HEAD;
+    #                       a HEAD reaches the ALB and gets rule 505's 404 (statd itself answers HEAD 404 too)
   }
   cf_origin_id = "stats-origin"
 }
@@ -104,7 +105,7 @@ resource "aws_cloudfront_distribution" "stats" {
     }
   }
 
-  # Everything else: GET / HEAD to the origin, which answers 404 (rule 504). Other methods: CloudFront's own 403.
+  # Everything else: GET / HEAD to the origin, which answers 404 (rule 505). Other methods: CloudFront's own 403.
   default_cache_behavior {
     target_origin_id       = local.cf_origin_id
     viewer_protocol_policy = "https-only"

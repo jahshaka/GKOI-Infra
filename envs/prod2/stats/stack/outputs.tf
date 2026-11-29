@@ -94,3 +94,11 @@ output "shared_touch" {
     "rds-sg ${local.rds_sg}"                    = sort([for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats : "ingress ${r.from_port} <- ${k}"])
   }
 }
+
+# The buffer's file-system policy: the Allow's conditions (tests/ pins the access-point lock).
+output "efs" {
+  value = {
+    access_point_arn = aws_efs_access_point.statd.arn
+    allow_conditions = local.efs_allow_conditions
+  }
+}

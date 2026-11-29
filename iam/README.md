@@ -36,14 +36,16 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 gkoi-aws secretsmanager list-secret-version-ids --secret-id gkoi/prod2/edge/site-origin --query 'length(Versions)'
 ```
 
-- `gkoi-orchestrator-stats-bootstrap.json` — what the orchestrator needs to run the stats stack's ONE-OFF database
-  bootstrap (`envs/prod2/stats/README.md` "Apply order" step 5): `ssm:GetParameter` on
+- `gkoi-orchestrator-stats-bootstrap.json` — **not attached; attaching it would let its holder read the RDS master
+  password via RunTask overrides plus the log; only for a future orchestrator-run bootstrap, after that risk is
+  accepted.** (A RunTask caller may override the container's command — e.g. to print `PGPASSWORD`, which the task's
+  execution role injects from the RDS-managed master secret — and this policy also grants reading the task's log.) The
+  stats stack's ONE-OFF database bootstrap (`envs/prod2/stats/README.md` "Apply order" step 5) is run by the OPERATOR's
+  own AWS user (PowerUserAccess + the /gkoi/ roles), as the apply is. What the file would grant: `ssm:GetParameter` on
   `/gkoi/prod2/stats/db-bootstrap-run-config`; `ecs:RunTask` on the `gkoi-prod2-stats-db-bootstrap` family only, only in
-  cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-stats-db-bootstrap` only (the task has NO task role,
-  so that is the one role to pass), only to ECS tasks; `ecs:DescribeTasks` in that cluster (the exit code);
-  `logs:GetLogEvents` on `/gkoi/prod2/ecs/stats-db-bootstrap` (its `@@BEGIN` … `@@END rc=0` lines). Nothing else — no
-  Secrets Manager (the task reads the RDS master + `gkoi/prod2/stats/DB_PASSWORD` itself, through its execution role),
-  no ECS Exec, no overrides needed. Attach it AFTER the stats stack's `stage = "full"` apply:
+  cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-stats-db-bootstrap` only (the task has NO task role),
+  only to ECS tasks; `ecs:DescribeTasks` in that cluster (the exit code); `logs:GetLogEvents` on
+  `/gkoi/prod2/ecs/stats-db-bootstrap`. Should that risk ever be accepted:
 
 ```bash
 aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-stats-bootstrap \

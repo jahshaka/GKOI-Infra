@@ -155,10 +155,18 @@ resource "aws_efs_access_point" "statd" {
   tags = { Name = "gkoi-prod2-statd-buffer" }
 }
 
-# TLS only; mounts only through a mount target (the data stack's CMS policy). No ClientRootAccess.
+# TLS only; mounts only through a mount target AND only through statd's access point (a mount without it — which would
+# act as root at the file system's root — is refused). No ClientRootAccess.
+locals {
+  efs_allow_conditions = [
+    { test = "Bool", variable = "elasticfilesystem:AccessedViaMountTarget", values = ["true"] },
+    { test = "StringEquals", variable = "elasticfilesystem:AccessPointArn", values = [aws_efs_access_point.statd.arn] },
+  ]
+}
+
 data "aws_iam_policy_document" "efs" {
   statement {
-    sid     = "MountViaTargets"
+    sid     = "MountViaTargetsThroughStatdAccessPoint"
     effect  = "Allow"
     actions = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]
     principals {
@@ -166,10 +174,13 @@ data "aws_iam_policy_document" "efs" {
       identifiers = ["*"]
     }
     resources = [aws_efs_file_system.stats.arn]
-    condition {
-      test     = "Bool"
-      variable = "elasticfilesystem:AccessedViaMountTarget"
-      values   = ["true"]
+    dynamic "condition" {
+      for_each = local.efs_allow_conditions
+      content {
+        test     = condition.value.test
+        variable = condition.value.variable
+        values   = condition.value.values
+      }
     }
   }
   statement {

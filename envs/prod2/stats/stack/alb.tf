@@ -5,7 +5,8 @@
 #   501  stats-origin + secret + /v1/collect + POST, OPTIONS                   => statd :8997
 #   502  stats-origin + secret + /v1/events/* + POST                           => statd :8997
 #   503  stats-origin + secret + /v1/sources/gkoi-live/events + POST           => statd :8998 (GKOI Live's listener)
-#   504  stats-origin + secret + /healthz + GET, HEAD                          => statd :8997 (the proof + monitoring)
+#   504  stats-origin + secret + /healthz + GET                               => statd :8997 (the proof + monitoring;
+#        GET only: statd answers HEAD 404, so a HEAD falls to 505's 404 — the same answer)
 #   505  stats-origin (everything else, or no / a wrong secret)                => 404
 #   506  stats-admin + /, /assets/*, /v1/auth/*                                => stats-app :8860
 #   507  stats-admin + /v1/game/*, /v1/gkoi-live/*                            => stats-app :8860
@@ -195,7 +196,7 @@ locals {
     collect = { priority = 501, path = "/v1/collect", methods = ["POST", "OPTIONS"], tg = aws_lb_target_group.statd.arn }
     events  = { priority = 502, path = "/v1/events/*", methods = ["POST"], tg = aws_lb_target_group.statd.arn }
     live    = { priority = 503, path = "/v1/sources/gkoi-live/events", methods = ["POST"], tg = aws_lb_target_group.statd_live.arn }
-    healthz = { priority = 504, path = "/healthz", methods = ["GET", "HEAD"], tg = aws_lb_target_group.statd.arn }
+    healthz = { priority = 504, path = "/healthz", methods = ["GET"], tg = aws_lb_target_group.statd.arn }
   }
 }
 

@@ -1,7 +1,8 @@
 # The ONE-OFF database bootstrap (SPEC-STATS-ON-AWS-V1 §0 B1): ops-psql runs as an APP role, never the master, and
 # db-restore needs a dump — so this stack owns its own task that makes the `stats_app` role and the `stats` database
 # on the shared RDS instance (scripts/db-bootstrap.sh; idempotent). Run once after the secrets hold values, before the
-# unpark (README "Apply order"). The caller needs iam/gkoi-orchestrator-stats-bootstrap.json (repo root).
+# unpark (README "Apply order"), by the OPERATOR's own AWS user (iam/gkoi-orchestrator-stats-bootstrap.json is kept
+# but NOT attached: iam/README.md).
 #
 # Its execution role reads TWO secrets: the RDS-managed master (to create the role and the database) and
 # gkoi/prod2/stats/DB_PASSWORD (the password it gives stats_app — the same value the app reads). NO task role: the
@@ -64,7 +65,7 @@ locals {
   }
 }
 
-# What the caller needs to start the task (iam/gkoi-orchestrator-stats-bootstrap.json grants ssm:GetParameter on it).
+# What the caller needs to start the task (no secret in it).
 resource "aws_ssm_parameter" "bootstrap_run_config" {
   name = "/gkoi/prod2/stats/db-bootstrap-run-config"
   type = "String"
