@@ -286,7 +286,7 @@ variable "engine_env" {
 variable "ingest_auto_host" {
   description = "INGEST_AUTO_HOST of the api / worker / migrator (stream.gkoi.com); \"\" = unset (today)."
   type        = string
-  default     = ""
+  default     = "stream.gkoi.com"
   validation {
     condition     = var.ingest_auto_host == "" || can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", var.ingest_auto_host))
     error_message = "ingest_auto_host: \"\" or a bare host name (no scheme, port or path — the api refuses its boot otherwise)."
