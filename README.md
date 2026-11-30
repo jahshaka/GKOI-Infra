@@ -46,11 +46,11 @@ The state bucket, lock table, runner project and its role were created by hand i
 |---|---|---|
 | `network` | A VPC per enabled region (usw2 10.10/16, euc1 10.20/16, use1 10.30/16, apne1 10.40/16), 2 AZs, public + private /20s, IGW; ONE NAT gateway in usw2 (`home_nat_mode = per_az` for one per AZ); S3 gateway endpoint everywhere; interface endpoints in usw2 (ecr.api, ecr.dkr, secretsmanager, logs, ssm, ssmmessages, ec2messages, kms, sts); peering usw2 ↔ each spoke with routes in every route table; flow logs (ALL, 10-min aggregation) to `/gkoi/prod2/vpc-flow/<region>` (7 days) + the role `/gkoi/gkoi-prod2-vpc-flow-logs`; each VPC's default SG locked; the shared `gkoi-prod2-ecs-tasks` SG | — |
 | `edge-alb` | The public ALB `gkoi-prod2-alb` (usw2, 2 AZs, deletion protection on); an ACM cert for engine / files / origin-www / origin-cdn / origin-labs / origin-live `.gkoi.com` with its DNS-validation CNAMEs; HTTP→HTTPS 301; HTTPS default 404; host rules → target groups `cms` (origin-www/cdn/labs + www — behind the site-origin lock, below; the apex 301s to www), `engine-api` (engine), `fm-api` (files: public paths for all, the rest from `cms_source_cidrs` only), `fm-web` (no host: the FM admin is reached through the site's admin mount); the origin-live lock (below); ALB↔tasks SG rules; the INTERNAL ALB `gkoi-prod2-engine-internal` (:3000, `/internal/*` + health → target group `gkoi-prod2-engine-api-int`; from every peered edge VPC — the media boxes' path to the engine api, output `engine_internal`) | Route 53 zone `gkoi.com`; secret `gkoi/edge/live-origin`; network state. Creates the EMPTY secret `gkoi/prod2/edge/site-origin` |
-| `data` | RDS PostgreSQL 16 `gkoi-prod2-pg` (db.t4g.small, single-AZ, gp3 20→100 GiB, encrypted, 7-day backups, deletion protection, master password managed by RDS in Secrets Manager, parameter group `rds.force_ssl=1` + slow/lock/temp/autovacuum/connection logging, logs to CloudWatch 30 days); ElastiCache Valkey 8 `gkoi-prod2-valkey` (one cache.t4g.small, `maxmemory-policy noeviction`, TLS + at-rest encryption, auth token in `gkoi/prod2/valkey` with a `rediss://` URL, slow-log to CloudWatch); EFS `gkoi-prod2-cms` (encrypted, general purpose, elastic throughput, AWS Backup on, TLS-only policy) + the access point `/cms-content` at uid/gid 33; SGs: each store admits only the ECS tasks SG; the rehearsal's scratch recordings bucket `gkoi-prod2-rehearsal-vods-127214190346` (private, 3-day expiry) | network state |
+| `data` | RDS PostgreSQL 16 `gkoi-prod2-pg` (db.t4g.small, single-AZ, gp3 20→100 GiB, encrypted, 7-day backups, deletion protection, master password managed by RDS in Secrets Manager, parameter group `rds.force_ssl=1` + slow/lock/temp/autovacuum/connection logging, logs to CloudWatch 30 days); ElastiCache Valkey 8 `gkoi-prod2-valkey` (one cache.t4g.small, `maxmemory-policy noeviction`, TLS + at-rest encryption, auth token in `gkoi/prod2/valkey` with a `rediss://` URL, slow-log to CloudWatch); EFS `gkoi-prod2-cms` (encrypted, general purpose, elastic throughput, AWS Backup on, TLS-only policy) + the access point `/cms-content` at uid/gid 33; SGs: each store admits only the ECS tasks SG; the rehearsal's scratch recordings bucket `gkoi-prod2-rehearsal-vods-127214190346` (private, 3-day expiry); the engine's private archive of deleted recordings `gkoi-prod2-vod-archive-127214190346` (1.1.8 P7: private, SSE-S3, TLS only, no expiry, `prevent_destroy`) | network state |
 | `registry` | ECR `gkoi/{cms-server, cms-nginx, engine-api, engine-worker, engine-web, media-agent, media-origin, mediamtx, fm-api, fm-worker, fm-web, warroom-game}` (immutable tags, scan on push, keep last 20); registry replication of `gkoi/*` to euc1 + use1 with creation templates there; CodeBuild `gkoi-build-{aisolver-www, mikaido, filemanager}` (privileged, BUILD_GENERAL1_LARGE, S3 source `<repo>/source.zip`, local Docker layer cache), each with role `/gkoi/gkoi-build-<repo>` (read `<repo>/*`, read/write `cache/<repo>/*`, push its own repos, write `/gkoi/codebuild/<repo>`) | bucket `gkoi-build-sources-127214190346` |
 | `observability` | Log groups (30 days): `/gkoi/prod2/ecs/<service>`, `/gkoi/prod2/ops`, `/gkoi/prod2/{media,game}/<region>/{container,syslog,bootstrap}` per enabled region; dashboard `gkoi-prod2` (ALB, RDS, Valkey, EFS); alarms → `gkoi-ops-alerts` (usw2): RDS CPU / storage / memory / connections, Valkey memory / CPU, ALB 5xx, per-target-group unhealthy hosts, EFS IO limit | the `gkoi-ops-alerts` topics; network, edge-alb and data state |
 | `media` | Per enabled media region (usw2, euc1, use1, apne1 — all four by default; a map turns one off): an ASG of ONE EC2 media box (`m7i.xlarge`, Ubuntu 24.04, SSM only), its EIP, SGs (public RTMPS / ICE / CloudFront→443; the engine's private pool ports), role `/gkoi/gkoi-prod2-media-<key>`, `/gkoi/prod2/media/<key>/config`, rehearsal A records, alarms; once: the box bundle in the sources bucket, the usw2 box's rules on Valkey + the internal ALB. README in `envs/prod2/media/` | network, edge-alb (`engine_internal`), data, observability state; `gkoi/ci-nginx` in each region's ECR; the engine + origin-verify secrets (ARNs); `releases/mikaido.json`; zone `gkoi.com` |
-| `compute` | ECS cluster `gkoi-prod2` (Container Insights, FARGATE); services `cms`, `engine-api`, `engine-worker`, `fm-api`, `fm-worker`, `fm-web` (each held at 0 while in `parked_services` — default all; `rehearsal = true` points the engine at the scratch bucket only); migrator task definitions `gkoi-prod2-{cms,engine,fm}-migrate` (the migration-time `gkoi-prod2-cms-content-sync` task and its secret `cms/CONTENT_SYNC_SSH_KEY` were removed on 2026-11-17 with the Lightsail site box); 25 EMPTY secrets `gkoi/prod2/<app>/<NAME>`; execution roles `/gkoi/gkoi-prod2-exec-{cms,engine,fm}` + task roles `/gkoi/gkoi-prod2-task-*`; log group `/gkoi/prod2/ecs/engine-edge` | network, edge-alb, data, registry state; the existing `gkoi/edge/live-origin` secret (ARN only); the buckets `gkoi-beta-vods` / `gkoi-beta-files`; observability's log groups |
+| `compute` | ECS cluster `gkoi-prod2` (Container Insights, FARGATE); services `cms`, `engine-api`, `engine-worker`, `fm-api`, `fm-worker`, `fm-web` (each held at 0 while in `parked_services` — default all; `rehearsal = true` points the engine at the scratch bucket only); migrator task definitions `gkoi-prod2-{cms,engine,fm}-migrate` (the migration-time `gkoi-prod2-cms-content-sync` task and its secret `cms/CONTENT_SYNC_SSH_KEY` were removed on 2026-11-17 with the Lightsail site box); 29 EMPTY secrets `gkoi/prod2/<app>/<NAME>` (cms 10, engine 13, fm 6 since 1.1.8 P7); execution roles `/gkoi/gkoi-prod2-exec-{cms,engine,fm}` + task roles `/gkoi/gkoi-prod2-task-*`; log group `/gkoi/prod2/ecs/engine-edge` | network, edge-alb, data, registry state; the existing `gkoi/edge/live-origin` secret (ARN only); the buckets `gkoi-beta-vods` / `gkoi-beta-files`; observability's log groups |
 | `game` | Per enabled game region (usw2, euc1, use1 on; apne1 defined + off — its VPC exists for the Tokyo media box): an ASG of ONE War Room game box (`t3a.xlarge` standard credits = the live boxes, Ubuntu 24.04, SSM only) running GKOIBuilder_AI's `ops/warroom-game` from the release's own source.zip, its EIP, SG (tcp 9443, tcp + udp 8443), role `/gkoi/gkoi-prod2-game-<key>`, `/gkoi/prod2/game/<key>/config`, rehearsal A records `game-/gw-<key>-p2` (the live names behind `manage_live_records`), alarms; once: the EMPTY secret `gkoi/prod2/game/match-server-key`, the box bundle. README in `envs/prod2/game/` | network, observability state; `releases/warroom-game.json` (gkoi-release warroom-game); `gkoi/warroom-game` in each region's ECR; zone `gkoi.com` |
 | `rehearsal` | The private go-live rehearsal driver: task definition `gkoi-prod2-rehearsal-driver` (Node 22 Alpine from ECR Public + ffmpeg; the driver inlined), roles `/gkoi/gkoi-prod2-{exec,task}-rehearsal-driver`, log group `/gkoi/prod2/ecs/rehearsal-driver`, SSM `/gkoi/prod2/rehearsal/run-config`. README in `envs/prod2/rehearsal/` | network, edge-alb, data, compute and media state; the gateway + origin-verify secrets (ARNs) |
 | `ops` | The orchestrator's SQL path to RDS (`prod-psql.sh` in GKOIBuilder_AI `scripts/session-tools/`): task definitions `gkoi-prod2-ops-psql-{cms,engine,fm}` (psql as the APP role, one transaction, read only unless asked, the result framed in its log), execution role `/gkoi/gkoi-prod2-exec-ops-psql` (no task role), log group `/gkoi/prod2/ecs/ops-psql` (1 day), SSM `/gkoi/prod2/ops/psql-run-config`. The caller needs `iam/gkoi-orchestrator-ops.json`. README in `envs/prod2/ops/` | data, compute, registry state; `gkoi/ci-postgres` |
@@ -93,8 +93,8 @@ distribution adds as an origin custom header; everything else on those hosts is 
 | 230 / 231 | www, origin-www | secret / everything else | → cms / 403 |
 
 The whole listener, one line per priority, is the output `listener_rule_table`; `envs/prod2/edge-alb/tests/` pins it for
-lock off (the 18 rules live on 2026-11-17 + 207, the labs robots.txt = 19), lock on (28) and a rotation (28, two
-accepted values, no rule above 5 condition values).
+lock off (the 18 rules live on 2026-11-17 + 207, the labs robots.txt = 19; 1.1.8 P7: + a third files rule − the old
+publishers rule 319 = still 19), lock on (28) and a rotation (28, two accepted values, no rule above 5 condition values).
 `tools/tf-run.sh` runs those tests before every edge-alb plan / apply (a failure = exit 4, no plan).
 
 - **Which Host CloudFront sends:** www's default behaviour forwards the viewer's Host (`www.gkoi.com`, the managed
@@ -316,6 +316,75 @@ Cheaper knobs if wanted: endpoints in one AZ only (~−$65), drop flow logs to `
 - **Valkey from the media boxes (P5):** the media agent needs `REDIS_URL`; `valkey_peer_cidrs` defaults (null) to the
   network stack's `edge_cidrs` (Frankfurt + Virginia); the usw2 box gets an SG-referenced rule from the media stack.
 
+## 1.1.8 release (P7)
+
+The infra half of the 1.1.8 stopped release (GKOIBuilder_AI `docs/runbooks/PROD-118-STOPPED-RELEASE-DRAFT.md` §0e items
+1–2 and §0b "DELETED RECORDINGS"; `PROD-CUTOVER-FILE-SERVER-REBUILD-DRAFT.md` §0 P7). Code only until the stop: prod is
+frozen, nothing here has been planned against AWS. Three stacks change: `data`, `edge-alb`, `compute`. (The media
+boxes' SRT ports are the one-ingest-address work: `envs/prod2/media/README.md`.)
+
+**What changes**
+
+| Stack | Change |
+|---|---|
+| `edge-alb` | `fm_public_paths` = the rebuilt file server's public locations: `/api/v1/healthz`, `/api/v1/readyz`, `/api/v2/assets`, `/api/v2/assets/*`, `/api/v2/publish/*`, `/public/*`, `/web/*`. `/api/v1/app/*` and `/thumbs/*` are dropped. Three paths per rule (2 hosts + 3 paths ≤ the ALB's 5 condition values), so 7 paths = THREE rules, priorities 300–302 (was 300–301). `/api/v2/admin/*` and `/ops/*` stay behind `cms_source_cidrs` (rule 320) or the 404 (321). A validation GUARANTEES no public pattern can match `/ops…`, `/api/v2/admin…` or `/api/v1/admin…`: it refuses any pattern whose literal prefix (the text before its first `*` / `?`) starts with one of them, or is a proper prefix of one and is followed by a wildcard (`/api/*`, `/*`, `/api/v2/*`); a fixed regex (never built from the input) reads the prefix, and a second validation allows only the ALB's path-pattern characters (so `/api/v2/*(` is refused). Rule 319 (`files_publishers`: the old `/api/v1/admin/*` from `fm_publisher_cidrs`, `88.20.102.164/32`) is DELETED with its variable — the rebuilt file server has no `/api/v1/admin`; build boxes publish through the public `/api/v2/publish/*` (workspace rule 10). The nginx raw-URI guard of `fm-proxy.conf.example` (a dot segment, `%2e` / `%2f`, `//`) has NO ALB equivalent; the private doors rely on their own credential. |
+| `data` | NEW `vod-archive-bucket.tf`: the bucket `gkoi-prod2-vod-archive-127214190346` (us-west-2): every public-access block on, `BucketOwnerEnforced`, SSE-S3, a TLS-only policy, abort incomplete multipart uploads after 7 days, NO expiry, NO versioning (an admin erase must erase), `prevent_destroy`. Not an origin of any CloudFront distribution. Output `vod_archive_bucket`. |
+| `compute` | Secrets: `cms/APP_SYNC_SECRET`, `cms/FILES_CLIENT_KEYS_SECRET`, `engine/CONTROL_TOKEN_KEY` created EMPTY; `cms_server_secret_env` maps `APP_SYNC_SECRET` + `FILES_CLIENT_KEYS_SECRET`, `engine_secret_env` maps `CONTROL_TOKEN_KEY` (the api, the worker AND `gkoi-prod2-engine-migrate` — the migrator is `merge(local.engine_api, …)`, the same secrets list). The execution roles' `GetSecretValue` lists follow from the maps (`iam.tf` `exec_apps`), nothing hand-listed. Engine env: `VOD_ARCHIVE_BUCKET` = the data output (api, worker and migrator share one env); `SITE_SERVICE_URL` removed. Engine task roles (`engine-api`, `engine-worker`): `s3:ListBucket` + `GetBucketLocation` on the archive bucket, `Get` / `Put` / `DeleteObject` on its objects. Not in rehearsal mode (no variable, no grant). The plan stops when the data stack has no `vod_archive_bucket` output. FM env: `BOOTSTRAP_ADMIN_EMAIL` from `fm_bootstrap_admin_email` (default `null` = the key is absent = bootstrap closed; `""` and anything zod's `.email()` refuses are refused, they would stop the FM's boot) — **it stays `null` for 1.1.8: the stop does NOT bootstrap the ops console** (below); `PUBLIC_BASE_URL`, `THUMBS_PUBLIC_BASE_URL`, `ASSETS_ORPHAN_SWEEP_MODE`, `ASSETS_AUTO_SYNC_MAX_BYTES` removed. |
+
+Tests (offline, mock provider): `envs/prod2/edge-alb/tests/site-origin-lock.tftest.hcl` (the tables now pin 300–302 and
+no 319; 19 / 28 / 28 rules; new runs: the exact public set and no `/api/v1/admin` rule, `/api/v2/*`, `/o?s/*`, `/*`,
+`/ops/api/*`, `/api/v2/admin/sync`, `/api/*`, `/api/v2/*(` refused, near misses allowed) and the new
+`envs/prod2/compute/tests/release-118.tftest.hcl` (ten runs: the secrets and their maps incl. the migrator, the archive
+env + grants, rehearsal without them, the plan refused without the data output, the bootstrap address set; `""`,
+`ops@example.c`, `o!ps@example.com`, `o..ps@…`, `.ops@…` refused).
+
+**Expected plan shape** (estimated from the code — NOT a plan; read the real one row by row)
+
+| Stack | Add | Change | Destroy | Rows |
+|---|---|---|---|---|
+| `data` | 6 | 0 | 0 | `aws_s3_bucket` + public-access block, ownership, encryption, lifecycle, bucket policy (`vod_archive`) |
+| `edge-alb` | 1 | 2 | 1 | `files_public["2"]` created; `files_public["0"]`, `["1"]` updated in place (new path values, same priorities); `files_publishers[0]` (rule 319) DESTROYED — expected, so this apply needs `--allow-destroy` |
+| `compute` | 11 | 9 | 8 | 3 secrets; 8 task definitions REPLACED (cms, engine-api, engine-worker, fm-api, fm-worker, the 3 migrators) = 8 add + 8 destroy; services cms, engine-api, engine-worker, fm-api, fm-worker updated (new revision); `aws_iam_role_policy.exec["cms"]`, `["engine"]` and `aws_iam_role_policy.engine["engine-api"]`, `["engine-worker"]` updated. The release pins replace the SAME task definitions, so with the pins the counts stay the same. `ingest_auto_host` is NEVER committed with P7: it is a separate, later compute apply (runbook §5.5, after the media certificates) with its own plan. Replaced task definitions need `--allow-destroy`. |
+
+Anything else in a plan (a bucket or secret DESTROYED, an RDS / EFS / ALB row) = stop and find out why.
+
+**Secrets to create and fill inside the stop** (names only; each ≥ 32 bytes, e.g. `openssl rand -hex 32`):
+`gkoi/prod2/cms/APP_SYNC_SECRET` (the prod sync secret made ahead — see the H1 note), `gkoi/prod2/cms/FILES_CLIENT_KEYS_SECRET`,
+`gkoi/prod2/engine/CONTROL_TOKEN_KEY`. The compute apply CREATES the three entries empty; the values are put afterwards
+and never pass through Terraform. **Put each value WITHOUT a trailing newline** (`--secret-string "$(cat file)"` or
+`printf '%s'`, not `file://` of a file that ends in `\n`): the site and the engine use the bytes as they are, and the
+pre-made `APP_SYNC_SECRET.prod` file ends in a newline (FM audit H1). Then confirm the site's sync key list shows
+`opens: true`.
+
+**Apply order (inside the stop).** The engine migrator needs `CONTROL_TOKEN_KEY`, and the 1.1.8 api AND migrator refuse
+to boot without it. The migrate task definition and the execution role's right to read the new secret exist only after
+a compute apply, so that apply must come BEFORE the migrators run — with every service still parked, it rolls nothing:
+
+1. The release pins committed (`gkoi-release` for the three repos, the images already in ECR) together with this change.
+2. `data` apply (the archive bucket; additive) — first, because compute's plan stops without its output.
+3. `compute` apply with `parked_services` = all six (the stop's park, §2): the new pins + P7 — the empty secrets, the
+   IAM, the new task definitions and migrators; nothing runs. `edge-alb` apply (the P7 paths) beside it.
+4. Put the three secret values (above). Check: none is still empty (an empty ECS secret stops the task).
+5. The migrators in the runbook's order (file manager → engine → site) from the generated revisions — no hand-made
+   revision. Check: no `FATAL` line in the engine-migrate log.
+6. Unpark (`parked_services = []`) and apply `compute` again.
+
+If a hand-made engine migrate revision is used anyway (the 11-18 way: a copy of the last one with the new image), it
+must ALSO carry the secret `CONTROL_TOKEN_KEY` → the full ARN of `gkoi/prod2/engine/CONTROL_TOKEN_KEY`, and the
+execution role `gkoi-prod2-exec-engine` must already read that ARN — which only the compute apply grants. Without
+either, the migrator exits with `FATAL: CONTROL_TOKEN_KEY is required`.
+
+The runbook's §5 order (media images first, the media apply, the boxes, then compute's `ingest_auto_host`) is
+unchanged; the `ingest_auto_host` compute apply is a separate, later compute apply (§5.5, after the media
+certificates) — never committed with P7.
+
+**The ops console is NOT bootstrapped in the 1.1.8 stop** (decision after the P7 audit). Prod has no route to it, and
+while `BOOTSTRAP_ADMIN_EMAIL` is set with no ops admin yet, anything that leaves through the NAT (every ECS task: the
+NAT address is in `cms_source_cidrs`) can reach `/ops/auth/bootstrap`. So `fm_bootstrap_admin_email` stays `null` (the
+key absent, bootstrap answers 404) and the runbook's §4.1a step 5 is skipped. The access route — an ECS Exec
+port-forward to fm-api, or a source-IP rule on the ALB — is an AFTER-RELEASE decision, and the address is set ONLY
+together with that route, in the same change.
+
 ## The compute stack (`envs/prod2/compute`)
 
 ECS Fargate (amd64, platform 1.4.0) in the home VPC's private subnets, every task in the SG `gkoi-prod2-ecs-tasks`, no
@@ -366,7 +435,8 @@ Per app: `cms` DB_PASSWORD, AUTH_ENCRYPTION_KEY, APP_API_SECRET, LABS_SUB_KEY, C
 SMTP_PASS · `engine` POSTGRES_APP_PASSWORD, REDIS_URL, SESSION_COOKIE_SECRET, VAULT_MASTER_KEY, GATEWAY_SHARED_SECRET,
 RELAY_SHARED_SECRET, MK_POOL_READ_SECRET, MK_POOL_API_PASS, PREVIEW_TOKEN_KEY, TWITCH_CLIENT_SECRET, GOOGLE_CLIENT_SECRET,
 KICK_CLIENT_SECRET · `fm` POSTGRES_APP_PASSWORD, REDIS_URL, SESSION_COOKIE_SECRET, VAULT_MASTER_KEY, GATEWAY_SHARED_SECRET,
-CDN_PRIVATE_KEY_B64. Optional: `extra_secrets = { cms = ["CMS_LABS_ISOLATION_TOKEN"] }` + `cms_nginx_secret_env`.
+CDN_PRIVATE_KEY_B64 · since 1.1.8 P7 also `cms` APP_SYNC_SECRET, FILES_CLIENT_KEYS_SECRET and `engine` CONTROL_TOKEN_KEY
+("1.1.8 release (P7)" above). Optional: `extra_secrets = { cms = ["CMS_LABS_ISOLATION_TOKEN"] }` + `cms_nginx_secret_env`.
 
 Plain env: the defaults are in `env-defaults.tf`; the `*_env` variables are merged on top (one key at a time). The data
 addresses (RDS endpoint, buckets, the VPC CIDR) come from state. `__SET_ME__` marks what only the prod box knows (the
@@ -402,7 +472,8 @@ Execution roles, one per app (`/gkoi/gkoi-prod2-exec-{cms,engine,fm}`): `ecr:Get
 name. Task roles, one per service (`/gkoi/gkoi-prod2-task-*`), all with the four `ssmmessages` actions (ECS Exec):
 `cms` EFS ClientMount/ClientWrite through the content access point; `engine-api` / `engine-worker` the recordings bucket(s)
 (`gkoi-beta-vods` + `engine_extra_vod_buckets`), `cloudfront:CreateInvalidation` on vod.gkoi.com's distribution,
-`cloudwatch:PutMetricData` in `GKOI/Engine` only; `fm-api` / `fm-worker` the assets bucket `gkoi-beta-files`; `fm-web` and
+`cloudwatch:PutMetricData` in `GKOI/Engine` only, and (1.1.8 P7, not in rehearsal mode) List on the archive bucket
+`gkoi-prod2-vod-archive-127214190346` + Get / Put / DeleteObject on its objects; `fm-api` / `fm-worker` the assets bucket `gkoi-beta-files`; `fm-web` and
 `migrate` (engine + FM migrators) nothing else. No task role reads Secrets Manager (ECS injects the values through the
 execution role; the apps never call it) and no KMS grant is needed (the secrets use the AWS-managed key; both buckets
 are SSE-S3).
@@ -429,7 +500,7 @@ It runs (min 1, ~$9/month) only because the target group exists; `fm_web_enabled
 | fm-api | 0.5 vCPU / 1 GB | 18.0 |
 | fm-worker | 0.5 vCPU / 2 GB | 21.3 |
 | fm-web | 0.25 vCPU / 0.5 GB | 9.0 |
-| **Total** | | **≈ $142** (+ 25 secrets ≈ $10, Container Insights, log ingestion; migrators cost seconds) |
+| **Total** | | **≈ $142** (+ 29 secrets ≈ $12, Container Insights, log ingestion; migrators cost seconds) |
 
 ### Things to decide / know before the first apply
 

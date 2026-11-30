@@ -65,7 +65,7 @@ locals {
     CDN_DOWNLOAD_BASE    = "https://vod.gkoi.com"
     PUBLIC_API_URL       = "https://www.gkoi.com/streaming"
     PORTAL_URL           = "https://www.gkoi.com"
-    SITE_SERVICE_URL     = "https://www.gkoi.com"
+    # (SITE_SERVICE_URL removed with 1.1.8 P7: the engine no longer reads it — mikaido SPEC-INGEST-CORE-V1 step 8.)
     # HOME_DESTINATION_NAME + LIVE_CDN_BASE from prod (2026-11-11; without the first the app says "Streaming to Mikaido")
     HOME_DESTINATION_NAME = "GKOI"
     LIVE_CDN_BASE         = "https://live.gkoi.com"
@@ -90,22 +90,20 @@ locals {
   }
 
   default_fm_env = {
-    APP_ENV                    = "production"
-    API_PORT                   = "3200"
-    LOG_LEVEL                  = "info"
-    POSTGRES_DB                = "filemanager"
-    POSTGRES_APP_USER          = "filemanager_app"
-    PGSSLMODE                  = "require"
-    API_PRIVATE_NO_STORE       = "1"
-    PUBLIC_BASE_URL            = "https://files.gkoi.com"
-    THUMBS_PUBLIC_BASE_URL     = "https://cdn.gkoi.com"
-    S3_ENDPOINT_INTERNAL       = "https://s3.us-west-2.amazonaws.com"
-    S3_ENDPOINT_PUBLIC         = "https://s3.us-west-2.amazonaws.com"
-    S3_REGION                  = "us-west-2"
-    S3_FORCE_PATH_STYLE        = "0"
-    CDN_DOWNLOAD_BASE          = "https://dl.gkoi.com"
-    CDN_KEY_PAIR_ID            = "K2DJ50W8CDZ68L" # from prod (2026-11-11)
-    ASSETS_ORPHAN_SWEEP_MODE   = "report"
-    ASSETS_AUTO_SYNC_MAX_BYTES = "1073741824" # from prod (2026-11-11; the 256 MiB default stops large avatars auto-syncing)
+    APP_ENV              = "production"
+    API_PORT             = "3200"
+    LOG_LEVEL            = "info"
+    POSTGRES_DB          = "filemanager"
+    POSTGRES_APP_USER    = "filemanager_app"
+    PGSSLMODE            = "require"
+    API_PRIVATE_NO_STORE = "1"
+    S3_ENDPOINT_INTERNAL = "https://s3.us-west-2.amazonaws.com"
+    S3_ENDPOINT_PUBLIC   = "https://s3.us-west-2.amazonaws.com"
+    S3_REGION            = "us-west-2"
+    S3_FORCE_PATH_STYLE  = "0"
+    CDN_DOWNLOAD_BASE    = "https://dl.gkoi.com"
+    CDN_KEY_PAIR_ID      = "K2DJ50W8CDZ68L" # from prod (2026-11-11)
+    # Removed with 1.1.8 P7 (the rebuilt file server reads none of them): PUBLIC_BASE_URL, THUMBS_PUBLIC_BASE_URL,
+    # ASSETS_ORPHAN_SWEEP_MODE, ASSETS_AUTO_SYNC_MAX_BYTES. BOOTSTRAP_ADMIN_EMAIL comes from var.fm_bootstrap_admin_email.
   }
 }

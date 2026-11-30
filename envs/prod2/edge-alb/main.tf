@@ -905,7 +905,12 @@ resource "aws_lb_listener_rule" "cms_forbidden" {
 # everything else (admin, auth incl. the one-shot register, devices, /me) 404. The CMS (and the engine pilot) used a
 # PRIVATE listener (172.26.7.222:3210) open to the site box only. Here: the public paths for everyone, every other path
 # only from var.cms_source_cidrs (the NAT every ECS task leaves by), else 404.
-# (cdn.gkoi.com's /thumbs/* behaviour uses files.gkoi.com as its origin — /thumbs/* is public on purpose.)
+# 1.1.8 (P7): the public list is the REBUILT file server's (variables.tf fm_public_paths: health, /api/v2/assets[/*],
+# /api/v2/publish/*, /public/*, /web/*); /api/v1/app/* and /thumbs/* are gone (cdn.gkoi.com's /thumbs/* is retired).
+# What the ALB can NOT copy from fm-proxy.conf.example: its raw-URI guard (400 on a dot segment, an encoded `.` / `/`
+# or `//`). The ALB has no raw-URI condition (and, as the ALB documentation lists them, `%` is not a path-pattern
+# character — not re-checked against AWS here); the private doors behind it carry their own credential (the site's
+# signed note on /api/v2/admin/**, a password + TOTP session on /ops/**).
 resource "aws_lb_listener_rule" "files_public" {
   for_each     = local.fm_public_path_groups
   listener_arn = aws_lb_listener.https.arn
@@ -955,28 +960,9 @@ resource "aws_lb_listener_rule" "files_private" {
   }
 }
 
-# Build boxes with a scoped build key (fm-publish): the admin API only, from var.fm_publisher_cidrs. The uploads themselves
-# go to the bucket by presigned URL, not through here.
-resource "aws_lb_listener_rule" "files_publishers" {
-  count        = length(var.fm_publisher_cidrs) > 0 ? 1 : 0
-  listener_arn = aws_lb_listener.https.arn
-  priority     = 319
-
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.svc["fm-api"].arn
-  }
-
-  condition {
-    host_header { values = local.fm_fqdns }
-  }
-  condition {
-    source_ip { values = var.fm_publisher_cidrs }
-  }
-  condition {
-    path_pattern { values = ["/api/v1/admin/*"] }
-  }
-}
+# (Rule 319 `files_publishers` — the old file manager's /api/v1/admin/* for fm-publish build boxes, from
+# fm_publisher_cidrs — was removed with 1.1.8 P7: the rebuilt file server has no /api/v1/admin; build boxes publish
+# through the public /api/v2/publish/* with their client key. Workspace rule 10: old paths are removed.)
 
 resource "aws_lb_listener_rule" "files_other" {
   listener_arn = aws_lb_listener.https.arn
