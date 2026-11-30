@@ -315,7 +315,7 @@ variable "ingest_regional_stream_hosts" {
     The old live_stream_host keeps its plain A record (still managed) until ingest_auto_latency_records.
   EOT
   type        = map(string)
-  default     = {}
+  default     = { usw2 = "stream-usw2.gkoi.com" }
   validation {
     condition     = alltrue([for k, h in var.ingest_regional_stream_hosts : contains(["usw2", "euc1", "use1", "apne1"], k) && can(regex("^[a-z0-9-]+\\.gkoi\\.com$", h))])
     error_message = "ingest_regional_stream_hosts: a media region key → a single label under gkoi.com."
@@ -331,7 +331,7 @@ variable "ingest_auto_host" {
     compute stack's ingest_auto_host — set it AFTER the media agents run this (the engine env example's deploy order).
   EOT
   type        = string
-  default     = ""
+  default     = "stream.gkoi.com"
   validation {
     condition     = var.ingest_auto_host == "" || can(regex("^[a-z0-9-]+\\.gkoi\\.com$", var.ingest_auto_host))
     error_message = "ingest_auto_host: \"\" or a single label under gkoi.com."
@@ -367,11 +367,11 @@ variable "ingest_geoip_country_file" {
     (infra/docker/media-agent.Dockerfile) — this stack only names its path. 1.1.8: /app/geoip/dbip-country-lite.csv.
   EOT
   type        = string
-  default     = ""
+  default     = "/app/geoip/dbip-country-lite.csv"
 }
 
 variable "cert_renewal_alarms" {
   description = "true = per box a metric filter on its bootstrap log group (certbot's log) + an alarm on any certificate renewal / issue failure."
   type        = bool
-  default     = false
+  default     = true
 }
