@@ -346,7 +346,7 @@ variable "ingest_auto_latency_records" {
     this on and the old record still in state stops on prevent_destroy — on purpose.
   EOT
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "ingest_srt" {
