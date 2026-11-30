@@ -139,6 +139,11 @@ override_data {
 run "repos_only" {
   command = apply
 
+  # Explicit since 2026-11-30: the committed default moved to "full" for the apply's step 3 (the switches are commits).
+  variables {
+    stage = "repos"
+  }
+
   assert {
     condition     = length(module.stack) == 0
     error_message = "stage = repos must create nothing but the repositories"
