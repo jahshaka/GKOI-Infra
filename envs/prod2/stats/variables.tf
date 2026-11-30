@@ -42,9 +42,9 @@ variable "statd_image_tag" {
 }
 
 variable "stats_app_image_tag" {
-  description = "gkoi/stats-app tag (the stats app 0.4.0: GKOI_Analytics tag stats-0.5.0-app-0.4.0 = 9f6179c, migration 006). The plan resolves it to its digest."
+  description = "gkoi/stats-app tag (the stats app 0.4.1: GKOI_Analytics tag stats-0.5.0-app-0.4.1 = 8e73897 — case-insensitive GKOI Live counter ids; no migration). The plan resolves it to its digest."
   type        = string
-  default     = "0.4.0"
+  default     = "0.4.1"
 }
 
 variable "postgres_image_tag" {
