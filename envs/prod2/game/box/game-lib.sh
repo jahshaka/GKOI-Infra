@@ -19,6 +19,7 @@ say()  { printf '%s: %s\n' "${GKOI_GAME_WHO:-gkoi-game}" "$*"; }
 warn() { printf '%s: WARNING: %s\n' "${GKOI_GAME_WHO:-gkoi-game}" "$*" >&2; WARNINGS=$((WARNINGS + 1)); }
 die()  { printf '%s: FAILED: %s\n' "${GKOI_GAME_WHO:-gkoi-game}" "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+tz_is_utc() { case "$1" in UTC|Etc/UTC) return 0 ;; *) return 1 ;; esac; } # `timedatectl show -p Timezone --value`: both names are UTC
 
 # ---- tools without the snap store (2026-11-11: api.snapcraft.io unreachable from a new ap-northeast-1 box for 15+ min;
 # flaky for two game boxes the same day). Snap first with three short tries, then a fallback that needs no snap.

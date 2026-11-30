@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# A stand-in for gkoi-aws for tools/tests/infra-run/run.sh: just enough of s3 / codebuild / logs for gkoi-infra-run.
+# Every call is logged to $FAKE_LOG; at start-build it also records what `gkoi-infra-run --busy` answers (the lock must
+# be held while a run is going).
+set -u
+printf '%s %s\n' "$1" "$2" >> "$FAKE_LOG"
+case "$1 $2" in
+  "s3 cp") exit 0 ;;
+  "codebuild start-build")
+    rc=0; "$FAKE_TOOL" --busy >/dev/null 2>&1 || rc=$?
+    printf 'busy-during-run %s\n' "$rc" >> "$FAKE_LOG"
+    echo "gkoi-infra-runner:fake-1" ;;
+  "codebuild batch-get-builds")
+    echo '{"builds":[{"buildStatus":"SUCCEEDED","currentPhase":"COMPLETED","logs":{},"phases":[]}]}' ;;
+  "logs get-log-events") echo '{"events":[],"nextForwardToken":"t"}' ;;
+  *) echo "fake-aws: unexpected call: $*" >&2; exit 9 ;;
+esac

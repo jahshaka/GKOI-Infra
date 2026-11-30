@@ -3,6 +3,7 @@
 #
 #   gkoi-infra-run <stack> plan|apply [--worktree] [--allow-destroy] [--yes] [--dry-run] [--no-start]
 #                                     [--upload-url-file FILE]
+#   gkoi-infra-run --busy             exit 0 (+ who) while a run holds this box's lock, 1 when free
 #
 #   <stack>          a directory under envs/prod2/ with a main.tf (network, edge-alb, data, registry, observability, …)
 #   --worktree       plan only: zip the working tree (tracked + untracked, minus .gitignore'd) instead of HEAD
@@ -16,13 +17,28 @@
 # s3://gkoi-build-sources-<acct>/gkoi-infra/source.zip, starts gkoi-infra-runner with TF_STACK / TF_ACTION
 # (+ ALLOW_DESTROY, SOURCE_SHA256, SOURCE_COMMIT), streams its log until it ends. The runner's buildspec is the repo's
 # own buildspec.yml (in the zip); no override. ONE run at a time: the source key is shared, so a second upload while a
-# run is queued would change what that run builds.
+# run is queued would change what that run builds. A lock file on this box ($GKOI_INFRA_RUN_LOCK, default
+# ~/.cache/gkoi/gkoi-infra-run.lock, flock) is held from before the upload until the run ends: a second run here is
+# refused. To ask whether a run is going, use `gkoi-infra-run --busy`, never `pgrep -f gkoi-infra-run` (a pattern
+# inside a `bash -c` line matches that shell itself). The lock covers THIS box only (other boxes: coordinate).
 set -euo pipefail
 GKOI_TOOL=gkoi-infra-run
 # shellcheck source=lib/gkoi-tools.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
 
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 2; }
+LOCK="${GKOI_INFRA_RUN_LOCK:-$HOME/.cache/gkoi/gkoi-infra-run.lock}"
+lock_open() {
+  mkdir -p "$(dirname "$LOCK")" || die "cannot make $(dirname "$LOCK") for the lock file"
+  exec 9>>"$LOCK" || die "cannot open the lock file $LOCK"
+}
+if [ "${1:-}" = --busy ]; then
+  [ $# -eq 1 ] || usage
+  lock_open
+  # a shared probe: it never blocks a run for longer than the run's own 10 s wait below
+  if flock -n -s 9; then say "free (no run holds $LOCK)"; exit 1; fi
+  say "busy: $(cat "$LOCK" 2>/dev/null || echo '?')"; exit 0
+fi
 [ $# -ge 2 ] || usage
 STACK="$1" ACTION="$2"
 shift 2
@@ -92,6 +108,10 @@ if [ "$DRY" = 1 ]; then
   show gkoi-aws logs get-log-events --log-group-name "<group>" --log-stream-name "<stream>" --start-from-head
   exit 0
 fi
+
+lock_open
+flock -w 10 9 || die "another gkoi-infra-run holds $LOCK: $(cat "$LOCK" 2>/dev/null || echo '?') — one run at a time (the source key is shared)"
+printf 'pid %s: %s %s at %s from %s (since %s)\n' "$$" "$STACK" "$ACTION" "$COMMIT" "$GKOI_INFRA" "$(date -u +%FT%TZ)" > "$LOCK"
 
 if [ "$ACTION" = apply ] && [ "$YES" = 0 ]; then
   [ -t 0 ] || die "apply needs --yes when not run from a terminal"
