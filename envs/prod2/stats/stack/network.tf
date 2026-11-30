@@ -32,7 +32,7 @@ resource "aws_security_group" "bootstrap" {
 
 resource "aws_security_group" "efs" {
   name        = "gkoi-prod2-stats-efs"
-  description = "statd's buffer EFS: NFS from the statd tasks only"
+  description = "statd buffer EFS: NFS from the statd tasks only"
   vpc_id      = local.vpc_id
   tags        = { Name = "gkoi-prod2-stats-efs" }
 }
