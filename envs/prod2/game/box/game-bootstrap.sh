@@ -27,8 +27,9 @@
 #              /metrics scraped (Prometheus → EMF: steal %, busy %, per-server CPU/RSS) and procstat for the processes
 #   imdsguard  REJECT the game runtime uid (host networking!) → 169.254.169.254: the game server never reaches the
 #              instance role (a systemd unit, re-applied at boot)
-#   secrets    Secrets Manager (us-west-2) → the tool's secrets dir: match-server-key.txt; ticket.p8 from its secret
-#              when the region names one, else generated ONCE on this box (Ed25519, PKCS#8 v2 DER, 83 bytes)
+#   secrets    Secrets Manager (us-west-2) → the tool's secrets dir: match-server-key.txt; results-key.txt;
+#              stats-push-<key>.key (+ the spool statd-spool-<key>) when matchd.json has analytics.push; ticket.p8 from
+#              its secret when the region names one, else generated ONCE on this box (Ed25519, PKCS#8 v2 DER, 83 bytes)
 #   image      ECR (this region's replica) gkoi/warroom-game@<digest> → tagged warroom-game:<tag> (what the tool runs)
 #   stack      the tool: `deploy <tag>` when another (or no) tag runs; drain + up when the env/config/secrets changed;
 #              nothing otherwise. Missing secrets: skipped, and gkoi-game-start.timer retries every 5 min
@@ -385,6 +386,42 @@ check_ticket_der() { # FILE → 0 = an 83-byte Ed25519 PKCS#8 v2
   [ "$(stat -c %s "$1")" = 83 ] && [ "$(head -c 16 "$1" | od -An -tx1 | tr -d ' \n')" = 3051020101300506032b657004220420 ]
 }
 
+# The statistics push key (matchd 0.13.0+ `analytics.push`; statd's MATCHD_KEY_<key>, 64 hex): wanted only when this
+# box's matchd.json has `analytics.push`. Never "pending": without the file matchd runs and logs its push OFF, so a
+# missing / malformed value is a WARNING and the stack still starts. A file already on the box is kept when the secret
+# has no value. The spool dir (persistent: the data dir) is made here when absent, owned by the runtime uid.
+phase_secrets_stats() { # TMPFILE (0600)
+  local tmp="$1" mj key want_key want_spool arn rc val data spool
+  mj="$(env_get WARROOM_CONFIG_DIR)/matchd.json"
+  jq -e '.analytics.push != null' "$mj" >/dev/null 2>&1 || return 0
+  key="$(cfg .key)"
+  want_key="/run/secrets/warroom/stats-push-$key.key"; want_spool="/var/lib/warroom/statd-spool-$key"
+  if [ "$(jq -r '.analytics.push.key_file' "$mj")" != "$want_key" ] || [ "$(jq -r '.analytics.push.spool_directory' "$mj")" != "$want_spool" ]; then
+    warn "secrets: matchd.json analytics.push names key_file $(jq -r '.analytics.push.key_file' "$mj") / spool $(jq -r '.analytics.push.spool_directory' "$mj"), not $want_key / $want_spool — no stats key installed (push OFF)"
+    return 0
+  fi
+  data="$(env_get WARROOM_DATA_DIR)"; spool="$data/statd-spool-$key"
+  if [ -d "$data" ] && [ ! -d "$spool" ]; then
+    install -d -m 0700 -o "$(env_get WARROOM_RUNTIME_UID)" -g "$(env_get WARROOM_RUNTIME_UID)" "$spool" || die "secrets: cannot create $spool"
+    say "secrets: made the statistics spool $spool"
+  fi
+  arn="$(cfg_or .secrets.stats_key '')"
+  rc=3; val=""; [ -z "$arn" ] || { rc=0; val="$(secret_value "$arn")" || rc=$?; }
+  case $rc in
+    0) if [[ "$val" =~ ^[0-9a-fA-F]{64}$ ]]; then
+         printf '%s' "$val" > "$tmp"; install_secret_file "$tmp" "stats-push-$key.key" || true
+       else
+         warn "secrets: the stats key in ${arn##*:secret:} is not 64 hex characters — not installed (the value is not printed); matchd's push stays OFF"
+       fi ;;
+    3) if [ -s "$(env_get WARROOM_SECRETS_DIR)/stats-push-$key.key" ]; then
+         warn "secrets: stats-push-$key.key is on the box but its secret has no value — kept"
+       elif [ -n "$arn" ]; then warn "secrets: no stats key (no value in ${arn##*:secret:}): matchd's push stays OFF"
+       else warn "secrets: no stats key (the box config names no .secrets.stats_key): matchd's push stays OFF"; fi ;;
+    *) warn "secrets: cannot read the stats key (${arn##*:secret:}): matchd's push stays OFF" ;;
+  esac
+  val=""
+}
+
 phase_secrets() {
   local tmp rc arn dir missing=() val
   tmp="$(mktemp)"; chmod 0600 "$tmp"   # mktemp creates 0600; the generator below writes into it
@@ -423,6 +460,8 @@ phase_secrets() {
       *) rm -f "$tmp"; die "secrets: cannot read the results key" ;;
     esac
   fi
+  val=""
+  phase_secrets_stats "$tmp"
   val=""
   # the gateway-ticket key: from its secret when the region names one, else this box's own (generated once)
   arn="$(cfg_or .secrets.ticket_key '')"
@@ -471,7 +510,9 @@ phase_image() {
 # =====================================================================================================================
 fingerprint() { # the inputs matchd reads at start (TLS excluded: the tool's own cert hook restarts for a renewal)
   local dir; dir="$(env_get WARROOM_SECRETS_DIR)"
-  cat "$BOX_ENV" "$(env_get WARROOM_CONFIG_DIR)/matchd.json" "$dir/match-server-key.txt" "$dir/ticket.p8" "$dir/results-key.txt" 2>/dev/null \
+  # (a file that is absent adds nothing: a box without the stats key keeps its old fingerprint)
+  cat "$BOX_ENV" "$(env_get WARROOM_CONFIG_DIR)/matchd.json" "$dir/match-server-key.txt" "$dir/ticket.p8" "$dir/results-key.txt" \
+    "$dir/stats-push-$(cfg .key).key" 2>/dev/null \
     | sha256sum | cut -d' ' -f1
 }
 start_timer() { # on|off — gkoi-game-start.timer: retry secrets,image,stack every 5 min while secrets are missing

@@ -142,6 +142,24 @@ override_data {
   values = { outputs = { alerts_topic_arns = { usw2 = "arn:aws:sns:us-west-2:127214190346:gkoi-ops-alerts", use1 = "arn:aws:sns:us-east-1:127214190346:gkoi-ops-alerts", apne1 = "arn:aws:sns:ap-northeast-1:127214190346:gkoi-ops-alerts" } } }
 }
 
+# The four stats push key secrets (the stats stack's), each with its OWN ARN, so a test can tell them apart.
+override_data {
+  target = data.aws_secretsmanager_secret.stats_key["usw2"]
+  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_usw2-Aa1111" }
+}
+override_data {
+  target = data.aws_secretsmanager_secret.stats_key["euc1"]
+  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_euc1-Bb2222" }
+}
+override_data {
+  target = data.aws_secretsmanager_secret.stats_key["use1"]
+  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_use1-Cc3333" }
+}
+override_data {
+  target = data.aws_secretsmanager_secret.stats_key["apne1"]
+  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apne1-Dd4444" }
+}
+
 variables {
   warroom_release_file  = "tests/warroom-game.fixture.json"
   warroom_tool_override = { s3_key = "warroom-game/tool/0123456789abcdef0123456789abcdef01234567.zip", sha256 = "4444444444444444444444444444444444444444444444444444444444444444", commit = "0123456789abcdef0123456789abcdef01234567" }
@@ -312,7 +330,102 @@ run "tool_override_outside_prefix" {
   expect_failures = [var.warroom_tool_override]
 }
 
-# The one APPLY (computed values: the secret ARN, the config size): last, and without live records (prevent_destroy
+# matchd's statistics push key: each box's config names, and its role may read (secret_arns = the OwnSecrets statement's
+# resources), ONLY its own region's gkoi/prod2/stats/MATCHD_KEY_<k> — never another region's.
+run "stats_key_own_region_only" {
+  command = plan
+  variables {
+    warroom_tool_override_regions = ["apne1"]
+  }
+  assert {
+    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : can(regex("^arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_${k}-[A-Za-z0-9]{6}$", local.config[k].secrets.stats_key))])
+    error_message = "every box config names its own region's MATCHD_KEY (us-west-2)"
+  }
+}
+
+run "stats_key_off" {
+  command = plan
+  variables {
+    warroom_tool_override_regions = ["apne1"]
+    stats_key_secret_prefix       = ""
+  }
+  assert {
+    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : local.config[k].secrets.stats_key == null]) && length(data.aws_secretsmanager_secret.stats_key) == 0
+    error_message = "prefix \"\" = no stats key anywhere (config null, no lookup)"
+  }
+}
+
+# The box side (box/game-bootstrap.sh, shipped in the bundle): the file at the path matchd 0.14.0's config reads, 0600 +
+# the runtime uid through install_secret_file, the spool made, never "pending", and the key in the restart fingerprint.
+run "stats_key_bootstrap_lines" {
+  command = plan
+  variables {
+    warroom_tool_override_regions = ["apne1"]
+  }
+  assert {
+    condition     = strcontains(file(aws_s3_object.bundle["game-bootstrap.sh"].source), "want_key=\"/run/secrets/warroom/stats-push-$key.key\"; want_spool=\"/var/lib/warroom/statd-spool-$key\"")
+    error_message = "the key + spool paths of ops/warroom-game/config/matchd.beta-<k>.json analytics.push"
+  }
+  assert {
+    condition     = strcontains(file(aws_s3_object.bundle["game-bootstrap.sh"].source), "printf '%s' \"$val\" > \"$tmp\"; install_secret_file \"$tmp\" \"stats-push-$key.key\" || true")
+    error_message = "written like the other keys: no newline added, install_secret_file (0600, the runtime uid)"
+  }
+  assert {
+    condition     = strcontains(file(aws_s3_object.bundle["game-bootstrap.sh"].source), "[[ \"$val\" =~ ^[0-9a-fA-F]{64}$ ]]")
+    error_message = "only a 64-hex value is installed"
+  }
+  assert {
+    condition     = strcontains(file(aws_s3_object.bundle["game-bootstrap.sh"].source), "install -d -m 0700 -o \"$(env_get WARROOM_RUNTIME_UID)\" -g \"$(env_get WARROOM_RUNTIME_UID)\" \"$spool\"")
+    error_message = "the spool dir made on the data dir, the runtime uid's, 0700"
+  }
+  assert {
+    condition     = strcontains(file(aws_s3_object.bundle["game-bootstrap.sh"].source), "\"$dir/stats-push-$(cfg .key).key\" 2>/dev/null")
+    error_message = "the stats key is in the restart fingerprint"
+  }
+  assert {
+    condition     = strcontains(file(aws_s3_object.bundle["game-bootstrap.sh"].source), "  phase_secrets_stats \"$tmp\"\n")
+    error_message = "phase_secrets calls the stats key step"
+  }
+  assert {
+    condition     = !strcontains(file(aws_s3_object.bundle["game-bootstrap.sh"].source), "missing+=(\"stats")
+    error_message = "a missing stats key never holds the stack (matchd runs with its push OFF)"
+  }
+  assert {
+    condition     = contains(keys(local.bundle_sha), "game-bootstrap.sh") && local.config.euc1.bundle.files["game-bootstrap.sh"] == filesha256("box/game-bootstrap.sh")
+    error_message = "the box gets this bootstrap (the bundle's sha256)"
+  }
+}
+
+# The role side needs the computed ARNs of the match-server + results secrets, so it is an APPLY (all four regions, no
+# live records — prevent_destroy would stop the teardown): secret_arns = the OwnSecrets statement's resources.
+run "apply_stats_key_role_scope" {
+  command = apply
+  variables {
+    game_regions = {
+      usw2  = { enabled = true, serve_live_names = true }
+      euc1  = { enabled = true, serve_live_names = true }
+      use1  = { enabled = true, serve_live_names = true }
+      apne1 = { enabled = true, serve_live_names = true }
+    }
+    warroom_tool_override_regions = ["apne1"]
+  }
+  assert {
+    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : contains(local.secret_arns[k], local.config[k].secrets.stats_key) && length(local.secret_arns[k]) == 3])
+    error_message = "each role reads the match-server key, the results key and its OWN stats key"
+  }
+  assert {
+    condition = alltrue(flatten([for k in ["usw2", "euc1", "use1", "apne1"] : [
+      for o in ["usw2", "euc1", "use1", "apne1"] : !contains(local.secret_arns[k], local.config[o].secrets.stats_key) if o != k
+    ]]))
+    error_message = "no role may read another region's stats key"
+  }
+  assert {
+    condition     = length([for k in ["usw2", "euc1", "use1", "apne1"] : k if anytrue([for a in local.secret_arns[k] : strcontains(a, "MATCHD_KEY_")])]) == 4 && alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : length([for a in local.secret_arns[k] : a if strcontains(a, "MATCHD_KEY_")]) == 1])
+    error_message = "exactly one MATCHD_KEY ARN per role"
+  }
+}
+
+# The last APPLY (computed values: the secret ARN, the config size): last, and without live records (prevent_destroy
 # would stop the test's own teardown).
 run "apply_tokyo_values" {
   command = apply
@@ -325,7 +438,7 @@ run "apply_tokyo_values" {
     error_message = "config size ${length(jsonencode(local.config.apne1))}"
   }
   assert {
-    condition     = length(local.secret_arns.apne1) == 2 && local.config.apne1.secrets.results_key != null && local.config.apne1.secrets.ticket_key == null
-    error_message = "match-server key only; the ticket key generated on the box"
+    condition     = length(local.secret_arns.apne1) == 3 && local.config.apne1.secrets.results_key != null && local.config.apne1.secrets.stats_key == "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apne1-Dd4444" && local.config.apne1.secrets.ticket_key == null
+    error_message = "match-server + results + its own stats key; the ticket key generated on the box"
   }
 }

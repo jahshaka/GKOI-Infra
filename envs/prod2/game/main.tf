@@ -85,6 +85,11 @@ locals {
     { for k, v in local.enabled : k => null },
     { for k, s in data.aws_secretsmanager_secret.ticket : k => s.arn },
   )
+  # matchd's statistics push key (analytics.push.key_file): each region's OWN secret of the stats stack, never another's
+  stats_key_arn = merge(
+    { for k, v in local.enabled : k => null },
+    { for k, s in data.aws_secretsmanager_secret.stats_key : k => s.arn },
+  )
 
   # ---- per-region config (the SSM parameter's body; the module adds the EIP + ASG facts) ------------------------
   config = {
@@ -119,6 +124,7 @@ locals {
         match_server_key = local.match_server_key_arn
         results_key      = local.results_key_arn
         ticket_key       = local.ticket_secret_arn[k]
+        stats_key        = local.stats_key_arn[k]
       }
       cw                = { namespace = var.cw_namespace, log_prefix = "/gkoi/prod2/game/${k}", metrics_log_group = "/gkoi/prod2/game/${k}/metrics" }
       drain_max_minutes = var.drain_max_minutes
@@ -134,7 +140,7 @@ locals {
 
   live_records = { for k, v in local.enabled : k => v.manage_live_records ? local.names[k].live : [] }
   acme_names   = { for k, v in local.enabled : k => distinct(concat(local.names[k].rehearsal, local.names[k].live)) }
-  secret_arns  = { for k, v in local.enabled : k => compact([local.match_server_key_arn, local.results_key_arn, local.ticket_secret_arn[k]]) }
+  secret_arns  = { for k, v in local.enabled : k => compact([local.match_server_key_arn, local.results_key_arn, local.ticket_secret_arn[k], local.stats_key_arn[k]]) }
 
   bundle_object_arns = [
     "arn:aws:s3:::${var.bundle_bucket}/${var.bundle_prefix}/*",
@@ -224,6 +230,14 @@ resource "aws_secretsmanager_secret" "results_key" {
 
 data "aws_secretsmanager_secret" "ticket" {
   for_each = { for k, v in local.enabled : k => v.ticket_key_secret if v.ticket_key_secret != null }
+  name     = each.value
+}
+
+# matchd 0.13.0+ (War Room 2.0): the statistics push key, one per region. The secrets belong to the STATS stack
+# (envs/prod2/stats: gkoi/prod2/stats/MATCHD_KEY_<k>, the same bytes statd holds for that region) and are only LOOKED UP
+# here (us-west-2). The box writes it as stats-push-<k>.key; without a value matchd runs with its push OFF.
+data "aws_secretsmanager_secret" "stats_key" {
+  for_each = var.stats_key_secret_prefix == "" ? {} : { for k, v in local.enabled : k => "${var.stats_key_secret_prefix}${k}" }
   name     = each.value
 }
 
