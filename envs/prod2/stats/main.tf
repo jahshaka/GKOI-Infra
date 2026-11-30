@@ -87,6 +87,36 @@ resource "aws_ecr_lifecycle_policy" "stats" {
   })
 }
 
+# Push rights for the box's images (README step 2). The orchestrator role's own IAM grants ECR push only on the repos it
+# was given by hand; rather than widen that role, each stats repo carries a REPOSITORY policy letting exactly that role
+# push and pull it (proven needed 2026-11-30: the first push was refused, ecr:GetDownloadUrlForLayer). Same account, so
+# the resource policy alone is enough; nothing else gains any right.
+data "aws_iam_role" "orchestrator" {
+  name = "gkoi-orchestrator"
+}
+
+resource "aws_ecr_repository_policy" "stats_push" {
+  for_each   = aws_ecr_repository.stats
+  repository = each.value.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "OrchestratorPushesTheStatsImages"
+      Effect    = "Allow"
+      Principal = { AWS = data.aws_iam_role.orchestrator.arn }
+      Action = [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+      ]
+    }]
+  })
+}
+
 # =================================================================================================================
 # Everything else (stage = "full")
 # =================================================================================================================
