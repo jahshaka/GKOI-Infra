@@ -357,7 +357,7 @@ variable "ingest_srt" {
     change, its old registry entry must be cleared or the engine's explicit ports set (README).
   EOT
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "ingest_geoip_country_file" {
