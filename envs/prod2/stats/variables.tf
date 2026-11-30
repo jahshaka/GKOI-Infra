@@ -18,7 +18,7 @@ variable "stage" {
     full  = everything (the images must exist: the plan resolves each tag to its digest).
   EOT
   type        = string
-  default     = "repos"
+  default     = "full"
   validation {
     condition     = contains(["repos", "full"], var.stage)
     error_message = "stage is repos or full."
