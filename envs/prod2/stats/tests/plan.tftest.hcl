@@ -168,7 +168,8 @@ run "repos_only" {
 run "full_parked" {
   command = apply
   variables {
-    stage = "full"
+    stage  = "full"
+    parked = true # explicit since 2026-11-30: the committed default moved to false (step 6)
   }
 
   # The repositories are the SAME objects as after step 1 (nothing replaced by the stage switch).

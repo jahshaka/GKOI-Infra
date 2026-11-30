@@ -28,7 +28,7 @@ variable "stage" {
 variable "parked" {
   description = "true = both services at 0 tasks (min = max = 0). Unpark once the secrets hold values and the database bootstrap has run."
   type        = bool
-  default     = true
+  default     = false
 }
 
 # -----------------------------------------------------------------------------------------------------------------
