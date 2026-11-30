@@ -33,7 +33,7 @@ modules/
   media-box/             one region's media box: ASG (1) + launch template, EIP, SGs, /gkoi/ role, SSM config, DNS, alarms
   game-box/              one region's War Room game box: ASG (1) + launch template, EIP, SG, /gkoi/ role, SSM config, DNS, alarms
 envs/prod2/
-  network/  edge-alb/  data/  registry/  observability/  compute/  media/  rehearsal/  game/  ops/   one state file each: prod2/<stack>/terraform.tfstate
+  network/  edge-alb/  data/  registry/  observability/  compute/  media/  rehearsal/  game/  ops/  stats/   one state file each: prod2/<stack>/terraform.tfstate
   releases/<repo>.json   the pinned image digests gkoi-release records (compute reads them)
 iam/                     policies for the hand-made gkoi-orchestrator role (attached by the operator; iam/README.md)
 ```
@@ -54,6 +54,7 @@ The state bucket, lock table, runner project and its role were created by hand i
 | `game` | Per enabled game region (usw2, euc1, use1 on; apne1 defined + off — its VPC exists for the Tokyo media box): an ASG of ONE War Room game box (`t3a.xlarge` standard credits = the live boxes, Ubuntu 24.04, SSM only) running GKOIBuilder_AI's `ops/warroom-game` from the release's own source.zip, its EIP, SG (tcp 9443, tcp + udp 8443), role `/gkoi/gkoi-prod2-game-<key>`, `/gkoi/prod2/game/<key>/config`, rehearsal A records `game-/gw-<key>-p2` (the live names behind `manage_live_records`), alarms; once: the EMPTY secret `gkoi/prod2/game/match-server-key`, the box bundle. README in `envs/prod2/game/` | network, observability state; `releases/warroom-game.json` (gkoi-release warroom-game); `gkoi/warroom-game` in each region's ECR; zone `gkoi.com` |
 | `rehearsal` | The private go-live rehearsal driver: task definition `gkoi-prod2-rehearsal-driver` (Node 22 Alpine from ECR Public + ffmpeg; the driver inlined), roles `/gkoi/gkoi-prod2-{exec,task}-rehearsal-driver`, log group `/gkoi/prod2/ecs/rehearsal-driver`, SSM `/gkoi/prod2/rehearsal/run-config`. README in `envs/prod2/rehearsal/` | network, edge-alb, data, compute and media state; the gateway + origin-verify secrets (ARNs) |
 | `ops` | The orchestrator's SQL path to RDS (`prod-psql.sh` in GKOIBuilder_AI `scripts/session-tools/`): task definitions `gkoi-prod2-ops-psql-{cms,engine,fm}` (psql as the APP role, one transaction, read only unless asked, the result framed in its log), execution role `/gkoi/gkoi-prod2-exec-ops-psql` (no task role), log group `/gkoi/prod2/ecs/ops-psql` (1 day), SSM `/gkoi/prod2/ops/psql-run-config`. The caller needs `iam/gkoi-orchestrator-ops.json`. README in `envs/prod2/ops/` | data, compute, registry state; `gkoi/ci-postgres` |
+| `stats` | The statistics system (SPEC-STATS-ON-AWS-V1): ECR `gkoi/{statd,stats-app}`; then (`stage = "full"`) its own EFS `gkoi-prod2-stats` (statd's buffer, access point uid 1000 / 0700), SGs `gkoi-prod2-{statd,stats-app,stats-db-bootstrap,stats-efs}`, 9 EMPTY secrets `gkoi/prod2/stats/*`, services `statd` (min 0 / max 100 %) + `stats-app` in cluster `gkoi-prod2` (held at 0 while `parked`), the one-off task `gkoi-prod2-stats-db-bootstrap`, CloudFront `stats.gkoi.com` → `stats-origin.gkoi.com` (origin-header lock), `stats-admin.gkoi.com` straight to the ALB, rules 500–509 + an extra certificate on the HTTPS listener, a listener :8860 on the internal ALB, Route 53 records. On shared objects only SEPARATE rule / listener / certificate resources. The bootstrap is run by the operator's own AWS user (`iam/gkoi-orchestrator-stats-bootstrap.json` is NOT attached). README in `envs/prod2/stats/` | network, edge-alb, data, compute state; zone `gkoi.com`; the internal ALB `gkoi-prod2-engine-internal` (data source); `gkoi/ci-postgres` |
 
 **Service counts.** The services live in `compute`. `edge-alb`'s `services` variable carries each control-plane service's
 port, health path, hosts and ECS `min_capacity` / `max_capacity` (all default 1 / 1, operator 2026-11-10) and outputs them
@@ -228,6 +229,9 @@ the lock (it does not know the secret), which is the point of the header over a 
 9. `game` (P6: independent of 3–8 — needs network, observability and a `gkoi-release warroom-game <tag>` record;
    `envs/prod2/game/README.md` "Apply order")
 10. `ops` (after data, compute and registry; then attach `iam/gkoi-orchestrator-ops.json` — `envs/prod2/ops/README.md`)
+11. `stats` (stand-alone, after network / edge-alb / data / compute: repos → push the images → `stage = "full"` → the
+    secrets → the database bootstrap (run by the operator) → `parked = false` —
+    `envs/prod2/stats/README.md` "Apply order"; every plan only creates, except the unpark's 2 in-place updates)
 
 Each stack: `plan`, read the summary, then `apply` (which re-plans and applies exactly that saved plan).
 

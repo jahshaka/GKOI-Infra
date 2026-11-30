@@ -1,0 +1,45 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadStatsBootstrapRunConfig",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:us-west-2:127214190346:parameter/gkoi/prod2/stats/db-bootstrap-run-config"
+    },
+    {
+      "Sid": "RunTheStatsDbBootstrapTaskOnly",
+      "Effect": "Allow",
+      "Action": "ecs:RunTask",
+      "Resource": "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-stats-db-bootstrap:*",
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": "arn:aws:ecs:us-west-2:127214190346:cluster/gkoi-prod2"
+        }
+      }
+    },
+    {
+      "Sid": "PassOnlyTheStatsDbBootstrapExecutionRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-stats-db-bootstrap",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ecs-tasks.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "WatchTasksInTheProdCluster",
+      "Effect": "Allow",
+      "Action": "ecs:DescribeTasks",
+      "Resource": "arn:aws:ecs:us-west-2:127214190346:task/gkoi-prod2/*"
+    },
+    {
+      "Sid": "ReadTheBootstrapLog",
+      "Effect": "Allow",
+      "Action": "logs:GetLogEvents",
+      "Resource": "arn:aws:logs:us-west-2:127214190346:log-group:/gkoi/prod2/ecs/stats-db-bootstrap:log-stream:*"
+    }
+  ]
+}
