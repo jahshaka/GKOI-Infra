@@ -19,7 +19,7 @@ Per enabled region (`modules/game-box`, in that region's VPC, public subnets):
 | Launch template | Canonical Ubuntu 24.04 amd64 gp3 (SSM public parameter — the live boxes run `ubuntu-noble-24.04-amd64-server-20261023`), **`t3a.xlarge`, credits `standard`** (= the live boxes, read 2026-11-11), gp3 40 GiB encrypted (= live), IMDSv2 only, hop limit 2 (= live), public IP at launch, user-data = only the config parameter's name |
 | Elastic IP | stable address for DNS; the box associates it to itself at boot (`phase eip`) |
 | SG `gkoi-prod2-game-<key>` | **exactly the live SG's IPv4 rules**: tcp 9443 (matchd), tcp 8443 (gateway WSS), udp 8443 (gateway WebTransport), from 0.0.0.0/0; egress all. Not open: 22, 80, the loopback monitors 9544/9545, the UE ports. The live SGs also carry `::/0` copies — dropped: the prod2 VPCs have no IPv6 |
-| IAM role + profile `/gkoi/gkoi-prod2-game-<key>` | SSM core + CloudWatch agent (managed); ECR pull of `gkoi/warroom-game` in its region; `GetSecretValue` on the match-server key (+ the region's ticket key if named); its own SSM parameter; S3 GET on the box bundle + `warroom-game/*/source.zip` + `warroom-game/tool/*`; `AssociateAddress` on its own EIP (tag-conditioned); its own ASG's lifecycle calls; Route 53 TXT `_acme-challenge.<its 4 names>` only. (The live boxes use the hand-made `gkoi-game-instance` profile, not under `/gkoi/`; its policies were not readable with the orchestrator role — SPEC-AWS-GAME-SERVERS-EC2 §1 lists them: the same three parts) |
+| IAM role + profile `/gkoi/gkoi-prod2-game-<key>` | SSM core + CloudWatch agent (managed); ECR pull of `gkoi/warroom-game` in its region; `GetSecretValue` on the match-server key + the results key + ITS OWN region's stats push key `gkoi/prod2/stats/MATCHD_KEY_<key>` (never another region's) (+ the region's ticket key if named); its own SSM parameter; S3 GET on the box bundle + `warroom-game/*/source.zip` + `warroom-game/tool/*`; `AssociateAddress` on its own EIP (tag-conditioned); its own ASG's lifecycle calls; Route 53 TXT `_acme-challenge.<its 4 names>` only. (The live boxes use the hand-made `gkoi-game-instance` profile, not under `/gkoi/`; its policies were not readable with the orchestrator role — SPEC-AWS-GAME-SERVERS-EC2 §1 lists them: the same three parts) |
 | SSM `/gkoi/prod2/game/<key>/config` | the box's whole configuration (no secret values: secrets are named by ARN) |
 | Log group `/gkoi/prod2/game/<key>/metrics` | the CloudWatch agent's Prometheus EMF records (3 days); the `container` / `syslog` / `bootstrap` groups are observability's |
 | Route 53 | A records (TTL 60) → the EIP for the **rehearsal** names `game-<key>-p2` + `gw-<key>-p2.gkoi.com`; the **live** names `game-<key>` + `gw-<key>.gkoi.com` (TTL 300, as today) only with `manage_live_records` (allow_overwrite + `prevent_destroy`) |
@@ -68,6 +68,13 @@ Once (us-west-2): the secret `gkoi/prod2/game/match-server-key` (EMPTY: no value
   (no trailing newline), then `roll.sh` on each box. `ticket_key_secret` per region pins one in Secrets Manager instead (base64 of the DER) if ever wanted. A box
   whose secret has no value yet does everything else, then `gkoi-game-start.timer` retries `secrets,image,stack` every
   5 min until the stack is up.
+  **`stats-push-<key>.key`** (matchd 0.13.0+, War Room 2.0: `analytics.push` → `https://stats.gkoi.com`) from
+  `gkoi/prod2/stats/MATCHD_KEY_<key>` — the STATS stack's secret (64 hex, the same bytes statd holds for that region),
+  looked up here (`stats_key_secret_prefix`); each box's role reads only its own. Wanted only when matchd.json has
+  `analytics.push` (key file `/run/secrets/warroom/stats-push-<key>.key`, spool `/var/lib/warroom/statd-spool-<key>` —
+  the bootstrap makes the spool on the data dir). NEVER pending: without the file matchd runs with its push OFF, so a
+  missing / malformed value is a warning. The file is in the restart fingerprint: a rotated value + `roll.sh` drains
+  and restarts the stack.
 - **The IMDS guard:** the game container uses host networking, so the IMDS hop limit does not keep it from the instance
   role. `phase imdsguard` REJECTs uid 10001 (the runtime user) → 169.254.169.254 (a boot unit). The live boxes lack this.
 - **CloudWatch:** our config replaces the tool's (`fetch-config` = one config): cpu incl. `usage_steal`, mem, swap,
@@ -283,7 +290,7 @@ credits drain or steal climbs: `cpu_credits = "unlimited"` (surplus ≤ ~$0.05 p
 ## Validate (offline)
 
 `terraform fmt -check`, `validate` (`init -backend=false -lockfile=readonly`) and `terraform test` (tests/plan.tftest.hcl:
-mock providers, a fixture release record — 9 runs) in `hashicorp/terraform:1.9`; `shellcheck -x` over `box/*.sh` and the
+mock providers, a fixture release record — 17 runs) in `hashicorp/terraform:1.9`; `shellcheck -x` over `box/*.sh` and the
 rendered user-data in `koalaman/shellcheck`.
 
 ## Cost (on-demand list prices from memory, per month — verify with the pricing data)

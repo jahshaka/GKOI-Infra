@@ -184,6 +184,12 @@ variable "results_key_secret" {
   default     = "gkoi/prod2/game/results-key"
 }
 
+variable "stats_key_secret_prefix" {
+  description = "Secrets Manager name prefix (us-west-2) of matchd's statistics push keys: <prefix><region key> per enabled region (the stats stack owns them: MATCHD_KEY_<k>, 64 hex). Each box may read ONLY its own. \"\" = no stats key on any box."
+  type        = string
+  default     = "gkoi/prod2/stats/MATCHD_KEY_"
+}
+
 variable "match_server_key_secret" {
   description = "Secrets Manager name (us-west-2) of OUR prod match-server key (gk_…, invites:read + plays:write), created EMPTY here."
   type        = string
