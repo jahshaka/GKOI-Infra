@@ -5,7 +5,7 @@
       "Sid": "FindTheUpgradeStoreByName",
       "Effect": "Allow",
       "Action": "cloudfront:DescribeKeyValueStore",
-      "Resource": "arn:aws:cloudfront::127214190346:key-value-store/*"
+      "Resource": "arn:aws:cloudfront::127214190346:key-value-store/6a6259b4-9e10-413e-9eed-e4f94f7fb63a"
     },
     {
       "Sid": "ReadAndWriteTheUpgradeSwitch",
@@ -16,7 +16,7 @@
         "cloudfront-keyvaluestore:GetKey",
         "cloudfront-keyvaluestore:UpdateKeys"
       ],
-      "Resource": "arn:aws:cloudfront::127214190346:key-value-store/*"
+      "Resource": "arn:aws:cloudfront::127214190346:key-value-store/6a6259b4-9e10-413e-9eed-e4f94f7fb63a"
     }
   ]
 }
