@@ -78,7 +78,9 @@ tools/gkoi-infra-run data apply --allow-destroy --yes    # ALLOW_DESTROY=yes: th
 It zips the repo (`git archive HEAD`, or `--worktree`: tracked + untracked minus `.gitignore`, so `.terraform/` and
 state never go), uploads it to `gkoi-infra/source.zip`, starts `gkoi-infra-runner` with `TF_STACK`, `TF_ACTION`
 (+ `ALLOW_DESTROY`, `SOURCE_SHA256`, `SOURCE_COMMIT`) and streams the build's log until it ends. The runner uses the
-repo's own root `buildspec.yml` from the zip (no override). One run at a time: the source key is shared.
+repo's own root `buildspec.yml` from the zip (no override). One run at a time: the source key is shared — a lock
+file on this box (`~/.cache/gkoi/gkoi-infra-run.lock`, flock) refuses a second run; ask `gkoi-infra-run --busy`
+(exit 0 = busy, 1 = free), never `pgrep -f` (it matches its own `bash -c`). Offline test: `tools/tests/infra-run/run.sh`.
 `--dry-run`, `--no-start` and `--upload-url-file` work as in gkoi-release.
 
 ## Databases: prod → RDS (`gkoi-db-dump` + `gkoi-db-restore`, stack `envs/prod2/db-restore`)

@@ -255,8 +255,13 @@ phase_hosts() {
 
 # =====================================================================================================================
 phase_warroom() {
+  # GKOI_GAME_WARROOM_PHASES: a SUBSET of the tool's phases (roll.sh only: it runs packages,ssm while the old server
+  # still serves, then the rest after the render). Anything outside WARROOM_PHASES is refused.
+  local phases="${GKOI_GAME_WARROOM_PHASES:-$WARROOM_PHASES}" p
+  for p in ${phases//,/ }; do [[ ",$WARROOM_PHASES," == *",$p,"* ]] || die "warroom: '$p' is not one of $WARROOM_PHASES"; done
   [ -x "$WR/bootstrap.sh" ] || die "no $WR/bootstrap.sh (phase tool)"
-  "$WR/bootstrap.sh" --env "$BOX_ENV" apply --only "$WARROOM_PHASES" || die "ops/warroom-game bootstrap.sh apply failed (above; /var/log/warroom-game-bootstrap.log)"
+  [ "$phases" = "$WARROOM_PHASES" ] || say "warroom: the tool's phases $phases only (the rest ran earlier in this roll)"
+  "$WR/bootstrap.sh" --env "$BOX_ENV" apply --only "$phases" || die "ops/warroom-game bootstrap.sh apply failed (above; /var/log/warroom-game-bootstrap.log)"
 }
 
 # =====================================================================================================================
@@ -595,6 +600,8 @@ do_check() {
   # the tool's own check; its CloudWatch line is ours to own here (phase cloudwatch), so that one FAIL is expected
   out="$("$WR/bootstrap.sh" --env "$BOX_ENV" check 2>&1 || true)"
   fails="$(grep 'FAIL' <<<"$out" | grep -v 'CloudWatch agent' | grep -v '^bootstrap: check: ' || true)"
+  # Its timezone line wants the name `UTC` exactly; a tzdata update leaves the boxes on `Etc/UTC` (the same zone).
+  if tz_is_utc "$(timedatectl show -p Timezone --value 2>/dev/null)"; then fails="$(grep -v 'FAIL  *timezone not UTC' <<<"$fails" || true)"; fi
   if [ -z "$fails" ]; then echo "warroom bootstrap check: ok (its CloudWatch line excepted)"; else printf 'warroom bootstrap check:\n%s\n' "$fails"; bad=1; fi
   for conf in /etc/letsencrypt/renewal/*.conf; do
     [ -e "$conf" ] || continue

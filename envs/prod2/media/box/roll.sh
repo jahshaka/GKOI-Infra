@@ -1,14 +1,22 @@
 #!/bin/bash
 # roll.sh — roll a GKOI media box to the release its SSM config now names, in place, over SSM (no new instance).
 #
-#   roll.sh [--drain-wait MINUTES] [--force] [--dry-run]
+#   roll.sh [--drain-wait MINUTES] [--dns-drain-wait SECONDS] [--force] [--dry-run] [-h|--help]
+#
+#   --drain-wait is in MINUTES (default 0 = a busy box is refused at once); --dns-drain-wait in SECONDS (default 300,
+#   0 = off). Check `roll.sh --help` on the box first: an older box copy may not know every flag (a copy older than
+#   this help exits 2 on --help, printing its usage line).
 #
 # A release = commit envs/prod2/releases/mikaido.json (tools/gkoi-release) → apply the media stack (it rewrites
 # /gkoi/prod2/media/<key>/config: the image digests, the engine source.zip, the box bundle) → run this on the box:
 #
 #   aws ssm send-command --region <r> --document-name AWS-RunShellScript \
 #     --targets Key=tag:aws:autoscaling:groupName,Values=gkoi-prod2-media-<key> \
-#     --parameters 'commands=["/opt/gkoi-media/roll.sh --drain-wait 60"]' --timeout-seconds 7200
+#     --parameters 'commands=["/opt/gkoi-media/media-bootstrap.sh apply --only config && /opt/gkoi-media/roll.sh --drain-wait 60"]' \
+#     --timeout-seconds 7200
+#
+# (The bundle refresh first, in the same command: a running bash keeps reading the roll.sh it started with, so without
+# it the first roll after a bundle change runs the box's OLD roll.sh — 1.1.8: it refused --dns-drain-wait.)
 #
 # Steps:
 #   1. media-bootstrap.sh apply --only config: the new config + bundle + the engine's config files (sha256-checked);
@@ -43,7 +51,8 @@ while [ $# -gt 0 ]; do
     --dns-drain-wait) dns_wait="${2:-}"; shift 2 ;;
     --force) force=1; shift ;;
     --dry-run) dry=1; shift ;;
-    *) echo "usage: roll.sh [--drain-wait MINUTES] [--dns-drain-wait SECONDS] [--force] [--dry-run]" >&2; exit 2 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) echo "usage: roll.sh [--drain-wait MINUTES] [--dns-drain-wait SECONDS] [--force] [--dry-run] [-h|--help]" >&2; exit 2 ;;
   esac
 done
 [[ "$wait_min" =~ ^[0-9]+$ ]] || die "--drain-wait needs whole minutes"
