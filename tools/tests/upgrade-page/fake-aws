@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+# A tiny stand-in for gkoi-aws (state in $FAKE_STATE): just enough of cloudfront / cloudfront-keyvaluestore for
+# tools/gkoi-upgrade-page. Every call is logged to $FAKE_STATE.log; update-keys checks If-Match like the real store.
+import json, os, sys
+st_path = os.environ["FAKE_STATE"]
+st = json.load(open(st_path))
+a = sys.argv[1:]
+open(st_path + ".log", "a").write(" ".join(a[:2]) + "\n")
+def opt(n, d=None):
+    return a[a.index(n) + 1] if n in a else d
+def save(): json.dump(st, open(st_path, "w"))
+ARN = "arn:aws:cloudfront::127214190346:key-value-store/0a1b2c3d"
+svc, op = a[0], a[1]
+if svc == "cloudfront" and op == "describe-key-value-store":
+    if opt("--name") != "gkoi-upgrade" or not st.get("exists", True):
+        sys.stderr.write("An error occurred (EntityNotFound)\n"); sys.exit(254)
+    print(json.dumps({"ETag": "CTRL", "KeyValueStore": {"Name": "gkoi-upgrade", "ARN": ARN}}))
+elif svc == "cloudfront-keyvaluestore":
+    assert opt("--kvs-arn") == ARN, a
+    if op == "describe-key-value-store":
+        print(json.dumps({"KvsARN": ARN, "ETag": "E%d" % st["version"], "ItemCount": len(st["keys"]),
+                          "LastModified": "2026-12-01T03:00:00+00:00"}))
+    elif op == "list-keys":
+        print(json.dumps({"Items": [{"Key": k, "Value": v} for k, v in st["keys"].items()]}))
+    elif op == "update-keys":
+        if os.environ.get("FAKE_RACE"):
+            st["version"] += 1  # someone else wrote between the read and this write
+        if opt("--if-match") != "E%d" % st["version"]:
+            save(); sys.stderr.write("An error occurred (ConflictException): ETag mismatch\n"); sys.exit(254)
+        for d in json.loads(opt("--deletes", "[]")):
+            if d["Key"] not in st["keys"]:
+                sys.stderr.write("An error occurred (ResourceNotFoundException)\n"); sys.exit(254)
+            del st["keys"][d["Key"]]
+        for p in json.loads(opt("--puts", "[]")):
+            st["keys"][p["Key"]] = p["Value"]
+        st["version"] += 1; save()
+        print(json.dumps({"ETag": "E%d" % st["version"], "ItemCount": len(st["keys"])}))
+    else:
+        sys.exit("fake-aws: no " + op)
+else:
+    sys.exit("fake-aws: no %s %s" % (svc, op))

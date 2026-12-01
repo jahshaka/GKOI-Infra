@@ -1,0 +1,22 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "FindTheUpgradeStoreByName",
+      "Effect": "Allow",
+      "Action": "cloudfront:DescribeKeyValueStore",
+      "Resource": "arn:aws:cloudfront::127214190346:key-value-store/*"
+    },
+    {
+      "Sid": "ReadAndWriteTheUpgradeSwitch",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront-keyvaluestore:DescribeKeyValueStore",
+        "cloudfront-keyvaluestore:ListKeys",
+        "cloudfront-keyvaluestore:GetKey",
+        "cloudfront-keyvaluestore:UpdateKeys"
+      ],
+      "Resource": "arn:aws:cloudfront::127214190346:key-value-store/*"
+    }
+  ]
+}

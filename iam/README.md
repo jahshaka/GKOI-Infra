@@ -36,6 +36,18 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 gkoi-aws secretsmanager list-secret-version-ids --secret-id gkoi/prod2/edge/site-origin --query 'length(Versions)'
 ```
 
+- `gkoi-orchestrator-upgrade-page.json` — what `tools/gkoi-upgrade-page` (the maintenance-page switch,
+  `envs/prod2/upgrade-page`) needs: `cloudfront:DescribeKeyValueStore` (find the store by name) and
+  `cloudfront-keyvaluestore:DescribeKeyValueStore`, `ListKeys`, `GetKey`, `UpdateKeys`, on the account's key-value
+  stores (`key-value-store/*` — the store's id is a UUID made at apply; narrow it to the exact ARN, the stack's output
+  `kvs_arn`, once applied). Nothing else: no function, no distribution right. Attach it after the stack is applied and
+  check with `tools/gkoi-upgrade-page status` (prints `mode: off`, no AccessDenied):
+
+```bash
+aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-upgrade-page \
+  --policy-document file://iam/gkoi-orchestrator-upgrade-page.json
+```
+
 - `gkoi-orchestrator-stats-bootstrap.json` — **not attached; attaching it would let its holder read the RDS master
   password via RunTask overrides plus the log; only for a future orchestrator-run bootstrap, after that risk is
   accepted.** (A RunTask caller may override the container's command — e.g. to print `PGPASSWORD`, which the task's
