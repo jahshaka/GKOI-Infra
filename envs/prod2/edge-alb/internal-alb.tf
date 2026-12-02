@@ -134,7 +134,7 @@ output "engine_internal" {
 # too; the hop to the target is plain HTTP inside the VPC as before):
 #   private_engine_port (3100) → the existing api :3000 target group, /api/* and /ws/* only (never /internal/*: the
 #                                engine edge 404s it on the public path and this path must not open it)
-#   private_files_port  (3200) → a new target group, fm-api :3200, /api/* only
+#   private_files_port  (3200) → a new target group, fm-api :3200, /api/* and /public/* (the site's picture copies)
 # Only the ECS tasks SG may connect (no CIDR rule). compute registers fm-api in the new target group as soon as the
 # output private_services is non-null; the site switches only through compute's own flags. Nothing here is renamed:
 # the media boxes hold this ALB's DNS name in their SSM config.
@@ -256,7 +256,9 @@ resource "aws_lb_listener_rule" "private_files" {
 
   condition {
     path_pattern {
-      values = ["/api/*"]
+      # /public/* = the file server's credential-free public files: the site's picture copies (cms_file_copies) fetch
+      # them through this listener (2026-12-02: /api/* alone 404'd every copy → no store pictures on prod).
+      values = ["/api/*", "/public/*"]
     }
   }
 
