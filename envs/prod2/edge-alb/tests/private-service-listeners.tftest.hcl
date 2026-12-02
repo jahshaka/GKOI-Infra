@@ -289,11 +289,11 @@ run "flag_on_exact_resources" {
   assert {
     condition = (
       aws_lb_listener_rule.private_files[0].listener_arn == aws_lb_listener.private_files[0].arn &&
-      jsonencode(one(aws_lb_listener_rule.private_files[0].condition).path_pattern[0].values) == jsonencode(toset(["/api/*"])) &&
+      jsonencode(one(aws_lb_listener_rule.private_files[0].condition).path_pattern[0].values) == jsonencode(toset(["/api/*", "/public/*"])) &&
       one(aws_lb_listener_rule.private_files[0].action).type == "forward" &&
       one(aws_lb_listener_rule.private_files[0].action).target_group_arn == aws_lb_target_group.fm_internal[0].arn
     )
-    error_message = "flag on: 3200 forwards /api/* only to the FM group"
+    error_message = "flag on: 3200 forwards /api/* and /public/* to the FM group"
   }
   assert {
     condition = !anytrue([
