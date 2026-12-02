@@ -36,15 +36,15 @@ variable "parked" {
 # -----------------------------------------------------------------------------------------------------------------
 
 variable "statd_image_tag" {
-  description = "gkoi/statd tag (statd 0.5.0: two listeners, 8997 + 8998; GKOI_Analytics tag stats-0.5.0-app-0.4.0). The plan resolves it to its digest."
+  description = "gkoi/statd tag (statd 0.5.1: app_exit state unclean; two listeners, 8997 + 8998; GKOI_Analytics tag stats-0.5.1-app-0.4.2 = 7d11a08). The plan resolves it to its digest."
   type        = string
-  default     = "0.5.0"
+  default     = "0.5.1"
 }
 
 variable "stats_app_image_tag" {
-  description = "gkoi/stats-app tag (the stats app 0.4.1: GKOI_Analytics tag stats-0.5.0-app-0.4.1 = 8e73897 — case-insensitive GKOI Live counter ids; no migration). The plan resolves it to its digest."
+  description = "gkoi/stats-app tag (the stats app 0.4.2: the per-version x platform crash / unclean view; GKOI_Analytics tag stats-0.5.1-app-0.4.2 = 7d11a08). The plan resolves it to its digest."
   type        = string
-  default     = "0.4.1"
+  default     = "0.4.2"
 }
 
 variable "postgres_image_tag" {
