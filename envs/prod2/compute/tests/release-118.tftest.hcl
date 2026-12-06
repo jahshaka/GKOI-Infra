@@ -163,6 +163,27 @@ run "release_118_env" {
   }
 }
 
+# Q11 (SPEC-PLATFORM-STREAM-QUICK-WINS-V1): the worker publishes its session gauge into the ONE namespace its role may use.
+run "q11_worker_metrics_env" {
+  command = apply
+  assert {
+    condition = (
+      contains([for e in local.engine_worker.environment : "${e.name}=${e.value}"], "METRICS_CLOUDWATCH_NAMESPACE=${var.engine_metrics_namespace}") &&
+      contains([for e in local.engine_worker.environment : "${e.name}=${e.value}"], "METRICS_CLOUDWATCH_REGION=us-west-2") &&
+      contains([for e in local.engine_worker.environment : "${e.name}=${e.value}"], "VOD_BUILD_DIR=/scratch/vod-build")
+    )
+    error_message = "the worker carries METRICS_CLOUDWATCH_NAMESPACE (= the IAM-allowed namespace), METRICS_CLOUDWATCH_REGION and VOD_BUILD_DIR"
+  }
+  assert {
+    condition     = length(local.engine_worker.environment) == length(distinct([for e in local.engine_worker.environment : e.name]))
+    error_message = "no environment name twice in the worker"
+  }
+  assert {
+    condition     = !contains([for e in local.engine_api.environment : e.name], "METRICS_CLOUDWATCH_NAMESPACE")
+    error_message = "only the worker publishes the gauge"
+  }
+}
+
 run "bootstrap_email_set" {
   command = apply
   variables {
