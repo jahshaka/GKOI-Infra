@@ -493,6 +493,7 @@ EOF
     entrypoint: ["/bin/sh", "/etc/mediamtx/pool-entrypoint.sh"]
     environment:
       MTX_WEBRTCLOCALUDPADDRESS: ":$((8189 + 100 * i))"
+      MTX_WEBRTCLOCALTCPADDRESS: ":$((8189 + 100 * i))"
       MTX_WEBRTCADDITIONALHOSTS: "$stream"
       POOL_ID: "$(box_id)-p$i"
       PORTAL_INTERNAL_URL: "$url"
@@ -504,7 +505,8 @@ EOF
     ports:
       - "$((b + 1935)):1935"
       - "$((b + 1936)):1936"
-      - "$((8189 + 100 * i)):$((8189 + 100 * i))/udp"$srt_line
+      - "$((8189 + 100 * i)):$((8189 + 100 * i))/udp"
+      - "$((8189 + 100 * i)):$((8189 + 100 * i))/tcp"$srt_line
       - "$ip:$((b + 8889)):8889"
       - "$ip:$((b + 8888)):8888"
       - "$ip:$((b + 9997)):9997"
