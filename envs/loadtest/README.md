@@ -63,6 +63,48 @@ GKOI_LOADTEST_CIDRS=<your egress>/32 ./tf.sh plan      # review: 36 to add, 0 to
 ./destroy.sh                                           # terraform destroy + "nothing tagged purpose=loadtest is left"
 ```
 
+### Through the runner (this box: no AWS credential — operator ruling 2026-12-06)
+
+`tf.sh` picks its mode: `GKOI_LOADTEST_VIA=local|runner`, unset = `local` when the env holds an AWS credential
+(`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_WEB_IDENTITY_TOKEN_FILE`, or `~/.aws` exists), else `runner`. In runner
+mode Terraform runs in the `gkoi-infra-runner` CodeBuild project (role `gkoi-infra-apply`: PowerUserAccess + IAM on
+`role/gkoi/*` and `instance-profile/gkoi/*`, which covers `/gkoi/loadtest/`; 120 min timeout) as `TF_STACK=loadtest`
+(`tools/tf-run.sh` maps that name, and only that name, to `envs/loadtest`; every other stack stays `envs/prod2/<name>`).
+`tf.sh` itself STARTS NOTHING: plan / apply / destroy build the same inputs as the local mode (the run's SSH key,
+`operator_cidrs` = `GKOI_LOADTEST_CIDRS` or this box's egress /32 — `local.auto.tfvars` is git-ignored, so the runner
+never sees it) and call `tools/gkoi-infra-run loadtest <action> --no-start --upload-url-file FILE` (or `--dry-run`
+without a URL file). The zip + `start-build.json` (with `TF_VAR_ssh_public_key` / `TF_VAR_operator_cidrs`, and
+`ALLOW_DESTROY=yes` for destroy) land in `envs/loadtest/.terraform/runner/<action>/` (git-ignored), and the
+orchestrator's next steps are printed. apply / destroy zip HEAD (commit first); plan zips HEAD unless `--worktree`.
+
+**Outputs:** a runner apply (also one with NO changes) logs one line `GKOI_LOADTEST_OUTPUTS {…}` =
+`terraform output -json run`, compact. `tf.sh outputs-from-log <the build's log saved to a file>` checks it and saves it
+as `.terraform/runner/outputs.json`; `tf.sh output` (and so `run.sh`) then reads that file, or pass it yourself with
+`run.sh --outputs FILE` (the same JSON object; run.sh needs nothing else from Terraform). A lost log: run the apply
+build again — no changes, same line.
+
+**Destroy:** `TF_ACTION=destroy` is accepted for loadtest only and only with `ALLOW_DESTROY=yes`; the build runs
+`plan -destroy`, applies that plan, and fails (exit 5) unless `terraform state list` is empty afterwards. `destroy.sh`
+in runner mode prepares that build and prints the leftover queries instead of running them (exit 0 = prepared).
+
+The orchestrator's sequence (aws-mcp; us-west-2; the gkoi-infra checkout of this branch):
+
+```
+cd envs/loadtest
+GKOI_LOADTEST_VIA=runner ./tf.sh plan              # prepares .terraform/runner/plan/{source.zip,start-build.json}
+#   aws-mcp get_presigned_url  PUT s3://gkoi-build-sources-127214190346/gkoi-infra/source.zip   → save the URL to $U
+#   (re-run with --upload-url-file $U to upload under gkoi-infra-run's lock, or curl -fsS -X PUT -T …/source.zip "$(cat $U)")
+#   aws-mcp run_script  codebuild StartBuild  params = the JSON in .terraform/runner/plan/start-build.json
+#   poll BatchGetBuilds; read the CloudWatch log: "== plan summary: 36 to create, 0 to update, 0 to replace, 0 to delete"
+GKOI_LOADTEST_VIA=runner ./tf.sh apply --yes --upload-url-file $U      # HEAD; a fresh presigned URL each time
+#   StartBuild with .terraform/runner/apply/start-build.json; wait for SUCCEEDED; save the log text to apply.log
+./tf.sh outputs-from-log apply.log                 # → .terraform/runner/outputs.json
+./run.sh                                           # reads it through tf.sh output (or: --outputs .terraform/runner/outputs.json)
+GKOI_LOADTEST_VIA=runner ./destroy.sh --yes --upload-url-file $U
+#   StartBuild with .terraform/runner/destroy/start-build.json; the log must end
+#   "== destroyed; the state of envs/loadtest lists nothing"; then run the printed purpose=loadtest queries (all empty)
+```
+
 `run.sh` needs the engine checkout holding the release commit (default `../mikaido` beside the infra checkout;
 `--engine DIR`). Results go to `~/.cache/gkoi-loadtest/<run id>/` (`--out DIR`):
 
@@ -104,6 +146,9 @@ adds ~$0.30 each. **Worst case** (forgotten, the 6 h lifetime cap terminates bot
 docker run --rm -v "$PWD/../..":/w -w /w/envs/loadtest --entrypoint sh hashicorp/terraform:1.9.8 \
   -c 'terraform fmt -check -recursive && terraform init -backend=false -lockfile=readonly >/dev/null && terraform validate && terraform test'
 docker run --rm -v "$PWD":/m -w /m koalaman/shellcheck:stable -x tf.sh run.sh destroy.sh box/*.sh
+tests/runner-mode.sh                 # runner mode: prepare-only, the inputs, outputs-from-log → output, destroy.sh (41 checks)
+../../tools/tests/tf-run/run.sh      # the runner's build step: loadtest path, destroy rules, TF_VAR_ inputs (36 checks)
+../../tools/tests/infra-run/run.sh   # gkoi-infra-run: loadtest / destroy / TF_VAR_ forwarding in start-build.json (36 checks)
 ```
 
 `terraform test` (tests/plan.tftest.hcl, mock provider): the sizes, prod's image digest, `purpose=loadtest`, one AZ,

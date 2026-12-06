@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # gkoi-infra-run: run Terraform for one stack in the gkoi-infra-runner CodeBuild project, from THIS checkout.
 #
-#   gkoi-infra-run <stack> plan|apply [--worktree] [--allow-destroy] [--yes] [--dry-run] [--no-start]
-#                                     [--upload-url-file FILE]
+#   gkoi-infra-run <stack> plan|apply|destroy [--worktree] [--allow-destroy] [--yes] [--dry-run] [--no-start]
+#                                             [--upload-url-file FILE]
 #   gkoi-infra-run --busy             exit 0 (+ who) while a run holds this box's lock, 1 when free
 #
-#   <stack>          a directory under envs/prod2/ with a main.tf (network, edge-alb, data, registry, observability, …)
+#   <stack>          a directory under envs/prod2/ with a main.tf (network, edge-alb, data, registry, observability, …),
+#                    or `loadtest` = envs/loadtest (the throwaway Q14 load-test env); no other path
+#   destroy          loadtest ONLY, and only with --allow-destroy (committed code, like apply)
 #   --worktree       plan only: zip the working tree (tracked + untracked, minus .gitignore'd) instead of HEAD
-#   --allow-destroy  apply only: pass ALLOW_DESTROY=yes (the runner refuses a plan that deletes/replaces without it)
-#   --yes            apply without the interactive confirmation
+#   --allow-destroy  apply / destroy: pass ALLOW_DESTROY=yes (the runner refuses a plan that deletes/replaces without it)
+#   --yes            apply / destroy without the interactive confirmation
 #   --dry-run        zip + sha256 + print the commands; nothing uploaded, nothing started
 #   --no-start       upload and write start-build.json, do not start
 #   --upload-url-file FILE  upload with the presigned PUT URL in FILE instead of gkoi-aws
 #
 # Zips the repo (`git archive` of HEAD; apply needs a clean tree), uploads it to
 # s3://gkoi-build-sources-<acct>/gkoi-infra/source.zip, starts gkoi-infra-runner with TF_STACK / TF_ACTION
-# (+ ALLOW_DESTROY, SOURCE_SHA256, SOURCE_COMMIT), streams its log until it ends. The runner's buildspec is the repo's
-# own buildspec.yml (in the zip); no override. ONE run at a time: the source key is shared, so a second upload while a
+# (+ ALLOW_DESTROY, SOURCE_SHA256, SOURCE_COMMIT; for loadtest also TF_VAR_ssh_public_key / TF_VAR_operator_cidrs
+# when set in the caller's env — public values, never forwarded for a prod2 stack), streams its log until it ends.
+# The runner's buildspec is the repo's own buildspec.yml (in the zip); no override. ONE run at a time: the source key is shared, so a second upload while a
 # run is queued would change what that run builds. A lock file on this box ($GKOI_INFRA_RUN_LOCK, default
 # ~/.cache/gkoi/gkoi-infra-run.lock, flock) is held from before the upload until the run ends: a second run here is
 # refused. To ask whether a run is going, use `gkoi-infra-run --busy`, never `pgrep -f gkoi-infra-run` (a pattern
@@ -55,16 +58,28 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument $1" ;;
   esac
 done
-case "$ACTION" in plan|apply) ;; *) die "action must be plan or apply, not '$ACTION'" ;; esac
-if ! [[ "$STACK" =~ ^[a-z0-9-]+$ ]] || [ ! -f "$GKOI_INFRA/envs/prod2/$STACK/main.tf" ]; then
-  die "no stack envs/prod2/$STACK (main.tf)"
-fi
+case "$ACTION" in plan|apply|destroy) ;; *) die "action must be plan, apply or destroy, not '$ACTION'" ;; esac
+[[ "$STACK" =~ ^[a-z0-9-]+$ ]] || die "no stack '$STACK' (a directory name under envs/prod2/, or loadtest)"
+if [ "$STACK" = loadtest ]; then STACK_DIR=envs/loadtest; else STACK_DIR="envs/prod2/$STACK"; fi
+[ -f "$GKOI_INFRA/$STACK_DIR/main.tf" ] || die "no stack $STACK_DIR (main.tf)"
 [ -f "$GKOI_INFRA/buildspec.yml" ] || die "no runner buildspec.yml at the repo root"
-if [ "$ACTION" = apply ]; then
-  [ "$WORKTREE" = 0 ] || die "apply runs committed code only (no --worktree)"
-  [ -z "$(git -C "$GKOI_INFRA" status --porcelain)" ] || die "apply needs a clean gkoi-infra tree (commit first)"
+if [ "$ACTION" = destroy ]; then
+  [ "$STACK" = loadtest ] || die "destroy is for the loadtest stack only (a prod2 stack deletes through apply --allow-destroy)"
+  [ "$ALLOW_DESTROY" = 1 ] || die "destroy needs --allow-destroy (the runner refuses it without ALLOW_DESTROY=yes)"
+fi
+if [ "$ACTION" = apply ] || [ "$ACTION" = destroy ]; then
+  [ "$WORKTREE" = 0 ] || die "$ACTION runs committed code only (no --worktree)"
+  [ -z "$(git -C "$GKOI_INFRA" status --porcelain)" ] || die "$ACTION needs a clean gkoi-infra tree (commit first)"
 else
-  [ "$ALLOW_DESTROY" = 0 ] || die "--allow-destroy is for apply"
+  [ "$ALLOW_DESTROY" = 0 ] || die "--allow-destroy is for apply / destroy"
+fi
+# The load test's two inputs (public: its SSH public key, the operator's egress CIDRs as an HCL list) go to the
+# runner for loadtest only; the runner refuses a prod2 stack with either set.
+TFV_KEY="" TFV_CIDRS=""
+if [ "$STACK" = loadtest ]; then
+  TFV_KEY="${TF_VAR_ssh_public_key:-}" TFV_CIDRS="${TF_VAR_operator_cidrs:-}"
+elif [ -n "${TF_VAR_ssh_public_key:-}${TF_VAR_operator_cidrs:-}" ]; then
+  say "NOTE: TF_VAR_ssh_public_key / TF_VAR_operator_cidrs are set here; NOT forwarded (loadtest only)"
 fi
 
 GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/gkoi-infra-run.XXXXXX")"
@@ -90,13 +105,16 @@ unzip -Z1 "$GKOI_WORK/source.zip" | grep -x buildspec.yml >/dev/null || die "the
 KEY="gkoi-infra/source.zip"
 PROJECT="gkoi-infra-runner"
 jq -n --arg project "$PROJECT" --arg loc "$GKOI_BUCKET/$KEY" --arg stack "$STACK" --arg action "$ACTION" \
-  --arg sha "$SOURCE_SHA256" --arg commit "$COMMIT" --arg destroy "$ALLOW_DESTROY" '
+  --arg sha "$SOURCE_SHA256" --arg commit "$COMMIT" --arg destroy "$ALLOW_DESTROY" \
+  --arg tfv_key "$TFV_KEY" --arg tfv_cidrs "$TFV_CIDRS" '
   def v($n; $x): {name: $n, value: $x, type: "PLAINTEXT"};
   { projectName: $project, sourceTypeOverride: "S3", sourceLocationOverride: $loc,
     environmentVariablesOverride: ([v("TF_STACK"; $stack), v("TF_ACTION"; $action), v("SOURCE_SHA256"; $sha),
-      v("SOURCE_COMMIT"; $commit)] + (if $destroy == "1" then [v("ALLOW_DESTROY"; "yes")] else [] end)) }' \
+      v("SOURCE_COMMIT"; $commit)] + (if $destroy == "1" then [v("ALLOW_DESTROY"; "yes")] else [] end)
+      + (if $tfv_key != "" then [v("TF_VAR_ssh_public_key"; $tfv_key)] else [] end)
+      + (if $tfv_cidrs != "" then [v("TF_VAR_operator_cidrs"; $tfv_cidrs)] else [] end)) }' \
   > "$GKOI_WORK/start-build.json"
-say "$PROJECT: TF_STACK=$STACK TF_ACTION=$ACTION$([ "$ALLOW_DESTROY" = 1 ] && printf ' ALLOW_DESTROY=yes')"
+say "$PROJECT: TF_STACK=$STACK TF_ACTION=$ACTION$([ "$ALLOW_DESTROY" = 1 ] && printf ' ALLOW_DESTROY=yes')$([ -n "$TFV_CIDRS" ] && printf ' TF_VAR_operator_cidrs=%s' "$TFV_CIDRS")$([ -n "$TFV_KEY" ] && printf ' TF_VAR_ssh_public_key=(%s)' "${TFV_KEY%% *}")"
 
 if [ "$DRY" = 1 ]; then
   KEEP_WORK=1
@@ -113,9 +131,9 @@ lock_open
 flock -w 10 9 || die "another gkoi-infra-run holds $LOCK: $(cat "$LOCK" 2>/dev/null || echo '?') — one run at a time (the source key is shared)"
 printf 'pid %s: %s %s at %s from %s (since %s)\n' "$$" "$STACK" "$ACTION" "$COMMIT" "$GKOI_INFRA" "$(date -u +%FT%TZ)" > "$LOCK"
 
-if [ "$ACTION" = apply ] && [ "$YES" = 0 ]; then
-  [ -t 0 ] || die "apply needs --yes when not run from a terminal"
-  read -r -p "apply $STACK at $COMMIT$([ "$ALLOW_DESTROY" = 1 ] && printf ' WITH ALLOW_DESTROY')? type the stack name: " answer
+if { [ "$ACTION" = apply ] || [ "$ACTION" = destroy ]; } && [ "$YES" = 0 ]; then
+  [ -t 0 ] || die "$ACTION needs --yes when not run from a terminal"
+  read -r -p "$ACTION $STACK at $COMMIT$([ "$ALLOW_DESTROY" = 1 ] && printf ' WITH ALLOW_DESTROY')? type the stack name: " answer
   [ "$answer" = "$STACK" ] || die "not confirmed"
 fi
 

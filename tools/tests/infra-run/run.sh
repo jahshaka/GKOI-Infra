@@ -35,5 +35,63 @@ up="$(grep -c '^s3 cp' "$FAKE_LOG")"; expect "the run uploaded once" 1 "$up"
 during="$(sed -n 's/^busy-during-run //p' "$FAKE_LOG")"; expect "--busy answered busy during the run" 0 "$during"
 out="$("$T" --busy 2>&1)"; expect "--busy after the run" 1 $? "free" "$out"
 
+# --- the loadtest stack, destroy, the TF_VAR_ inputs (2026-12-06) — in a COMMITTED throwaway copy of the tool + a stub
+# layout, so apply / destroy (clean tree only) are testable whatever state this checkout is in. --dry-run: no AWS.
+R="$W/repo"
+mkdir -p "$R/tools/lib" "$R/envs/loadtest" "$R/envs/prod2/network"
+cp "$T" "$R/tools/gkoi-infra-run"; cp "$D/../../lib/gkoi-tools.sh" "$R/tools/lib/"
+printf 'version: 0.2\n' > "$R/buildspec.yml"
+printf '.terraform/\n' > "$R/.gitignore"
+touch "$R/envs/loadtest/main.tf" "$R/envs/prod2/network/main.tf"
+if ! { git -C "$R" init -q && git -C "$R" add -A && git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qm fixture; }; then
+  echo "FAIL: cannot make the fixture repo"; exit 1
+fi
+RT="$R/tools/gkoi-infra-run"
+KEYV="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtestkeyonlyfortheplantest gkoi-loadtest"
+CIDRV='["203.0.113.7/32"]'
+dry() { # <args…> — a --dry-run in its own TMPDIR; sets $out, $rc and $J (the start-build.json path, if made)
+  local t; t="$(mktemp -d "$W/dry.XXXXXX")"
+  out="$(TMPDIR="$t" "$RT" "$@" --dry-run 2>&1)"; rc=$?
+  J="$(find "$t" -name start-build.json | head -n 1)"
+}
+envval() { jq -r --arg n "$1" '[.environmentVariablesOverride[] | select(.name == $n) | .value] | if length == 0 then "<unset>" else .[0] end' "$J"; }
+
+TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" dry loadtest plan
+expect "loadtest plan accepted (envs/loadtest)" 0 "$rc" "TF_STACK=loadtest TF_ACTION=plan" "$out"
+expect "  … TF_STACK=loadtest in start-build.json" 0 $? "loadtest" "$(envval TF_STACK)"
+expect "  … TF_VAR_operator_cidrs forwarded" 0 $? "$CIDRV" "$(envval TF_VAR_operator_cidrs)"
+expect "  … TF_VAR_ssh_public_key forwarded" 0 $? "$KEYV" "$(envval TF_VAR_ssh_public_key)"
+expect "  … no ALLOW_DESTROY on a plan" 0 $? "<unset>" "$(envval ALLOW_DESTROY)"
+dry loadtest plan
+expect "loadtest plan without the inputs in the env: nothing forwarded (the runner refuses it)" 0 "$rc" "<unset>" "$(envval TF_VAR_operator_cidrs)"
+TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" dry network plan
+expect "a prod2 stack with the inputs set still prepares" 0 "$rc" "NOT forwarded (loadtest only)" "$out"
+expect "  … TF_VAR_operator_cidrs NOT forwarded for prod2" 0 $? "<unset>" "$(envval TF_VAR_operator_cidrs)"
+expect "  … TF_VAR_ssh_public_key NOT forwarded for prod2" 0 $? "<unset>" "$(envval TF_VAR_ssh_public_key)"
+for bad in ../loadtest envs/loadtest ../../envs/loadtest/ prod2/network LOADTEST nosuch; do
+  dry "$bad" plan
+  expect "stack '$bad' refused" 1 "$rc" "no stack" "$out"
+done
+TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" dry loadtest destroy --allow-destroy --yes
+expect "loadtest destroy --allow-destroy accepted" 0 "$rc" "TF_ACTION=destroy ALLOW_DESTROY=yes" "$out"
+expect "  … TF_ACTION=destroy in start-build.json" 0 $? "destroy" "$(envval TF_ACTION)"
+expect "  … ALLOW_DESTROY=yes in start-build.json" 0 $? "yes" "$(envval ALLOW_DESTROY)"
+expect "  … the inputs forwarded for the destroy plan" 0 $? "$CIDRV" "$(envval TF_VAR_operator_cidrs)"
+dry loadtest destroy --yes
+expect "loadtest destroy without --allow-destroy refused" 1 "$rc" "destroy needs --allow-destroy" "$out"
+dry network destroy --allow-destroy --yes
+expect "destroy of a prod2 stack refused" 1 "$rc" "destroy is for the loadtest stack only" "$out"
+dry loadtest destroy --allow-destroy --yes --worktree
+expect "destroy from the working tree refused" 1 "$rc" "runs committed code only" "$out"
+dry loadtest plan --allow-destroy
+expect "--allow-destroy on a plan refused" 1 "$rc" "--allow-destroy is for apply / destroy" "$out"
+dry loadtest apply --yes
+expect "loadtest apply accepted" 0 "$rc" "TF_ACTION=apply" "$out"
+expect "  … no ALLOW_DESTROY on a plain apply" 0 $? "<unset>" "$(envval ALLOW_DESTROY)"
+touch "$R/envs/loadtest/dirty.tf"
+dry loadtest destroy --allow-destroy --yes
+expect "destroy on a dirty tree refused" 1 "$rc" "destroy needs a clean gkoi-infra tree" "$out"
+up="$(grep -c '^s3 cp' "$FAKE_LOG")"; expect "the dry runs uploaded nothing (still the one upload above)" 1 "$up"
+
 [ $fails -eq 0 ] && echo "all $n ok" || echo "$fails of $n FAILED"
 [ $fails -eq 0 ]
