@@ -1,0 +1,53 @@
+#!/bin/bash
+# envs/loadtest media box — first boot (templatefile; $${…} is a literal shell expansion). Packages + the pinned mediamtx
+# image only; run.sh pushes the pool config and starts the pools over SSH. Log: /var/log/gkoi-loadtest-boot.log.
+set -euo pipefail
+exec >>/var/log/gkoi-loadtest-boot.log 2>&1
+echo "== $(date -Is) media box boot"
+
+# The lifetime cap FIRST: shutdown = terminate (instance_initiated_shutdown_behavior), the root volume goes with it.
+shutdown -h +${max_lifetime_minutes} "gkoi loadtest: lifetime cap reached" || echo "!! could not schedule the lifetime cap"
+
+export DEBIAN_FRONTEND=noninteractive
+for i in 1 2 3 4 5; do
+  apt-get -o DPkg::Lock::Timeout=600 update -q && \
+    apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
+      docker.io docker-compose-v2 amazon-ecr-credential-helper ethtool jq curl openssl ca-certificates && break
+  echo "apt attempt $i failed; retrying"; sleep 15
+done
+docker compose version
+
+# The ECR credential helper reads the instance role through IMDSv2 (host process; hop limit 1 is enough).
+install -d -m 0700 /root/.docker
+printf '{"credHelpers":{"%s":"ecr-login"}}\n' "${ecr_registry}" > /root/.docker/config.json
+chmod 0600 /root/.docker/config.json
+
+# Docker logs rotated (prod: json-file, rotated); the pools log to stdout.
+printf '{"log-driver":"json-file","log-opts":{"max-size":"50m","max-file":"3"}}\n' > /etc/docker/daemon.json
+systemctl restart docker
+
+# prod's media box tuning (media-bootstrap.sh sysctl_render: the live box's values + the 4 MiB UDP ceilings).
+cat > /etc/sysctl.d/90-gkoi-media.conf <<'EOF'
+net.netfilter.nf_conntrack_max = 1048576
+net.ipv4.neigh.default.gc_thresh2 = 15360
+net.ipv4.neigh.default.gc_thresh3 = 16384
+vm.swappiness = 10
+vm.max_map_count = 1048576
+net.core.rmem_max = 4194304
+net.core.wmem_max = 4194304
+EOF
+modprobe nf_conntrack || true
+sysctl --system >/dev/null || echo "!! sysctl --system reported an error"
+
+for i in 1 2 3 4 5 6; do
+  docker pull -q "${mtx_image}" && break
+  echo "pull attempt $i failed; retrying"; sleep 20
+done
+docker image inspect "${mtx_image}" >/dev/null
+docker run --rm --entrypoint /usr/local/bin/mediamtx "${mtx_image}" --version
+
+install -d -m 0755 /opt/gkoi-loadtest /var/lib/gkoi-loadtest
+install -d -m 0700 /etc/gkoi-loadtest
+printf '%s\n' "${mtx_image}" > /etc/gkoi-loadtest/image
+echo "$(date -Is)" > /var/lib/gkoi-loadtest/ready
+echo "== $(date -Is) media box ready"

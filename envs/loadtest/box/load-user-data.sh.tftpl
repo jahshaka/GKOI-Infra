@@ -1,0 +1,45 @@
+#!/bin/bash
+# envs/loadtest load box — first boot (templatefile; $${…} is a literal shell expansion). ffmpeg + the three clips;
+# run.sh pushes box/load-box.sh + box/hls-reader.py over SSH. Log: /var/log/gkoi-loadtest-boot.log.
+set -euo pipefail
+exec >>/var/log/gkoi-loadtest-boot.log 2>&1
+echo "== $(date -Is) load box boot"
+
+shutdown -h +${max_lifetime_minutes} "gkoi loadtest: lifetime cap reached" || echo "!! could not schedule the lifetime cap"
+
+export DEBIAN_FRONTEND=noninteractive
+for i in 1 2 3 4 5; do
+  apt-get -o DPkg::Lock::Timeout=600 update -q && \
+    apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends \
+      ffmpeg ethtool jq curl python3 ca-certificates && break
+  echo "apt attempt $i failed; retrying"; sleep 15
+done
+ffmpeg -hide_banner -version | head -1
+
+# Many publishers + reader threads: lift the open-file ceiling for the ubuntu user's processes.
+cat > /etc/security/limits.d/90-gkoi-loadtest.conf <<'EOF'
+*    soft nofile 65536
+*    hard nofile 65536
+EOF
+
+# The clips — envs/prod2/rehearsal/driver/driver.mjs makeClip(), unchanged: 10 s = 5 GOPs of 2 s (keyframe every
+# 2 s, no B-frames, CBR) so the loop seam is a keyframe; testsrc2 1920x1080@60, x264 high 4.2; AAC 128k 48 kHz.
+# One per GKOI bitrate tier (6 / 9 / 12 Mb/s). Published with -re -stream_loop -1 -c copy: no encoding while live.
+install -d -m 0755 /opt/gkoi-loadtest/clips /var/lib/gkoi-loadtest
+for kbps in 6000 9000 12000; do
+  out=/opt/gkoi-loadtest/clips/clip-$kbps.mp4
+  [ -s "$out" ] && continue
+  ffmpeg -hide_banner -nostdin -loglevel error -y \
+    -f lavfi -i "testsrc2=size=1920x1080:rate=60" \
+    -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
+    -t 10 -c:v libx264 -preset veryfast -profile:v high -level:v 4.2 -pix_fmt yuv420p -bf 0 \
+    -b:v "$kbps"k -maxrate "$kbps"k -bufsize "$kbps"k -g 120 -keyint_min 120 \
+    -sc_threshold 0 -x264-params nal-hrd=cbr:force-cfr=1 \
+    -c:a aac -b:a 128k -ar 48000 -ac 2 -movflags +faststart "$out.tmp.mp4"
+  mv "$out.tmp.mp4" "$out"
+done
+chmod 0644 /opt/gkoi-loadtest/clips/*.mp4
+ls -l /opt/gkoi-loadtest/clips
+chown ubuntu:ubuntu /var/lib/gkoi-loadtest
+echo "$(date -Is)" > /var/lib/gkoi-loadtest/ready
+echo "== $(date -Is) load box ready"
