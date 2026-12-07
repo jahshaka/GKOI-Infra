@@ -1,5 +1,5 @@
 # Stage P6 — game: the War Room GAME servers on EC2, one ASG (min/max 1) per enabled region of var.game_regions
-# (usw2 / euc1 / use1 / apne1), each box running the War Room's own hosting tool ops/warroom-game
+# (usw2 / euc1 / use1 / apne1; apse1 defined, off), each box running the War Room's own hosting tool ops/warroom-game
 # (GKOIBuilder_AI) — the same source.zip CodeBuild built the image from — wrapped by box/game-bootstrap.sh.
 # README.md has the order, the use1 bring-up, the one-at-a-time replacement of usw2 + euc1 and the rollback.
 
@@ -212,6 +212,13 @@ data "aws_ecr_image" "game_apne1" {
   image_digest    = local.release_digest
 }
 
+data "aws_ecr_image" "game_apse1" {
+  count           = contains(keys(local.enabled), "apse1") && local.release != null ? 1 : 0
+  provider        = aws.apse1
+  repository_name = "gkoi/warroom-game"
+  image_digest    = local.release_digest
+}
+
 # --- the secrets (us-west-2; values are NEVER in Terraform: put them with the CLI — README "Secrets") -----------
 
 resource "aws_secretsmanager_secret" "match_server_key" {
@@ -393,4 +400,41 @@ module "box_apne1" {
   metrics_log_group           = local.config.apne1.cw.metrics_log_group
   config                      = merge(local.config.apne1, { image_checked = try(data.aws_ecr_image.game_apne1[0].image_digest, null) })
   user_data                   = local.user_data.apne1
+}
+
+# Singapore (SPEC-MEDIA-SCALING-V1 §9): defined, OFF (game_regions.apse1 + modules/regions apse1). Its snap-store reach
+# is unknown; the release's own tool is snap-free (release_tool_snap_free), so it needs no override.
+module "box_apse1" {
+  source    = "../../../modules/game-box"
+  count     = contains(keys(local.enabled), "apse1") ? 1 : 0
+  providers = { aws = aws.apse1 }
+
+  key                         = "apse1"
+  region                      = module.regions.all.apse1.region
+  account_id                  = var.account_id
+  vpc_id                      = local.net.regions.apse1.vpc_id
+  public_subnet_ids           = local.net.regions.apse1.public_subnet_ids
+  instance_type               = coalesce(local.enabled.apse1.instance_type, var.default_instance_type)
+  cpu_credits                 = local.enabled.apse1.cpu_credits
+  root_volume_gib             = local.enabled.apse1.root_volume_gib
+  ami_ssm_parameter           = var.ami_ssm_parameter
+  min_size                    = local.enabled.apse1.min_size
+  max_size                    = local.enabled.apse1.max_size
+  desired_capacity            = local.enabled.apse1.desired_capacity
+  matchd_port                 = var.matchd_port
+  gateway_port                = var.gateway_port
+  ingress_cidrs               = var.ingress_cidrs
+  rehearsal_records           = local.names.apse1.rehearsal
+  live_records                = local.live_records.apse1
+  zone_id                     = var.zone_id
+  acme_names                  = local.acme_names.apse1
+  secret_arns                 = local.secret_arns.apse1
+  bundle_object_arns          = local.bundle_object_arns
+  ecr_repositories            = ["gkoi/warroom-game"]
+  alarm_topic_arn             = try(local.obs.alerts_topic_arns.apse1, null)
+  lifecycle_heartbeat_seconds = var.lifecycle_heartbeat_seconds
+  cw_namespace                = var.cw_namespace
+  metrics_log_group           = local.config.apse1.cw.metrics_log_group
+  config                      = merge(local.config.apse1, { image_checked = try(data.aws_ecr_image.game_apse1[0].image_digest, null) })
+  user_data                   = local.user_data.apse1
 }

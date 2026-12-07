@@ -25,6 +25,12 @@ mock_provider "aws" {
     defaults = { arn = "arn:aws:sns:ap-northeast-1:127214190346:gkoi-ops-alerts" }
   }
 }
+mock_provider "aws" {
+  alias = "apse1"
+  mock_data "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:ap-southeast-1:127214190346:gkoi-ops-alerts" }
+  }
+}
 
 override_data {
   target = data.terraform_remote_state.network

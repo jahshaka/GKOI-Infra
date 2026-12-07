@@ -142,6 +142,32 @@ override_data {
   values = { outputs = { alerts_topic_arns = { usw2 = "arn:aws:sns:us-west-2:127214190346:gkoi-ops-alerts", use1 = "arn:aws:sns:us-east-1:127214190346:gkoi-ops-alerts", apne1 = "arn:aws:sns:ap-northeast-1:127214190346:gkoi-ops-alerts" } } }
 }
 
+# Singapore (SPEC-MEDIA-SCALING-V1 §9): its provider, for the runs that turn it on.
+mock_provider "aws" {
+  alias = "apse1"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "ami-0123456789abcdef0" }
+  }
+  mock_data "aws_ecr_image" {
+    defaults = { image_digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+  }
+  mock_resource "aws_iam_instance_profile" {
+    defaults = { arn = "arn:aws:iam::127214190346:instance-profile/gkoi/x" }
+  }
+  mock_resource "aws_ssm_parameter" {
+    defaults = { arn = "arn:aws:ssm:ap-southeast-1:127214190346:parameter/gkoi/prod2/game/apse1/config" }
+  }
+  mock_resource "aws_launch_template" {
+    defaults = { id = "lt-0123456789abcdef0", latest_version = 1 }
+  }
+  mock_resource "aws_eip" {
+    defaults = { public_ip = "198.51.100.10", allocation_id = "eipalloc-0789" }
+  }
+}
+
 # The four stats push key secrets (the stats stack's), each with its OWN ARN, so a test can tell them apart.
 override_data {
   target = data.aws_secretsmanager_secret.stats_key["usw2"]
@@ -422,6 +448,80 @@ run "apply_stats_key_role_scope" {
   assert {
     condition     = length([for k in ["usw2", "euc1", "use1", "apne1"] : k if anytrue([for a in local.secret_arns[k] : strcontains(a, "MATCHD_KEY_")])]) == 4 && alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : length([for a in local.secret_arns[k] : a if strcontains(a, "MATCHD_KEY_")]) == 1])
     error_message = "exactly one MATCHD_KEY ARN per role"
+  }
+}
+
+# Singapore is defined but OFF at the defaults: no box, no ECR read — today's plan unchanged.
+run "singapore_off_by_default" {
+  command = plan
+  variables {
+    warroom_tool_override_regions = ["apne1"]
+  }
+  assert {
+    condition     = length(module.box_apse1) == 0 && length(data.aws_ecr_image.game_apse1) == 0 && !contains(keys(local.enabled), "apse1") && !var.game_regions.apse1.enabled
+    error_message = "apse1 defined, off"
+  }
+}
+
+# Turned on here while the catalogue (modules/regions) still has it paused: no box, and the preflight stops the plan.
+run "singapore_needs_the_catalogue" {
+  command = plan
+  variables {
+    game_regions                  = { apse1 = { enabled = true, serve_live_names = true, manage_live_records = true } }
+    warroom_tool_override_regions = []
+  }
+  assert {
+    condition     = length(module.box_apse1) == 0 && length(local.enabled) == 0
+    error_message = "apse1 paused in the catalogue: no box"
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+# Singapore enabled in BOTH places (the release commit): live names from the first boot, its region's ECR replica, its
+# OWN stats key (MATCHD_KEY_apse1), the release's own (snap-free) tool.
+run "singapore_enabled" {
+  command = plan
+  override_module {
+    target = module.regions
+    outputs = {
+      home_key     = "usw2"
+      home         = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }
+      all          = { usw2 = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }, apse1 = { region = "ap-southeast-1", cidr = "10.50.0.0/16", role = "edge", enabled = true, azs = null } }
+      enabled      = { usw2 = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }, apse1 = { region = "ap-southeast-1", cidr = "10.50.0.0/16", role = "edge", enabled = true, azs = null } }
+      edge_enabled = { apse1 = { region = "ap-southeast-1", cidr = "10.50.0.0/16", role = "edge", enabled = true, azs = null } }
+    }
+  }
+  override_data {
+    target = data.terraform_remote_state.network
+    values = { outputs = { regions = { apse1 = { cidr = "10.50.0.0/16", vpc_id = "vpc-apse1", public_subnet_ids = ["subnet-i", "subnet-j"] } } } }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.stats_key["apse1"]
+    values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apse1-Ee5555" }
+  }
+  variables {
+    game_regions                  = { apse1 = { enabled = true, serve_live_names = true, manage_live_records = true } }
+    warroom_tool_override_regions = []
+  }
+  assert {
+    condition     = length(module.box_apse1) == 1 && length(module.box_apne1) == 0 && local.config.apse1.region == "ap-southeast-1"
+    error_message = "apse1 alone"
+  }
+  assert {
+    condition     = local.config.apse1.matchd_host == "game-apse1.gkoi.com" && local.config.apse1.gateway_host == "gw-apse1.gkoi.com" && jsonencode(local.live_records.apse1) == jsonencode(["game-apse1.gkoi.com", "gw-apse1.gkoi.com"])
+    error_message = "apse1 on its live names, owning its two live records"
+  }
+  assert {
+    condition     = local.config.apse1.image.ref == "127214190346.dkr.ecr.ap-southeast-1.amazonaws.com/gkoi/warroom-game@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    error_message = "image from the region's replica, by digest"
+  }
+  assert {
+    condition     = local.config.apse1.secrets.stats_key == "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apse1-Ee5555"
+    error_message = "its own stats key"
+  }
+  assert {
+    condition     = local.config.apse1.tool.s3_key == "warroom-game/1.0.15.3.3-h6/source.zip"
+    error_message = "the release's own tool (snap-free)"
   }
 }
 

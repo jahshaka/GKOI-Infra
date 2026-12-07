@@ -37,6 +37,19 @@ locals {
       enabled = true # 2026-11-11: media only (game_regions.apne1 stays off)
       azs     = null
     }
+    # Singapore — SPEC-MEDIA-SCALING-V1 §9: built as code 2026-12-07, OFF until the next prod release (the runbook
+    # envs/prod2/media/README.md "Adding Singapore (apse1)"). The KEY is apse1 (stream-apse1 / origin-live-apse1 names,
+    # the box id), but the engine's live-origin slug is regionSlug("ap-southeast-1") = "aps1" (mikaido
+    # shared/liveOrigin.ts; the media bootstrap derives the same) — the CloudFront behaviour is /r/aps1/*. Orchestrator
+    # ruling 2026-12-07: Singapore keeps aps1; if Mumbai (ap-south-1, also "aps1") is ever planned, MUMBAI gets an
+    # explicit exception in liveOrigin.ts + media-bootstrap.sh (the engine refuses two regions on one slug at boot).
+    apse1 = {
+      region  = "ap-southeast-1"
+      cidr    = "10.50.0.0/16"
+      role    = "edge"
+      enabled = false
+      azs     = null
+    }
   }
 
   home_key = "usw2"

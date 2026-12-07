@@ -1,5 +1,5 @@
 variable "key" {
-  description = "The region key AND live-origin slug (usw2 / euc1 / use1): the engine's regionSlug(region)."
+  description = "The region key (usw2 / euc1 / use1 / apne1 / apse1): names, tags, the latency set id. NOT always the live-origin slug — the box derives that from the region (apne1 → apn1, apse1 → aps1)."
   type        = string
 }
 

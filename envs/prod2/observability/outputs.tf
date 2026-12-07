@@ -5,6 +5,7 @@ output "alerts_topic_arns" {
     length(module.logs_euc1) > 0 ? { euc1 = module.logs_euc1[0].alerts_topic_arn } : {},
     length(module.logs_use1) > 0 ? { use1 = module.logs_use1[0].alerts_topic_arn } : {},
     length(module.logs_apne1) > 0 ? { apne1 = module.logs_apne1[0].alerts_topic_arn } : {},
+    length(module.logs_apse1) > 0 ? { apse1 = module.logs_apse1[0].alerts_topic_arn } : {},
   )
 }
 
@@ -14,6 +15,7 @@ output "log_groups" {
     flatten(module.logs_euc1[*].log_groups),
     flatten(module.logs_use1[*].log_groups),
     flatten(module.logs_apne1[*].log_groups),
+    flatten(module.logs_apse1[*].log_groups),
   )
 }
 
@@ -33,5 +35,6 @@ output "streaming_event_metrics" {
     length(module.stream_events_euc1) > 0 ? { euc1 = module.stream_events_euc1[0].metrics } : {},
     length(module.stream_events_use1) > 0 ? { use1 = module.stream_events_use1[0].metrics } : {},
     length(module.stream_events_apne1) > 0 ? { apne1 = module.stream_events_apne1[0].metrics } : {},
+    length(module.stream_events_apse1) > 0 ? { apse1 = module.stream_events_apse1[0].metrics } : {},
   )
 }

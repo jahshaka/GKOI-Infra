@@ -114,6 +114,21 @@ module "vpc_apne1" {
   flow_log_role_arn       = aws_iam_role.flow_logs.arn
 }
 
+module "vpc_apse1" {
+  source                  = "../../../modules/vpc"
+  count                   = local.r.apse1.enabled ? 1 : 0
+  providers               = { aws = aws.apse1 }
+  name                    = "gkoi-prod2-apse1"
+  cidr                    = local.r.apse1.cidr
+  azs                     = local.r.apse1.azs
+  nat_mode                = var.edge_nat_mode
+  map_public_ip_on_launch = true
+  flow_log_group_name     = "/gkoi/prod2/vpc-flow/apse1"
+  flow_log_retention_days = var.flow_log_retention_days
+  flow_log_traffic_type   = var.flow_log_traffic_type
+  flow_log_role_arn       = aws_iam_role.flow_logs.arn
+}
+
 # --- peering: hub usw2 ↔ each spoke --------------------------------------------------------------------------
 
 module "peer_euc1" {
@@ -156,6 +171,20 @@ module "peer_apne1" {
   accepter_region           = local.r.apne1.region
   accepter_cidr             = module.vpc_apne1[0].cidr
   accepter_route_table_ids  = module.vpc_apne1[0].all_route_table_ids
+}
+
+module "peer_apse1" {
+  source                    = "../../../modules/vpc-peering"
+  count                     = local.r.apse1.enabled ? 1 : 0
+  providers                 = { aws.requester = aws, aws.accepter = aws.apse1 }
+  name                      = "gkoi-prod2-usw2-apse1"
+  requester_vpc_id          = module.vpc_usw2.vpc_id
+  requester_cidr            = module.vpc_usw2.cidr
+  requester_route_table_ids = module.vpc_usw2.all_route_table_ids
+  accepter_vpc_id           = module.vpc_apse1[0].vpc_id
+  accepter_region           = local.r.apse1.region
+  accepter_cidr             = module.vpc_apse1[0].cidr
+  accepter_route_table_ids  = module.vpc_apse1[0].all_route_table_ids
 }
 
 # --- the home region's ECS task SG (rules added by edge-alb / data; egress open) -----------------------------

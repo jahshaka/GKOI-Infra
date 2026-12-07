@@ -121,6 +121,24 @@ mock_provider "aws" {
     defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/x-AbCdEf" }
   }
 }
+mock_provider "aws" {
+  alias = "apse1"
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_resource "aws_iam_instance_profile" {
+    defaults = { arn = "arn:aws:iam::127214190346:instance-profile/gkoi/x" }
+  }
+  mock_resource "aws_launch_template" {
+    defaults = { id = "lt-0123456789abcdef0", latest_version = 1 }
+  }
+  mock_resource "aws_eip" {
+    defaults = { public_ip = "198.51.100.9", allocation_id = "eipalloc-0456" }
+  }
+  mock_data "aws_ecr_image" {
+    defaults = { image_digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111" }
+  }
+}
 
 override_data {
   target = data.terraform_remote_state.network
@@ -280,6 +298,87 @@ run "tokyo_live_names" {
   }
 }
 
+# Singapore (SPEC-MEDIA-SCALING-V1 §9): defined, OFF. Turned on in media_regions while the catalogue (modules/regions)
+# still has it paused = no VPC: the preflight stops the plan, naming apse1.
+run "singapore_needs_the_catalogue" {
+  command = plan
+  variables {
+    media_regions = {
+      apse1 = { enabled = true, label = "Singapore", rehearsal_stream_host = "stream-apse1-p2.gkoi.com", rehearsal_origin_host = "origin-live-apse1-p2.gkoi.com", live_stream_host = "stream-apse1.gkoi.com", live_origin_host = "origin-live-apse1.gkoi.com", origin_verify_secret = "gkoi/media/apse1/origin-verify", serve_live_names = true, manage_live_records = true }
+    }
+  }
+  assert {
+    condition     = length(module.box_apse1) == 0 && length(local.enabled) == 0
+    error_message = "apse1 paused in the catalogue: no box"
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+# Singapore enabled in BOTH places (what the release commit does): its own provider + ECR replica, the label, the
+# live names from the first boot (path B), its secret, the apse1 key on every name.
+run "singapore_enabled" {
+  command = plan
+  override_module {
+    target = module.regions
+    outputs = {
+      home_key     = "usw2"
+      home         = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }
+      all          = { usw2 = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }, apse1 = { region = "ap-southeast-1", cidr = "10.50.0.0/16", role = "edge", enabled = true, azs = null } }
+      enabled      = { usw2 = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }, apse1 = { region = "ap-southeast-1", cidr = "10.50.0.0/16", role = "edge", enabled = true, azs = null } }
+      edge_enabled = { apse1 = { region = "ap-southeast-1", cidr = "10.50.0.0/16", role = "edge", enabled = true, azs = null } }
+    }
+  }
+  override_data {
+    target = data.terraform_remote_state.network
+    values = {
+      outputs = {
+        home_key                    = "usw2"
+        home_cidr                   = "10.10.0.0/16"
+        home_vpc_id                 = "vpc-home"
+        home_private_subnet_ids     = ["subnet-p1", "subnet-p2"]
+        ecs_tasks_security_group_id = "sg-tasks"
+        regions = {
+          usw2  = { cidr = "10.10.0.0/16", vpc_id = "vpc-home", public_subnet_ids = ["subnet-a", "subnet-b"] }
+          apse1 = { cidr = "10.50.0.0/16", vpc_id = "vpc-apse1", public_subnet_ids = ["subnet-i", "subnet-j"] }
+        }
+      }
+    }
+  }
+  variables {
+    media_regions = {
+      apse1 = { enabled = true, label = "Singapore", rehearsal_stream_host = "stream-apse1-p2.gkoi.com", rehearsal_origin_host = "origin-live-apse1-p2.gkoi.com", live_stream_host = "stream-apse1.gkoi.com", live_origin_host = "origin-live-apse1.gkoi.com", origin_verify_secret = "gkoi/media/apse1/origin-verify", serve_live_names = true, manage_live_records = true }
+    }
+  }
+  assert {
+    condition     = length(module.box_apse1) == 1 && length(module.box_apne1) == 0 && length(module.box_usw2) == 0
+    error_message = "apse1 alone"
+  }
+  assert {
+    condition     = local.config.apse1.key == "apse1" && local.config.apse1.region == "ap-southeast-1" && local.config.apse1.label == "Singapore" && local.config.apse1.ecr_registry == "127214190346.dkr.ecr.ap-southeast-1.amazonaws.com"
+    error_message = "apse1 key / region / label / registry"
+  }
+  assert {
+    condition     = local.config.apse1.stream_host == "stream-apse1.gkoi.com" && local.config.apse1.origin_host == "origin-live-apse1.gkoi.com"
+    error_message = "apse1 serves its live names from the first boot (path B)"
+  }
+  assert {
+    condition     = jsonencode(local.live_records.apse1) == jsonencode(["stream-apse1.gkoi.com", "origin-live-apse1.gkoi.com"]) && jsonencode(local.rehearsal_records.apse1) == jsonencode(["stream-apse1-p2.gkoi.com", "origin-live-apse1-p2.gkoi.com"])
+    error_message = "apse1 records"
+  }
+  assert {
+    condition     = local.config.apse1.images["media-origin"] == "127214190346.dkr.ecr.ap-southeast-1.amazonaws.com/gkoi/ci-nginx@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    error_message = "apse1 origin image from its own region's ECR replica"
+  }
+  assert {
+    condition     = strcontains(local.user_data.apse1, "PARAM='/gkoi/prod2/media/apse1/config'") && local.config.apse1.cw.log_prefix == "/gkoi/prod2/media/apse1"
+    error_message = "apse1 user data / log prefix"
+  }
+  assert {
+    condition     = jsonencode(output.valkey_peer_cidrs) == jsonencode(["10.50.0.0/16"])
+    error_message = "apse1's VPC is a Valkey spoke"
+  }
+}
+
 # The rehearsal switch: the scratch bucket everywhere (agent env + role), the NAT on every origin's 443.
 run "rehearsal_on" {
   command = apply
@@ -370,6 +469,15 @@ run "default_four_regions" {
   assert {
     condition     = jsonencode(sort(output.valkey_peer_cidrs)) == jsonencode(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"])
     error_message = "spokes"
+  }
+}
+
+# Singapore is defined but OFF at the defaults: no box, no ECR read, today's plan unchanged.
+run "singapore_off_by_default" {
+  command = plan
+  assert {
+    condition     = length(module.box_apse1) == 0 && length(data.aws_ecr_image.origin_apse1) == 0 && !contains(keys(local.enabled), "apse1") && !var.media_regions.apse1.enabled
+    error_message = "apse1 defined, off"
   }
 }
 

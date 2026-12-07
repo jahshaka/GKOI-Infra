@@ -4,6 +4,7 @@ locals {
     length(module.box_euc1) > 0 ? { euc1 = module.box_euc1[0] } : {},
     length(module.box_use1) > 0 ? { use1 = module.box_use1[0] } : {},
     length(module.box_apne1) > 0 ? { apne1 = module.box_apne1[0] } : {},
+    length(module.box_apse1) > 0 ? { apse1 = module.box_apse1[0] } : {},
   )
 }
 

@@ -34,3 +34,10 @@ provider "aws" {
   allowed_account_ids = [var.account_id]
   default_tags { tags = local.tags }
 }
+
+provider "aws" {
+  alias               = "apse1"
+  region              = "ap-southeast-1"
+  allowed_account_ids = [var.account_id]
+  default_tags { tags = local.tags }
+}

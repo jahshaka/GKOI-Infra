@@ -482,6 +482,64 @@ API) ≈ $0.31 per platform per stream-hour; EC2 → CloudFront free. **≈ $215
 $750/month (the plan budgeted ~$650 for four). Latency: Tokyo → Oregon is ~100 ms per round trip for the publish-auth,
 the 5-s heartbeats and the BullMQ calls to Valkey (G4: keep-alive set; G5's regional api would remove it).
 
+## Adding Singapore (apse1) — code 2026-12-07, applied with the next prod release
+
+`ap-southeast-1`, key **`apse1`**, label "Singapore", CIDR **10.50.0.0/16** (the next free /16: usw2 10.10, euc1 10.20,
+use1 10.30, apne1 10.40; the rehearsal's 10.250.0.0/24 does not overlap). Media AND game (SPEC-MEDIA-SCALING-V1 §9).
+Template = the Tokyo add above (same order, same MCP snippets with `ap-northeast-1`/`apne1` → `ap-southeast-1`/`apse1`).
+
+**The live-origin slug is `aps1`, NOT `apse1`** (orchestrator ruling 2026-12-07). The engine derives it:
+`regionSlug("ap-southeast-1")` = area + first letter of the direction + number = `aps1` (mikaido
+`server/packages/shared/src/liveOrigin.ts`); `box/media-bootstrap.sh` (`compose_render`) derives the same for
+`MEDIA_ORIGIN_SLUG`. Nothing in this repo sets it. So the CloudFront behaviour is **`/r/aps1/*`**, and watch URLs are
+`live.gkoi.com/r/aps1/…`. Everything ELSE uses the key: `stream-apse1` / `origin-live-apse1` (+ `-p2`), the box id
+`apse1-<instance>`, `/gkoi/prod2/{media,game}/apse1/*`, `gkoi/media/apse1/origin-verify`, `MATCHD_KEY_apse1`,
+`game-apse1` / `gw-apse1`. **Mumbai (ap-south-1) would ALSO be `aps1`** — the engine refuses two regions on one slug at
+boot (`validateRegionSlugs`). If Mumbai is ever planned, MUMBAI gets an explicit exception in `liveOrigin.ts` + the
+bootstrap's sed; Singapore keeps `aps1` (its CloudFront behaviour and any shared watch URL stay valid).
+
+**What is in the code, OFF** (a plan of today's prod is unchanged in every stack):
+- `modules/regions`: `apse1` with `enabled = false` — the ONE switch for network / registry / observability.
+- provider `aws.apse1` in network, registry, observability, media, game (stats has no per-region providers).
+- network `module.vpc_apse1` + `module.peer_apse1` + outputs; registry `module.template_apse1` (replication follows the
+  catalogue's `edge_enabled`); observability `module.logs_apse1` + `module.stream_events_apse1` (Q11) + outputs (the
+  streaming dashboard's region lines follow the enabled set by themselves).
+- media: `data.aws_ecr_image.origin_apse1`, `module.box_apse1`, `local.boxes`, `media_regions.apse1` (`enabled = false`,
+  Path B: live names from the first boot), the two key validations. The `ingest_*` settings apply as to every region:
+  the box JOINS the `stream.gkoi.com` latency set (+ its health checks, IngestAccepting filters, SRT) — public at once.
+- game: `data.aws_ecr_image.game_apse1`, `module.box_apse1`, outputs, `game_regions.apse1` (`enabled = false`, live
+  names from the first boot), the validation. `no_snap_store_regions` is NOT extended: Singapore's snap-store reach is
+  unknown and `release_tool_snap_free = true` makes the list moot for the current release (re-check if that changes).
+- stats: `statd_regions` default UNCHANGED (no enable flag there; adding apse1 creates `MATCHD_KEY_apse1` EMPTY and
+  statd's task would not start until it is filled) — step S below adds it.
+- Tests: media `singapore_off_by_default` / `singapore_needs_the_catalogue` / `singapore_enabled`; game the same three;
+  stats `singapore_statd_region`; observability's mock provider.
+
+**Outside this repo, before the box goes up:** the CMS's `GAME_REGION_CODES` + names + `GROUP_PREFERENCE` (a new SE Asia
+group) and the prod setting `labs.game_regions` (site branch); the War Room is told (it reads `/api/v1/labs/regions`);
+the engine needs nothing (registry-only; label from the box's instance entry). GKOI Live needs no release.
+
+| # | Step | Expect (ESTIMATES from the Tokyo add + what landed since — read the real plan, anything else = stop) |
+|---|---|---|
+| 0 | One commit: `modules/regions` apse1 `enabled = true`; `media_regions.apse1.enabled = true`; `game_regions.apse1.enabled = true` (or keep game for later) | — |
+| 1 | **MCP — the alerts topic** in ap-southeast-1 (Tokyo step 1, `ap-southeast-1`) | `arn:aws:sns:ap-southeast-1:127214190346:gkoi-ops-alerts` + email subscription |
+| 2 | `network` | **~+28, 0 change, 0 destroy**: `module.vpc_apse1[0]` (VPC 10.50/16 …, flow log `/gkoi/prod2/vpc-flow/apse1`) + `module.peer_apse1[0]` (10.50/16 in usw2's route tables, 10.10/16 in apse1's). No change to the other four regions. |
+| 3 | `registry` | **+1, 1 change**: `module.template_apse1[0]…creation_template`; `aws_ecr_replication_configuration.this[0]` gains ap-southeast-1 |
+| 4 | **MCP — ECR backfill** to `region=ap-southeast-1` (Tokyo step 4) | `gkoi/media-agent`, `gkoi/mediamtx` at `releases/mikaido.json`'s digests, `gkoi/ci-nginx:1.27-alpine`, `gkoi/warroom-game` at the game release digest |
+| 5 | `observability` | **~+6 log groups** `/gkoi/prod2/{media,game}/apse1/{container,syslog,bootstrap}` **+ 9 metric filters** `gkoi-prod2-stream-apse1-*` (Q11); the dashboard `gkoi-prod2-streaming-event` UPDATES (apse1 lines + one ENA widget). Plan FAILS if step 1 was skipped. |
+| 6 | `data`, then `edge-alb` | **+1 each**: `valkey_from_peers["10.50.0.0/16"]`; `engine_internal_spokes["apse1"]` (tcp 3000) |
+| 7 | **MCP — the origin-verify secret** `gkoi/media/apse1/origin-verify` (Tokyo step 7; description "…ap-southeast-1…") | 64 × `[A-Za-z0-9]` in us-west-2 |
+| 8 | **MCP — CloudFront** E18952ZBU48RL9 (Tokyo step 8 with `DOM=origin-live-apse1.gkoi.com`, origin Id `origin-live-apse1`, `OriginShieldRegion` `ap-southeast-1`, **`.PathPattern="/r/aps1/*"`**) | deployed; probe `https://live.gkoi.com/r/aps1/live/nosuch/hls/index.m3u8` → 502 until step 9, **404** after |
+| S | stats: `statd_regions` += `"apse1"` (commit); `stats` apply; fill `gkoi/prod2/stats/MATCHD_KEY_apse1` (64 hex) BEFORE statd rolls — the SAME bytes the apse1 matchd box reads (game stack `stats_key_secret_prefix` + `apse1`) | +1 secret, statd task definition replaced (STATD_REGIONS + the key file). Before the game apply (step 10): the game plan STOPS without the secret. |
+| 9 | `media` | Tokyo's Path B +31 **plus** what 1.1.8 added per region (the latency record `stream.gkoi.com` set id `apse1`, its health checks, the IngestAccepting filter + alarm, the SRT SG rules, the cert-renewal alarm) — all under `module.box_apse1[0]`; `data.aws_ecr_image.origin_apse1` read. No change to the other boxes beyond a tolerated AMI launch-template bump. |
+| 10 | `game` | everything under `module.box_apse1[0]` (game) + `data.aws_ecr_image.game_apse1`; reads `MATCHD_KEY_apse1`. No change to the other game boxes. |
+| 11 | Bring-up + test (Tokyo step 10 with `apse1`; the watch path is `/r/aps1/…`) | `check` exit 0; "Singapore" in `/app/regions`; scripted go-live passes; a viewer through `live.gkoi.com/r/aps1/…` |
+| 12 | `compute` plan only | **No changes** |
+
+**Q13 (ICE over TCP, `q13/ice-tcp` 84475a7 — not on main):** it adds ports to the media box's SG in `modules/media-box`,
+so apse1 gets them with every other region once it lands; nothing apse1-specific to add (re-check the module diff then).
+**Cost:** a Tokyo-class box (~$215/month + traffic; APAC inter-region peering ~$0.09/GB as Tokyo) + a game box.
+
 ## The one ingest address + SRT (1.1.8)
 
 GKOIBuilder_AI `docs/specs/SPEC-ONE-INGEST-ADDRESS-V1.md` (§14 is binding), its audit (B4 certificates, B5 the DNS swap)

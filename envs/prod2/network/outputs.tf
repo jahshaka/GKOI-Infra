@@ -4,6 +4,7 @@ locals {
     length(module.vpc_euc1) > 0 ? { euc1 = module.vpc_euc1[0] } : {},
     length(module.vpc_use1) > 0 ? { use1 = module.vpc_use1[0] } : {},
     length(module.vpc_apne1) > 0 ? { apne1 = module.vpc_apne1[0] } : {},
+    length(module.vpc_apse1) > 0 ? { apse1 = module.vpc_apse1[0] } : {},
   )
 }
 
@@ -74,5 +75,6 @@ output "peering_ids" {
     length(module.peer_euc1) > 0 ? { euc1 = module.peer_euc1[0].id } : {},
     length(module.peer_use1) > 0 ? { use1 = module.peer_use1[0].id } : {},
     length(module.peer_apne1) > 0 ? { apne1 = module.peer_apne1[0].id } : {},
+    length(module.peer_apse1) > 0 ? { apse1 = module.peer_apse1[0].id } : {},
   )
 }
