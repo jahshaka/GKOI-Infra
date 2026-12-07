@@ -15,7 +15,7 @@ Per enabled region (`modules/media-box`, in that region):
 
 | Resource | Detail |
 |---|---|
-| ASG `gkoi-prod2-media-<key>` | min / desired / max 1 (validation: max ≤ 1 — one EIP per region); EC2 health; group metrics; a terminate lifecycle hook `drain` (heartbeat 900 s, default CONTINUE); **no instance refresh** (see "Replacing the box") |
+| ASG `gkoi-prod2-media-<key>` | min / desired / max 1 (validation: max ≤ `max_boxes`, default 1 — one address slot per box; "More than one box per region"); EC2 health; group metrics; a terminate lifecycle hook `drain` (heartbeat 900 s, default CONTINUE); **no instance refresh** (see "Replacing the box") |
 | Launch template | Canonical Ubuntu 24.04 amd64 (SSM public parameter), `m7i.xlarge` (plan §1: 4 vCPU / 16 GiB, x86 — the images are amd64), gp3 100 GiB encrypted, IMDSv2 only with **hop limit 2** (the agent's S3 client uses the instance role from inside its container), public IP at launch, user-data = only the config parameter's name |
 | Elastic IP | stable address for DNS; the box associates it to itself at boot (`phase eip`) |
 | SG `gkoi-prod2-media-<key>` | public: RTMPS tcp 11936 / 21936, WebRTC ICE udp 8189 / 8289 (per pool); private: HLS 18888/28888, WHIP/WHEP 18889/28889, control API 19997/29997 from the engine only (home: the ECS tasks SG; spokes: the home VPC CIDR over peering). NOT open: plain RTMP 11935/21935, 22, 80 — exactly the live Lightsail firewall minus its stray 22/80 |
@@ -225,9 +225,13 @@ Commit `releases/mikaido.json` (tools/gkoi-release) → apply `media` (rewrites 
 ```
 aws ssm send-command --region <r> --document-name AWS-RunShellScript \
   --targets Key=tag:aws:autoscaling:groupName,Values=gkoi-prod2-media-<key> \
-  --parameters 'commands=["/opt/gkoi-media/roll.sh --drain-wait 60"]' --timeout-seconds 7200
+  --max-concurrency 1 --max-errors 0 \
+  --parameters 'commands=["/opt/gkoi-media/media-bootstrap.sh apply --only config && /opt/gkoi-media/roll.sh --drain-wait 60"]' \
+  --timeout-seconds 7200
 ```
 
+`--max-concurrency 1`: with several boxes in a region they roll ONE AT A TIME (each drains while the others take the
+streams); `--max-errors 0` stops the rest after a failed roll. With one box it changes nothing.
 `roll.sh --dry-run` shows the compose diff first. The roll drains the box (with one box per region, the region takes no
 new sessions meanwhile), waits for idle (sessions, recordings uploaded, builds), recreates, undrains; still busy after
 the wait → refused (exit 3) and the drain cleared; `--force` cuts the live streams. A change to `box/*` (the scripts)
@@ -238,10 +242,66 @@ reaches a running box the same way (every file is sha256-checked against the con
 - **Replacing** (a new AMI, instance type, disk): the launch template changes on apply; the running box is not
   touched. In a quiet hour: drain it (roll.sh's drain, or `set-desired-capacity 0` — the hook drains and lets go),
   then desired 1: the new box takes the EIP (`phase eip` refuses while another instance holds it; it is free once the
-  old one terminated, or `GKOI_MEDIA_TAKE_EIP=1`) and registers under its new box id.
-- **More than one:** the engine side is ready (per-box ownership, A4 re-claim, A5 cross-box live origin). Here: one EIP
-  per box (a pool of EIPs, or public IPs + per-box stream hosts), `publicHost` per box, the origin behind an NLB/ALB
-  per region (C5), the validation `max ≤ 1` lifted. Not built (operator: server counts min/max 1 for now).
+  old one terminated, or `GKOI_MEDIA_TAKE_EIP=1`) and registers under its new box id. (With slots: the new box claims
+  the first FREE slot — `GKOI_MEDIA_TAKE_EIP` does not apply.)
+
+### More than one box per region (SPEC-MEDIA-MULTI-SERVER-V1 — code 2026-12-07, applied with the operator)
+
+Per region `media_regions.<key>.max_boxes` (1–3, **default 1 = today: no new resource, rule, statement or config
+key**; the box scripts' new paths run only when the config carries `slots`). With `max_boxes = n > 1`:
+
+| What | Detail |
+|---|---|
+| Address slots | slot 1 = today's EIP (`aws_eip.this`, same resource and address — only the tag `gkoi-media-slot=1` is added); slots 2..n = new EIPs `gkoi-prod2-media-<key>-s<k>` tagged `gkoi-media-slot=<k>`. **EIP quota: 5 per region by default** (NAT + media + game use some) — check per region before the apply, raise by request if needed |
+| Slot names | `stream-<key>-<k>.gkoi.com` → slot k's address (plain A, TTL 60), one per slot (slot 1 included); on the slot's certificate and in the DNS-01 scope |
+| Claim at boot | `phase eip` claims the FIRST FREE slot with `associate-address` **without** `--allow-reassociation` (EC2 refuses a slot another box took since the read — a lost race tries the next slot); no free slot = the boot fails, naming the slots (the ASG max ≤ `max_boxes`, so that is a bug signal). A re-run keeps its slot |
+| Config | `slots` (slot, allocation, address, name) + `cert_cache` (bucket, region, prefix) — the slot-1 keys `eip_*` stay |
+| IAM | `OwnEip` lists every slot allocation (tag-conditioned as before); `CertCacheList` / `CertCacheObjects`: the cache bucket's `slots/*` only |
+| Certificate cache | bucket `gkoi-prod2-media-<key>-certs-<account>` in the box's region (SSE-S3, public access blocked, owner-enforced, TLS-only policy, no versions). ONE lineage per slot named for the slot, carrying {slot name, the stream host `stream-<key>`, the origin host `origin-live-<key>`, `stream.gkoi.com`}. Boot: restore the slot's lineage (+ its ACME account) → renew only within 30 days of expiry → else nothing; a cache miss issues ONCE and saves. A renewal on the box (certbot's timer → `cert-hook.sh`) writes the lineage back. **A scale-up issues nothing** (Let's Encrypt's per-name weekly limits — not re-checked 2026-12-07) |
+| Served paths | the pools read `live/<slot name>/` (compose); the origin reads `live/<origin host>/`, which is linked to the slot lineage — on an existing box that already has a real `origin-live-<key>` lineage it is left as it is |
+| Health | per slot: TCP on the slot's address (pool 0 RTMPS) AND the alarm `…-s<k>-ingest-not-accepting` (IngestAccepting with `Slot=<k>`: the agent gets `GKOI_MEDIA_SLOT=<k>` and Docker's json-file driver writes it into each line's `attrs`; two new metric filters publish the Slot dimension). The region-wide filters/alarm stay |
+| A5 | the box SG reaches itself on the pools' HLS ports (18888 / 28888) — a box's origin proxies a sibling's session |
+| Alarms | + `…-box-cpu-high`: a Metrics Insights alarm, `MAX(cpu_usage_active)` per InstanceId of the ASG (GKOI/Media, the CloudWatch agent's per-instance series — dimension set AutoScalingGroupName + InstanceId + cpu **not verified against live metrics**) |
+| ASG | `max_size` may go up to `max_boxes` (validation). `instance_refresh` is now possible (the terminate hook drains) — a later step |
+
+**`weighted_dns` (the DNS window step, per region, default false).** Until it is on, the region's names route exactly as
+today (the live stream + origin names are plain A records on slot 1; `stream.gkoi.com`'s member is an A record on slot
+1 with the region health check) — a second box takes only sessions sent to its slot name. With it on:
+`stream-<key>` and `origin-live-<key>` are WEIGHTED records, one per slot (set id `<key>-s<k>`, weight 1, the slot's
+calculated health check, `prevent_destroy`): a draining / full / dead box leaves both names by itself and the region
+stays while one box accepts; `stream.gkoi.com`'s latency member becomes an ALIAS to `stream-<key>` with
+evaluate-target-health (Route 53 Developer Guide, "How health checks work in complex configurations": a latency alias
+may target a weighted set) — the same record (set id = key), updated in place. A plain A and weighted records cannot
+share a name, so the switch is the 1.1.8 pattern:
+
+1. Apply with `max_boxes = n` (weighted_dns false): slots, names, health checks, alarms, the cache. Read output `multi`.
+2. The boxes roll (`roll.sh`, one at a time) onto the new bundle: the slot-1 box is slot 1 by its own address (no move;
+   roll.sh does not run `phase eip`), issues its slot lineage once, renders `GKOI_MEDIA_SLOT`, its ICE host + `boxHost`
+   (the slot name), the NIC stats and `MEDIA_BOX_FULL=dry-run`. The engine must already accept `boxHost` (ms/engine). Check `…-s1-ingest-not-accepting` is OK.
+3. ONE manual Route 53 change batch per region: DELETE the plain `stream-<key>` + `origin-live-<key>` A records,
+   CREATE their weighted records (from output `multi`: per slot its address + `health_check_id`, set id
+   `<key>-s<k>`, weight 1, TTL 60). Then `terraform state rm` the two `live["…"]` records and `import` the weighted
+   ones (import blocks, as `imports-118.tf`), set `weighted_dns = true`, apply: the `stream.gkoi.com` member becomes the
+   alias. Without the state rm the plan STOPS on prevent_destroy — on purpose.
+4. Only then `max_size` / desired above 1 (the engine's scaler, or by hand).
+
+On the box, with slots only (a one-box region's compose + `MEDIA_BOX_INSTANCES` stay byte-identical):
+- `MEDIA_BOX_INSTANCES` entries carry **`boxHost` = the slot name** (the engine reaches THIS box by it: `live/` URLs,
+  a point's own-pool `/ingest` entry, the ingest probe; engine branch `ms/engine` 0b829700 — optional, absent =
+  `publicHost`, which stays the region name). Needs that engine release before a slot region is turned on.
+- the pools' **`MTX_WEBRTCADDITIONALHOSTS` = the slot name** (WebRTC ICE reaches this exact box, not the region's name);
+- the agent gets the host NIC's sysfs `statistics` directory of the default-route interface read-only at
+  `/host/sys/class/net/<if>/statistics` + `MEDIA_AGENT_NET_STATS_DIR` (its `txMbps` / `rxMbps`; no interface found = a
+  warning and no NIC figures) and **`MEDIA_BOX_FULL=dry-run`** (a one-box region sets nothing = the engine's default `off`).
+
+Not here: the scaler itself (engine worker; its IAM is compute's `engine_media_scaler`).
+
+### The browser region probe port (`media_probe_port`, default false) — RELEASE GATE
+
+`true` opens tcp/8443 to the world on every box SG and the compose publishes the origin's `/probe` listener
+`8443:8444` (SPEC-MEDIA-SCALING-V1 §5.3). **Do not turn it on** until the probe has moved into its OWN small nginx
+container (own worker connections / fd limit) or the box has a per-address `connlimit` (§9 addendum: nginx
+`limit_conn` does not count idle sockets, so a flood on this port could fill the playback origin's connections).
 
 ## Adding Tokyo (apne1) — 2026-11-11
 
@@ -657,6 +717,10 @@ env change looks like this; `--allow-destroy`) and the two services updated in p
 
 ## Validate (offline)
 
+Multi-server (2026-12-07): `modules/media-box/tests/slots.tftest.hcl` (from `modules/media-box`), `tests/multi.tftest.hcl`
+(`terraform test -filter=tests/multi.tftest.hcl` on a copy of this stack WITHOUT `imports-118.tf` — its import blocks and
+`plan.tftest.hcl`'s `live_records_plan` are red under mocks on main), and `tools/tests/media-slots/run.sh` (the slot
+claim + certificate cache + compose render, stubbed AWS CLI / certbot / IMDS).
 `terraform fmt -check`, `validate` (`init -backend=false`) and `terraform test` (tests/plan.tftest.hcl: mock providers,
 no AWS call — three regions, the default four, Tokyo's defaults + its live-name switch, an unknown region key, a bad pool
 count, the live-records switch, the rehearsal switch; the runs share one state, so their ORDER matters — see the file) in `hashicorp/terraform:1.9`;

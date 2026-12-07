@@ -12,8 +12,12 @@
 #
 #   aws ssm send-command --region <r> --document-name AWS-RunShellScript \
 #     --targets Key=tag:aws:autoscaling:groupName,Values=gkoi-prod2-media-<key> \
+#     --max-concurrency 1 --max-errors 0 \
 #     --parameters 'commands=["/opt/gkoi-media/media-bootstrap.sh apply --only config && /opt/gkoi-media/roll.sh --drain-wait 60"]' \
 #     --timeout-seconds 7200
+#
+# (--max-concurrency 1: with several boxes in a region (SPEC-MEDIA-MULTI-SERVER-V1) they roll ONE AT A TIME — each drains
+# while the others keep taking streams; --max-errors 0: a failed roll stops the rest. One box: no difference.)
 #
 # (The bundle refresh first, in the same command: a running bash keeps reading the roll.sh it started with, so without
 # it the first roll after a bundle change runs the box's OLD roll.sh — 1.1.8: it refused --dns-drain-wait.)
@@ -22,7 +26,7 @@
 #   1. media-bootstrap.sh apply --only config: the new config + bundle + the engine's config files (sha256-checked);
 #   2. `render`: the new compose file (shown by --dry-run against the running one);
 #   3. the gate: the box is DRAINED for the roll (POST /drain: no new sessions here — with one box per region the
-#      region takes none meanwhile); an idle box rolls at once, a busy one (sessions / recordings / builds) waits up to
+#      region takes none meanwhile; with several, the others take them); an idle box rolls at once, a busy one (sessions / recordings / builds) waits up to
 #      --drain-wait N minutes for idle; still busy after N minutes → the drain is cleared and the roll refused (exit 3), unless --force (cuts
 #      every live stream on the box);
 #   3b. (1.1.8) ONLY when the config names the automatic ingest host (agent_env.INGEST_AUTO_HOST): the box stays drained

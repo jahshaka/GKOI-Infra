@@ -368,6 +368,12 @@ variable "engine_metrics_namespace" {
   default     = "GKOI/Engine"
 }
 
+variable "engine_media_scaler" {
+  description = "true = the engine WORKER's task role may scale the media ASGs (autoscaling SetDesiredCapacity / TerminateInstanceInAutoScalingGroup on gkoi-prod2-media-*, every region; DescribeAutoScalingGroups) — SPEC-MEDIA-MULTI-SERVER-V1 §2.5. Default false = no grant."
+  type        = bool
+  default     = false
+}
+
 variable "fm_assets_bucket" {
   description = "The file manager's assets bucket (S3_ASSETS_BUCKET). Existing, us-west-2, SSE-S3."
   type        = string

@@ -15,7 +15,9 @@
 #              media-bootstrap.sh re-executes itself); the engine release's own config files (pool.yml, the pool and
 #              media-origin entrypoints, the origin template) out of its source.zip, checked against releases/mikaido.json
 #   eip        the region's Elastic IP onto THIS instance (refused while another instance holds it, unless
-#              GKOI_MEDIA_TAKE_EIP=1) — before anything registers: the stream host resolves to it
+#              GKOI_MEDIA_TAKE_EIP=1) — before anything registers: the stream host resolves to it. With address SLOTS
+#              (config .slots, max_boxes > 1): the FIRST FREE slot, associated WITHOUT --allow-reassociation (a slot
+#              another box took meanwhile is refused by EC2, never taken) — a lost race tries the next slot
 #   sysctl     /etc/sysctl.d/90-gkoi-media.conf: the live box's tuning (conntrack, neighbour table, swappiness,
 #              max_map_count) + the UDP socket buffer ceilings for WebRTC ICE
 #   docker     /etc/docker/daemon.json (json-file logs, rotated; live-restore so a dockerd restart keeps the streams)
@@ -26,7 +28,10 @@
 #              deploy hook (cert-hook.sh) + the hourly retry timer for a pool restart deferred by live sessions.
 #              A lineage with extra names in the config's cert_sans (1.1.8: the stream host + the automatic name) is
 #              checked by its certificate's NAME SET, not by the file: a different set is re-issued (--expand) and
-#              cert-hook.sh restarts the pools / reloads the origin that read it (pools only while the box is idle)
+#              cert-hook.sh restarts the pools / reloads the origin that read it (pools only while the box is idle).
+#              With slots: ONE lineage named for the slot (slot name + stream host + origin host + cert_sans), restored
+#              from the region's certificate cache (S3) when there is one, issued once when there is not, renewed only
+#              within 30 days of expiry, written back after an issue / renewal; the origin host's path links to it
 #   env        the secrets (Secrets Manager, us-west-2) → /etc/gkoi-media/{agent,pool,origin}.env (0600, root); the
 #              box-local resolver secret (generated once); MEDIA_BOX_ID + MEDIA_BOX_INSTANCES from IMDS
 #   compose    the compose file → /opt/gkoi-media/run/compose.yml; ECR login; pull by digest; up -d; wait healthy.
@@ -170,7 +175,33 @@ phase_config() {
 }
 
 # =====================================================================================================================
+phase_eip_slots() { # SPEC-MEDIA-MULTI-SERVER-V1 §2.1: claim the first free address slot
+  local iid region k alloc ip holder i
+  iid="$(instance_id)" || die "no instance id from IMDS"; region="$(own_region)"
+  if k="$(own_slot)" && [ "$(public_ip)" = "$(jq -r --argjson k "$k" '.slots[] | select(.slot == $k) | .public_ip' "$CFG")" ]; then
+    printf '%s\n' "$k" > "$SLOT_FILE"; say "eip: slot $k ($(public_ip)) is this box's"; return 0
+  fi
+  while IFS=$'\t' read -r k alloc ip; do
+    holder="$(aws ec2 describe-addresses --region "$region" --allocation-ids "$alloc" --query 'Addresses[0].InstanceId' --output text 2>/dev/null)" \
+      || { warn "eip: cannot read slot $k ($alloc) — trying the next"; continue; }
+    if [ -n "$holder" ] && [ "$holder" != None ] && [ "$holder" != "$iid" ]; then say "eip: slot $k ($ip) is held by $holder"; continue; fi
+    if [ "$holder" != "$iid" ]; then
+      # NO --allow-reassociation: if another box associated this slot since the read, EC2 refuses — we never take it.
+      if ! aws ec2 associate-address --region "$region" --allocation-id "$alloc" --instance-id "$iid" >/dev/null 2>&1; then
+        say "eip: slot $k ($ip) was taken meanwhile (or the call failed) — trying the next"; continue
+      fi
+    fi
+    printf '%s\n' "$k" > "$SLOT_FILE"
+    for i in $(seq 1 30); do [ "$(public_ip)" = "$ip" ] && break; sleep "${GKOI_MEDIA_EIP_POLL:-2}"; done
+    [ "$(public_ip)" = "$ip" ] || warn "eip: slot $k associated, but IMDS still shows $(public_ip)"
+    say "eip: slot $k $ip → $iid"; return 0
+  done < <(jq -r '.slots | sort_by(.slot)[] | "\(.slot)\t\(.allocation_id)\t\(.public_ip)"' "$CFG")
+  die "eip: no free address slot ($(jq -r '[.slots[].slot] | map(tostring) | join(", ")' "$CFG") all held) — the ASG max must not exceed max_boxes"
+}
+
 phase_eip() {
+  install -d -m 0755 "$STATE"
+  if slot_mode; then phase_eip_slots; return; fi
   local alloc want iid region assoc_iid
   alloc="$(cfg .eip_allocation_id)"; want="$(cfg .eip_public_ip)"
   iid="$(instance_id)" || die "no instance id from IMDS"; region="$(own_region)"
@@ -281,7 +312,7 @@ cert_extra_names() { # LINEAGE → the extra names the config wants on it (cert_
 }
 
 cert_names_on_disk() { # LINEAGE → the DNS names its certificate carries, sorted, one per line (nothing when there is none)
-  local f="/etc/letsencrypt/live/$1/cert.pem" out
+  local f="$LE/live/$1/cert.pem" out
   [ -s "$f" ] || return 0
   # Captured first (not piped): under pipefail a failing openssl would otherwise end the caller with no message.
   out="$(openssl x509 -noout -ext subjectAltName -in "$f" 2>&1)" \
@@ -293,13 +324,54 @@ cert_want_names() { # LINEAGE → the names it must carry (itself + cert_sans), 
   { printf '%s\n' "$1"; cert_extra_names "$1"; } | sort -u
 }
 
+slot_cert_want() { # SLOT_LINEAGE → the names it carries: the slot name, the served stream + origin hosts, their cert_sans
+  { printf '%s\n' "$1" "$(cfg .stream_host)" "$(cfg .origin_host)"; cert_extra_names "$(cfg .stream_host)"; } | sort -u
+}
+
+certs_slot() { # with slots: the slot's ONE lineage (cache → else issue once); uses the caller's args / reissued
+  local k lin want have n acct dargs=() link
+  k="$(own_slot)" || die "certs: this box holds no address slot (phase eip first)"
+  lin="$(slot_host "$k")" || die "certs: no host for slot $k in the config"
+  want="$(slot_cert_want "$lin")"
+  while read -r n; do [[ "$n" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || die "cert name '$n' (slot $k) is not a DNS name"; done <<< "$want"
+  if [ ! -s "$LE/live/$lin/fullchain.pem" ]; then cert_cache_restore "$lin" || true; fi
+  have="$(cert_names_on_disk "$lin")"
+  if [ "$have" != "$want" ]; then
+    dargs=(-d "$lin")
+    while read -r n; do [ "$n" = "$lin" ] || dargs+=(-d "$n"); done <<< "$want"
+    acct="$(sed -n 's/^account *= *//p' "$LE/renewal/$lin.conf" 2>/dev/null | head -1)"
+    [ -z "$acct" ] || dargs+=(--account "$acct")
+    say "certs: issuing slot $k lineage $lin for: $(tr '\n' ' ' <<< "$want")(had: $(tr '\n' ' ' <<< "${have:-none}"))"
+    certbot certonly --non-interactive --agree-tos --dns-route53 --key-type ecdsa --expand \
+      --cert-name "$lin" "${dargs[@]}" "${args[@]}" >/dev/null || die "certbot could not issue $lin (see /var/log/letsencrypt/letsencrypt.log)"
+    have="$(cert_names_on_disk "$lin")"
+    [ "$have" = "$want" ] || die "certs: lineage $lin carries '$(tr '\n' ' ' <<< "$have")' after the issue, not '$(tr '\n' ' ' <<< "$want")'"
+    cert_cache_save "$lin" || true
+    reissued+=("$lin")
+  elif ! openssl x509 -checkend $((30 * 86400)) -noout -in "$LE/live/$lin/cert.pem" >/dev/null 2>&1; then
+    say "certs: slot lineage $lin expires within 30 days — renewing"
+    certbot renew --non-interactive --cert-name "$lin" >/dev/null || die "certbot could not renew $lin (see /var/log/letsencrypt/letsencrypt.log)"
+    cert_cache_save "$lin" || true
+    reissued+=("$lin")
+  else
+    say "certs: slot lineage $lin current ($(openssl x509 -enddate -noout -in "$LE/live/$lin/cert.pem" | cut -d= -f2))"
+  fi
+  # The origin (engine entrypoint) reads live/<origin host>/: a link to the slot lineage, unless the box already has a
+  # real lineage of that name (an existing box: it keeps it — it carries the same name and renews on its own).
+  link="$LE/live/$(cfg .origin_host)"
+  if [ -L "$link" ] || [ ! -e "$link" ]; then
+    [ "$(readlink "$link" 2>/dev/null)" = "$lin" ] || { ln -sfn "$lin" "$link"; say "certs: $(cfg .origin_host) → the slot lineage $lin"; }
+  fi
+}
+
 phase_certs() {
   local h n email staging want have args=() dargs=() reissued=()
   [ ! -e /root/.aws/credentials ] || die "certs: /root/.aws/credentials exists — the DNS-01 must use the instance role, never static keys"
   email="$(cfg_or .acme.email '')"; staging="$(cfg_or .acme.staging false)"
   if [ -n "$email" ]; then args+=(--email "$email"); else args+=(--register-unsafely-without-email); fi
   [ "$staging" = true ] && args+=(--staging)
-  while read -r h; do
+  if slot_mode; then certs_slot; fi
+  slot_mode || while read -r h; do
     [[ "$h" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || die "cert host '$h' is not a DNS name"
     if [ -z "$(cert_extra_names "$h")" ]; then
       # One name (today): the file decides.
@@ -355,9 +427,9 @@ EOF
   # certificate in memory (MediaMTX reads it at start). Same rule as a renewal: the origin reloads, the pools restart
   # only while the box is idle (roll.sh drains first), else the hourly retry.
   for h in "${reissued[@]}"; do
-    RENEWED_LINEAGE="/etc/letsencrypt/live/$h" "$TOOL/cert-hook.sh" || warn "certs: cert-hook.sh failed for the re-issued $h"
+    RENEWED_LINEAGE="/etc/letsencrypt/live/$h" GKOI_CERT_HOOK_NO_SAVE=1 "$TOOL/cert-hook.sh" || warn "certs: cert-hook.sh failed for the re-issued $h"
   done
-  say "certs: $(jq -r '.cert_hosts | join(", ")' "$CFG")"
+  if slot_mode; then say "certs: slot lineage $(slot_host "$(own_slot)")"; else say "certs: $(jq -r '.cert_hosts | join(", ")' "$CFG")"; fi
 }
 
 # =====================================================================================================================
@@ -382,10 +454,12 @@ secret() { # ENV_NAME → the value (never printed by the caller)
 }
 
 box_instances_json() { # → MEDIA_BOX_INSTANCES (the pools THIS box runs; the engine reads every field from the registry)
-  local box ip
+  local box ip boxhost=""
   box="$(box_id)" || die "no instance id"; ip="$(private_ip)" || die "no private ip"
+  # Address slots: + boxHost = the slot name (the engine reaches THIS box by it; absent = publicHost, as today).
+  if slot_mode; then boxhost="$(slot_host "$(own_slot)")" || die "env: this box holds no address slot (phase eip first)"; fi
   # 1.1.8 (config .srt): + publicSrtPort (i+1)8890 — the pool's :8890/udp as compose publishes it (compose_render).
-  jq -c --arg box "$box" --arg ip "$ip" '
+  jq -c --arg box "$box" --arg ip "$ip" --arg boxhost "$boxhost" '
     (.srt // false) as $srt
     | [ range(0; .pool_count) as $i
       | (($i + 1) * 10000) as $b
@@ -394,7 +468,8 @@ box_instances_json() { # → MEDIA_BOX_INSTANCES (the pools THIS box runs; the e
           publicHost: .stream_host, publicRtmpPort: ($b + 1935), publicRtmpsPort: ($b + 1936),
           apiHost: $ip, apiHlsPort: ($b + 8888), apiWhipPort: ($b + 8889),
           apiControlBaseUrl: "http://\($ip):\($b + 9997)", liveOriginBase: .live_origin_base }
-        + (if $srt == true then { publicSrtPort: ($b + 8890) } else {} end) ]' "$CFG"
+        + (if $srt == true then { publicSrtPort: ($b + 8890) } else {} end)
+        + (if $boxhost != "" then { boxHost: $boxhost } else {} end) ]' "$CFG"
 }
 
 phase_env() {
@@ -448,9 +523,27 @@ phase_env() {
 
 # =====================================================================================================================
 compose_render() {
-  local agent mtx origin stream origin_host slug ip url n i b pools="" eng srt srt_line
+  local agent mtx origin stream origin_host slug ip url n i b pools="" eng srt srt_line lineage slot agent_slot="" agent_logging="" probe_line="" ice_host nif agent_vol=""
   agent="$(cfg '.images["media-agent"]')"; mtx="$(cfg .images.mediamtx)"; origin="$(cfg '.images["media-origin"]')"
   stream="$(cfg .stream_host)"; origin_host="$(cfg .origin_host)"; srt="$(cfg_or .srt false)"
+  lineage="$stream"; ice_host="$stream"
+  # Address slots (max_boxes > 1): the pools serve the SLOT lineage (it carries the slot name + the stream host); the
+  # agent's log lines carry the slot (Docker json-file "attrs") for the per-slot IngestAccepting metric. Absent = today.
+  if slot_mode; then
+    slot="$(own_slot)" || die "compose: this box holds no address slot (phase eip first)"
+    lineage="$(slot_host "$slot")"; ice_host="$lineage" # WebRTC ICE: this exact box, never the region's name
+    # + the box's load figures (the host NIC's sysfs statistics, read-only) and the FULL flag in dry-run (the engine's
+    # MEDIA_BOX_FULL; absent = off, as on a one-box region)
+    agent_slot=$'\n'"      GKOI_MEDIA_SLOT: \"$slot\""$'\n''      MEDIA_BOX_FULL: "dry-run"'
+    nif="$(primary_if)"
+    if [[ "$nif" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      agent_slot+=$'\n'"      MEDIA_AGENT_NET_STATS_DIR: \"/host/sys/class/net/$nif/statistics\""
+      agent_vol=$'\n'"      - /sys/class/net/$nif/statistics:/host/sys/class/net/$nif/statistics:ro"
+    else warn "compose: no primary network interface found — the agent reports no NIC figures"; fi
+    agent_logging=$'\n''    logging:'$'\n''      driver: json-file'$'\n''      options:'$'\n''        max-size: "50m"'$'\n''        max-file: "5"'$'\n''        env: "GKOI_MEDIA_SLOT"'
+  fi
+  # The browser region probe (config .probe_port; RELEASE GATE — README): the origin's 8444 listener at 8443.
+  if [ "$(cfg_or .probe_port false)" = true ]; then probe_line=$'\n''      - "8443:8444"'; fi
   # The live-origin slug is the ENGINE's regionSlug(region) (mikaido shared/liveOrigin.ts: area + the direction's first
   # letter + the number), NOT this stack's key: us-west-2 → usw2 and us-east-1 → use1 equal their keys, but
   # ap-northeast-1 → apn1 while the key is apne1 (found 2026-11-11: CloudFront /r/apn1/* reached an origin serving /r/apne1/).
@@ -469,16 +562,16 @@ services:
     restart: unless-stopped
     env_file: [$ETC/agent.env]
     environment:
-      MEDIA_AGENT_IMAGE: "$agent"
+      MEDIA_AGENT_IMAGE: "$agent"$agent_slot
     volumes:
-      - mk-pool-recordings:/recordings
+      - mk-pool-recordings:/recordings$agent_vol
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 6
       start_period: 30s
-    stop_grace_period: 45s
+    stop_grace_period: 45s$agent_logging
 EOF
   for ((i = 0; i < n; i++)); do
     b=$(((i + 1) * 10000))
@@ -493,14 +586,14 @@ EOF
     entrypoint: ["/bin/sh", "/etc/mediamtx/pool-entrypoint.sh"]
     environment:
       MTX_WEBRTCLOCALUDPADDRESS: ":$((8189 + 100 * i))"
-      MTX_WEBRTCADDITIONALHOSTS: "$stream"
+      MTX_WEBRTCADDITIONALHOSTS: "$ice_host"
       POOL_ID: "$(box_id)-p$i"
       PORTAL_INTERNAL_URL: "$url"
       MK_POOL_REQUIRE_AUTH: "1"
       MTX_RTMPENCRYPTION: "optional"
       MTX_RTMPSADDRESS: ":1936"
-      MTX_RTMPSERVERCERT: "/etc/letsencrypt/live/$stream/fullchain.pem"
-      MTX_RTMPSERVERKEY: "/etc/letsencrypt/live/$stream/privkey.pem"
+      MTX_RTMPSERVERCERT: "/etc/letsencrypt/live/$lineage/fullchain.pem"
+      MTX_RTMPSERVERKEY: "/etc/letsencrypt/live/$lineage/privkey.pem"
     ports:
       - "$((b + 1935)):1935"
       - "$((b + 1936)):1936"
@@ -537,7 +630,7 @@ EOF
       MEDIA_ORIGIN_MAX_CONNS_PER_VIEWER: "$(cfg_or .origin_max_conns_per_viewer 100)"
       MEDIA_ORIGIN_CORS_ORIGINS: ""
     ports:
-      - "443:8443"
+      - "443:8443"$probe_line
     volumes:
       - $eng/infra/nginx/media-live-origin-entrypoint.sh:/media-origin/entrypoint.sh:ro
       - $eng/infra/nginx/media-live-origin.conf.template:/media-origin/media-live-origin.conf.template:ro
@@ -610,11 +703,21 @@ EOF
 
 # =====================================================================================================================
 do_check() {
-  local bad=0 h s c end
+  local bad=0 h s c end k
   [ -f "$CFG" ] || { echo "no $CFG"; exit 1; }
   echo "box $(box_id 2>/dev/null || echo '?') key $(cfg .key) region $(cfg .region) engine $(cfg .engine_source.tag)"
-  if [ "$(public_ip)" = "$(cfg .eip_public_ip)" ]; then echo "eip: ok $(cfg .eip_public_ip)"; else echo "eip: NOT on this box"; bad=1; fi
-  while read -r h; do
+  if slot_mode; then
+    if k="$(own_slot)" && [ "$(public_ip)" = "$(jq -r --argjson k "$k" '.slots[] | select(.slot == $k) | .public_ip' "$CFG")" ]; then
+      echo "eip: ok slot $k $(public_ip) ($(slot_host "$k"))"
+    else echo "eip: NO address slot on this box"; bad=1; fi
+    h="$(slot_host "${k:-0}" 2>/dev/null || true)"
+    if [ -n "$h" ] && end="$(openssl x509 -enddate -noout -in "$LE/live/$h/fullchain.pem" 2>/dev/null)"; then
+      echo "cert: slot lineage $h until ${end#*=}"
+      if [ "$(cert_names_on_disk "$h")" = "$(slot_cert_want "$h")" ]; then echo "cert: $h names $(slot_cert_want "$h" | tr '\n' ' ')"
+      else echo "cert: $h names $(cert_names_on_disk "$h" | tr '\n' ' ')— WANTED $(slot_cert_want "$h" | tr '\n' ' ')"; bad=1; fi
+    else echo "cert: slot lineage ${h:-?} MISSING"; bad=1; fi
+  elif [ "$(public_ip)" = "$(cfg .eip_public_ip)" ]; then echo "eip: ok $(cfg .eip_public_ip)"; else echo "eip: NOT on this box"; bad=1; fi
+  slot_mode || while read -r h; do
     if end="$(openssl x509 -enddate -noout -in "/etc/letsencrypt/live/$h/fullchain.pem" 2>/dev/null)"; then
       echo "cert: $h until ${end#*=}"
       if [ -n "$(cert_extra_names "$h")" ]; then # 1.1.8: the lineage's NAME SET must be exactly the wanted one
@@ -640,6 +743,8 @@ do_check() {
 }
 
 # =====================================================================================================================
+# Sourced (tools/tests/media-slots/run.sh): the functions only.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 ORIG_ARGS=("$@")
 cmd="${1:-}"; shift || true
 case "$cmd" in
