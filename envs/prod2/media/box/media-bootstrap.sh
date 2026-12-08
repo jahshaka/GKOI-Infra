@@ -19,7 +19,11 @@
 #              (config .slots, max_boxes > 1): the FIRST FREE slot, associated WITHOUT --allow-reassociation (a slot
 #              another box took meanwhile is refused by EC2, never taken) — a lost race tries the next slot
 #   sysctl     /etc/sysctl.d/90-gkoi-media.conf: the live box's tuning (conntrack, neighbour table, swappiness,
-#              max_map_count) + the UDP socket buffer ceilings for WebRTC ICE
+#              max_map_count) + the UDP socket buffer ceilings for WebRTC ICE + network-burst smoothing (operator
+#              2026-12-07): default qdisc fq + TCP BBR (tcp_bbr / sch_fq loaded now and at every boot), the primary
+#              NIC re-rooted onto fq per queue (only while the box is idle; a boot gets it from sysctl.d by itself).
+#              With config .fq_flow_maxrate_mbit (absent = off, the default): ONE fq root with that per-flow maxrate
+#              instead, re-applied at every boot by gkoi-media-pacing.service
 #   docker     /etc/docker/daemon.json (json-file logs, rotated; live-restore so a dockerd restart keeps the streams)
 #   cloudwatch the CloudWatch agent (package signature checked against the pinned key): container logs, syslog, this log,
 #              certbot → /gkoi/prod2/media/<key>/*; cpu / mem / disk / net → GKOI/Media by AutoScalingGroupName
@@ -53,8 +57,10 @@ CWAGENT_KEY_FPR=937616F3450B7D806CBD9725D58167303B789C72
 CW_CTL=/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
 CW_CONF=/opt/aws/amazon-cloudwatch-agent/etc/gkoi-media.json
 SYSCTL_CONF=/etc/sysctl.d/90-gkoi-media.conf
+PACING_MODULES=(tcp_bbr sch_fq)
+PACING_UNIT=/etc/systemd/system/gkoi-media-pacing.service
 # (every apt-get waits up to 10 min for the dpkg lock: unattended-upgrades also runs at first boot)
-APT_PKGS=(ca-certificates curl gnupg jq unzip chrony rsync openssl unattended-upgrades)
+APT_PKGS=(ca-certificates curl gnupg jq unzip chrony rsync openssl unattended-upgrades iproute2 kmod)
 ENGINE_FILES=(infra/mediamtx/pool.yml infra/mediamtx/pool-entrypoint.sh infra/nginx/media-live-origin-entrypoint.sh infra/nginx/media-live-origin.conf.template)
 
 install_if_changed() { # src dst mode → 0 = written, 1 = unchanged
@@ -232,13 +238,19 @@ vm.max_map_count = 1048576
 net.core.somaxconn = 4096
 net.core.rmem_max = $udp
 net.core.wmem_max = $udp
+# Network-burst smoothing (operator 2026-12-07; MEDIA-BANDWIDTH-OPTIONS-2026-12-07 §4 — AWS: "use the fq qdisc to reduce
+# traffic bursts from individual flows"; never instance-wide shaping). fq paces every flow, BBR paces by design. Both
+# apply to NEW qdiscs / NEW sockets / NEW container namespaces: phase sysctl re-roots the NIC; a boot does it all.
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
 EOF
 }
 
 phase_sysctl() {
-  local tmp kv k v got drift=""
+  local tmp kv k v got drift="" m
   modprobe nf_conntrack 2>/dev/null || warn "nf_conntrack not loaded (Docker loads it; the conntrack line applies then)"
-  printf 'nf_conntrack\n' > /etc/modules-load.d/gkoi-media.conf
+  for m in "${PACING_MODULES[@]}"; do modprobe "$m" 2>/dev/null || warn "$m not loaded: the pacing line that needs it stays off"; done
+  printf '%s\n' nf_conntrack "${PACING_MODULES[@]}" > /etc/modules-load.d/gkoi-media.conf
   tmp="$(mktemp)"; sysctl_render > "$tmp"
   install_if_changed "$tmp" "$SYSCTL_CONF" 0644 || true
   rm -f "$tmp"
@@ -250,6 +262,82 @@ phase_sysctl() {
     [ "$got" = "$v" ] || drift+=" $k=$got(want $v)"
   done < "$SYSCTL_CONF"
   if [ -z "$drift" ]; then say "sysctl: live"; else warn "sysctl: not live:$drift"; fi
+  pacing_apply
+}
+
+# ---- pacing: the primary NIC's qdisc (fq per queue, or ONE fq root with a per-flow maxrate) -------------------------
+pacing_maxrate() { # → the configured per-flow cap in Mbit/s; 0 = off (the key absent)
+  local r; r="$(cfg_or .fq_flow_maxrate_mbit 0)"
+  [[ "$r" =~ ^(0|[1-9][0-9]*)$ ]] || die "fq_flow_maxrate_mbit '$r' is not a whole number"
+  printf '%s\n' "$r"
+}
+
+# NIC → "fq-leaves" (an mq root with fq on every queue, or a plain fq root), "fq-root <rate>" (an fq root with a
+# maxrate, in tc's spelling: 300Mbit), or "other" (fq_codel / pfifo_fast / no such NIC …)
+pacing_state() {
+  local out root
+  out="$(tc qdisc show dev "$1" 2>/dev/null)" || { echo other; return 0; }
+  root="$(awk '/ root/ { print; exit }' <<< "$out")"
+  case "$root" in
+    "qdisc fq "*" maxrate "*) echo "fq-root $(sed -n 's/.* maxrate \([^ ]*\).*/\1/p' <<< "$root")" ;;
+    "qdisc fq "*) echo fq-leaves ;;
+    "qdisc mq "*)
+      if awk '$1 == "qdisc" && $2 != "mq" && $2 != "fq" { bad = 1 } $1 == "qdisc" && $2 == "fq" { n++ } END { exit !(n > 0 && !bad) }' <<< "$out"
+      then echo fq-leaves; else echo other; fi ;;
+    *) echo other ;;
+  esac
+}
+
+tx_queues() { find "/sys/class/net/$1/queues" -maxdepth 1 -name 'tx-*' 2>/dev/null | wc -l; } # NIC → its TX queue count
+
+pacing_unit() { # RATE → gkoi-media-pacing.service present + enabled (rate > 0: a boot re-applies the maxrate root) or gone (0)
+  local u
+  if [ "$1" = 0 ]; then
+    [ -e "$PACING_UNIT" ] || return 0
+    systemctl disable gkoi-media-pacing.service >/dev/null 2>&1 || true
+    rm -f "$PACING_UNIT"; systemctl daemon-reload || warn "systemctl daemon-reload failed"
+    say "pacing: removed gkoi-media-pacing.service (maxrate off)"; return 0
+  fi
+  u="$(printf '%s\n' '[Unit]' 'Description=GKOI media box: the per-flow fq maxrate on the primary NIC (media-bootstrap.sh phase sysctl)' \
+    'After=network-online.target' 'Wants=network-online.target' '[Service]' 'Type=oneshot' \
+    'Environment=GKOI_MEDIA_PACING_AT_BOOT=1' "ExecStart=$TOOL/media-bootstrap.sh apply --only sysctl" \
+    '[Install]' 'WantedBy=multi-user.target')"
+  if write_file 0644 "$PACING_UNIT" <<< "$u"; then systemctl daemon-reload || warn "systemctl daemon-reload failed"; fi
+  systemctl is-enabled --quiet gkoi-media-pacing.service 2>/dev/null || systemctl enable gkoi-media-pacing.service >/dev/null 2>&1 \
+    || warn "gkoi-media-pacing.service not enabled: the maxrate is lost at the next reboot (fq + BBR stay)"
+}
+
+pacing_apply() {
+  local nif rate state n i
+  rate="$(pacing_maxrate)" || die "pacing: no usable fq_flow_maxrate_mbit in the config"
+  pacing_unit "$rate"
+  nif="$(primary_if)"; [ -n "$nif" ] || { warn "pacing: no primary network interface — qdisc left as is"; return 0; }
+  state="$(pacing_state "$nif")"
+  if [ "$rate" = 0 ] && [ "$state" = fq-leaves ]; then say "pacing: $nif fq, cc $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)"; return 0; fi
+  if [ "$rate" != 0 ] && [ "${state%% *}" = fq-root ]; then # fq → fq is a CHANGE: nothing queued is dropped, no idle needed
+    tc qdisc change dev "$nif" root fq maxrate "${rate}mbit" || warn "pacing: tc change to maxrate ${rate}mbit on $nif failed"
+    say "pacing: $nif $(pacing_state "$nif")"; return 0
+  fi
+  # Re-rooting drops what is queued at that instant: only while the box holds nothing (a fresh box always does) or at
+  # boot (gkoi-media-pacing.service: no stream exists yet). A busy box gets it at its next boot / roll.
+  if [ "${GKOI_MEDIA_PACING_AT_BOOT:-}" != 1 ] && ! box_idle; then
+    warn "pacing: $nif is '$state' and the box is busy — left as is until its next boot / roll"
+    return 0
+  fi
+  if [ "$rate" = 0 ]; then
+    tc qdisc replace dev "$nif" root handle 1: mq || { warn "pacing: mq root on $nif failed"; return 0; }
+    n="$(tx_queues "$nif")"
+    for ((i = 1; i <= n; i++)); do # tc's minor numbers are hex
+      tc qdisc replace dev "$nif" parent "1:$(printf '%x' "$i")" fq || warn "pacing: fq on $nif queue $i failed"
+    done
+  else
+    tc qdisc replace dev "$nif" root fq maxrate "${rate}mbit" || { warn "pacing: fq maxrate root on $nif failed"; return 0; }
+  fi
+  state="$(pacing_state "$nif")"
+  case "$rate:$state" in
+    0:fq-leaves | [1-9]*:fq-root*) say "pacing: $nif now $state" ;;
+    *) warn "pacing: $nif is '$state' after the change" ;;
+  esac
 }
 
 # =====================================================================================================================
@@ -701,6 +789,26 @@ EOF
   say "lifecycle: watcher running"
 }
 
+pacing_check() { # read-only: the NIC's qdisc + the host's congestion control, and every running container's (a namespace
+  #              created before the sysctl keeps cubic until the container is recreated — the next roll)
+  local nif rate state cc c s ok=0 pid ccc
+  rate="$(cfg_or .fq_flow_maxrate_mbit 0)"; nif="$(primary_if)"
+  cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo '?')"
+  state="$(pacing_state "${nif:-none}")"
+  echo "pacing: ${nif:-no-nif} $state, default_qdisc $(sysctl -n net.core.default_qdisc 2>/dev/null || echo '?'), cc $cc, maxrate ${rate/#0/off}"
+  [ "$cc" = bbr ] || ok=1
+  if [ "$rate" = 0 ]; then [ "$state" = fq-leaves ] || ok=1; else [ "${state%% *}" = fq-root ] || ok=1; fi
+  if [ -f "$COMPOSE_FILE" ]; then
+    for s in $(compose config --services 2>/dev/null); do
+      c="$(container_of "$s")"; [ -n "$c" ] || continue
+      pid="$(docker inspect -f '{{.State.Pid}}' "$c" 2>/dev/null)" || continue
+      ccc="$(nsenter -t "$pid" -n cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo '?')"
+      [ "$ccc" = bbr ] || { echo "pacing: container $s on $ccc (recreated by the next roll)"; ok=1; }
+    done
+  fi
+  return $ok
+}
+
 # =====================================================================================================================
 do_check() {
   local bad=0 h s c end k
@@ -737,13 +845,14 @@ do_check() {
       [ "$(docker inspect -f '{{.State.Health.Status}}' "$c")" = healthy ] || bad=1
     done
   else echo "compose: not rendered yet"; bad=1; fi
+  pacing_check || bad=1
   echo "agent: $(box_report)"
   if systemctl is-active --quiet gkoi-media-lifecycle.service; then echo "lifecycle: watcher active"; else echo "lifecycle: watcher NOT active"; bad=1; fi
   exit $bad
 }
 
 # =====================================================================================================================
-# Sourced (tools/tests/media-slots/run.sh): the functions only.
+# Sourced (tools/tests/media-slots/run.sh, tools/tests/media-pacing/run.sh): the functions only.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 ORIG_ARGS=("$@")
 cmd="${1:-}"; shift || true

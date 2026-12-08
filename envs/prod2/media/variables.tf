@@ -161,9 +161,14 @@ variable "media_regions" {
 }
 
 variable "default_instance_type" {
-  description = "Plan §1: m7i/m7a.xlarge (4 vCPU / 16 GiB, x86 — ffmpeg + MediaMTX images are amd64). m7i is the cheaper of the two."
+  description = <<-EOT
+    Every media box in every region (the scale-out slots too: one launch template per region). Operator ruling
+    2026-12-07: m6in.xlarge (4 vCPU / 16 GiB, x86 — the images are amd64; 6.25 Gb/s network baseline vs m7i.xlarge's
+    1.5625 — bandwidth binds before CPU). Was m7i.xlarge. A per-region media_regions.<key>.instance_type overrides it.
+    PRECONDITION (README "Instance type"): the type must be offered in BOTH of the region's network AZs.
+  EOT
   type        = string
-  default     = "m7i.xlarge"
+  default     = "m6in.xlarge"
 }
 
 variable "ami_ssm_parameter" {
@@ -326,6 +331,21 @@ variable "udp_buffer_bytes" {
   description = "net.core.rmem_max / wmem_max (WebRTC ICE/UDP; the game boxes' measured tuning)."
   type        = number
   default     = 4194304
+}
+
+variable "fq_flow_maxrate_mbit" {
+  description = <<-EOT
+    Optional per-FLOW cap (Mbit/s) on every media box's primary NIC: one `fq maxrate` root qdisc instead of fq per queue
+    (box/media-bootstrap.sh, phase sysctl; MEDIA-BANDWIDTH-OPTIONS-2026-12-07 §4 suggests 300). It caps EVERY outbound flow
+    — a recording PUT to S3, an origin fetch, a WebRTC/UDP flow — never the box's total. 0 = OFF (default): fq + BBR pacing
+    only (always on). Turn on only after the load test's bw_out_allowance_exceeded before/after says fq + BBR is not enough.
+  EOT
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.fq_flow_maxrate_mbit == 0 || (var.fq_flow_maxrate_mbit >= 50 && var.fq_flow_maxrate_mbit <= 5000 && floor(var.fq_flow_maxrate_mbit) == var.fq_flow_maxrate_mbit)
+    error_message = "fq_flow_maxrate_mbit: 0 (off) or a whole number 50–5000 (a stream is ~6–12 Mb/s; the box ~5 Gb/s to the internet)."
+  }
 }
 
 variable "origin_max_conns_per_viewer" {

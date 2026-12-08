@@ -304,3 +304,46 @@ run "weighted_without_slots_refused" {
   }
   expect_failures = [var.media_regions]
 }
+
+# ---- m6in.xlarge + network-burst smoothing (operator ruling 2026-12-07) ----------------------------------------------
+
+# Every media box (every region, every scale-out slot — one launch template per region) defaults to m6in.xlarge; no
+# region pins another type; the per-flow fq maxrate is OFF (no config key: fq + BBR only, always on in the bootstrap).
+run "m6in_and_pacing_defaults" {
+  command = plan
+  assert {
+    condition     = var.default_instance_type == "m6in.xlarge" && alltrue([for k, v in var.media_regions : v.instance_type == null])
+    error_message = "m6in.xlarge everywhere by default, no per-region override"
+  }
+  assert {
+    condition     = var.fq_flow_maxrate_mbit == 0 && alltrue([for k, c in local.config : !contains(keys(c), "fq_flow_maxrate_mbit")])
+    error_message = "no fq maxrate key at the default"
+  }
+}
+
+run "fq_maxrate_on" {
+  command = plan
+  variables {
+    fq_flow_maxrate_mbit = 300
+  }
+  assert {
+    condition     = length(local.config) > 0 && alltrue([for k, c in local.config : c.fq_flow_maxrate_mbit == 300])
+    error_message = "fq_flow_maxrate_mbit = 300 reaches every box's config"
+  }
+}
+
+run "fq_maxrate_too_low_refused" {
+  command = plan
+  variables {
+    fq_flow_maxrate_mbit = 10
+  }
+  expect_failures = [var.fq_flow_maxrate_mbit]
+}
+
+run "fq_maxrate_fraction_refused" {
+  command = plan
+  variables {
+    fq_flow_maxrate_mbit = 300.5
+  }
+  expect_failures = [var.fq_flow_maxrate_mbit]
+}

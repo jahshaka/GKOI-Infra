@@ -188,6 +188,8 @@ locals {
       # srt: the pools publish :8890/udp at (i+1)8890 and register publicSrtPort.
       local.ingest_auto_on ? { cert_sans = { (v.serve_live_names ? local.stream_host_live[k] : v.rehearsal_stream_host) = [var.ingest_auto_host] } } : {},
       var.ingest_srt ? { srt = true } : {},
+      # the optional per-flow fq maxrate (variables.tf) — absent at the default 0 (fq + BBR pacing only)
+      var.fq_flow_maxrate_mbit > 0 ? { fq_flow_maxrate_mbit = var.fq_flow_maxrate_mbit } : {},
       # (max_boxes > 1: the module adds `slots` + `cert_cache`; media_probe_port: `probe_port` — absent at the defaults)
     )
   }
