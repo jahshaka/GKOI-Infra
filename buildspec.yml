@@ -1,8 +1,12 @@
 # The gkoi-infra-runner CodeBuild project (us-west-2). Source: s3://gkoi-build-sources-127214190346/gkoi-infra/source.zip
 # (a zip of THIS repo from the orchestrator's checkout). Environment, set per build:
-#   TF_STACK      the stack directory under envs/prod2/ (network | edge-alb | data | registry | observability)
+#   TF_STACK      the stack directory under envs/prod2/ (network | edge-alb | data | registry | observability | …),
+#                 or `loadtest` = envs/loadtest (the throwaway Q14 load-test env; no other path is accepted)
 #   TF_ACTION     plan | apply   (apply = plan -out, then apply exactly that saved plan, in the same build)
-#   ALLOW_DESTROY yes            (only with apply: required when the plan deletes or replaces anything)
+#                 | destroy      (loadtest ONLY: plan -destroy, apply that plan, the state must be empty after)
+#   ALLOW_DESTROY yes            (apply: required when the plan deletes or replaces anything; destroy: always required)
+#   TF_VAR_ssh_public_key, TF_VAR_operator_cidrs   loadtest only (public values, required there); a prod2 stack
+#                 refuses to run with either set. A loadtest apply logs one `GKOI_LOADTEST_OUTPUTS <json>` line.
 version: 0.2
 
 env:

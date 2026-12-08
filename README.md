@@ -253,7 +253,9 @@ git archive --format=zip -o /tmp/gkoi-infra-source.zip HEAD          # committed
 
 `tools/tf-run.sh` exits 2 on a bad `TF_STACK`/`TF_ACTION`, 4 when the stack's `terraform test` fails (edge-alb: before
 the plan), with the plan's exit code on a failed plan, and 3 when an apply
-would delete or replace without `ALLOW_DESTROY=yes`. Sensitive values are never printed (the plan JSON is read only for the
+would delete or replace without `ALLOW_DESTROY=yes`. `TF_STACK=loadtest` = `envs/loadtest` (the only stack outside
+`envs/prod2/`; `TF_ACTION=destroy` is accepted for it alone, with `ALLOW_DESTROY=yes`; exit 5 = state left after the
+destroy) — `envs/loadtest/README.md` "Through the runner". Sensitive values are never printed (the plan JSON is read only for the
 counts and addresses, then deleted).
 
 ## Cost-bearing resources per stack (us-west-2 list prices from memory — verify with the pricing data)

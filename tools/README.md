@@ -4,7 +4,7 @@
 |---|---|
 | `gkoi-tag <repo> (--gate-log F \| --yes) [--push]` | cut `gkoi-YYYY.MM.DD-N` (UTC, next free N) on the repo's current commit after its gate passed |
 | `gkoi-release <repo> <tag> [--dry-run] …` | zip the tag from the local checkout → S3 → CodeBuild gate + build + push → `envs/prod2/releases/<repo>.json` |
-| `gkoi-infra-run <stack> plan\|apply …` | zip this repo → S3 → the `gkoi-infra-runner` CodeBuild project → stream its log |
+| `gkoi-infra-run <stack> plan\|apply\|destroy …` (destroy: `loadtest` only) | zip this repo → S3 → the `gkoi-infra-runner` CodeBuild project → stream its log |
 | `gkoi-db-dump <cms\|engine\|fm> [--check] [--no-upload]` | **RETIRED 2026-11-17 with the Lightsail servers (refuses to run without an explicit `GKOI_DB_DUMP_HOST`).** Was: read-only `pg_dump -Fc --no-owner --no-acl` inside the prod box's postgres container → here (0600, sha256) → `s3://gkoi-prod2-db-transit-127214190346/<app>/<stamp>/<db>.dump` |
 | `gkoi-db-restore <app> <key> [--sha256 H] [--drop-first]` | the one-off ECS task `gkoi-prod2-db-restore-<app>` (stack `db-restore`): fetch + sha check → role + database + `pg_restore --role` into RDS → ownership proof; waits, prints the log |
 | `gkoi-rehearsal [--only K,K] [--seconds N] [--parallel] [--config F] [--dry-run]` | the private go-live rehearsal: the one-off ECS task `gkoi-prod2-rehearsal-driver` (stack `rehearsal`) — every media region: session, 60 s RTMPS publish, live + LL-HLS via the origin and the engine, recording + thumbnails + MP4 in the scratch bucket; follows the log, exits with the driver's PASS/FAIL code |
@@ -83,6 +83,12 @@ repo's own root `buildspec.yml` from the zip (no override). One run at a time: t
 file on this box (`~/.cache/gkoi/gkoi-infra-run.lock`, flock) refuses a second run; ask `gkoi-infra-run --busy`
 (exit 0 = busy, 1 = free), never `pgrep -f` (it matches its own `bash -c`). Offline test: `tools/tests/infra-run/run.sh`.
 `--dry-run`, `--no-start` and `--upload-url-file` work as in gkoi-release.
+
+The stack `loadtest` is the one name outside `envs/prod2/`: it means `envs/loadtest` (the throwaway Q14 load test). For
+it only, `destroy` is accepted (with `--allow-destroy`, committed code, like apply) and `TF_VAR_ssh_public_key` /
+`TF_VAR_operator_cidrs` from the caller's env go into start-build.json (never for a prod2 stack; the runner's
+`tools/tf-run.sh` refuses a prod2 stack with either set). `envs/loadtest/tf.sh` drives this in its runner mode (its
+README). Offline test of the build step itself: `tools/tests/tf-run/run.sh` (fake terraform).
 
 ## Databases: prod → RDS (`gkoi-db-dump` + `gkoi-db-restore`, stack `envs/prod2/db-restore`)
 

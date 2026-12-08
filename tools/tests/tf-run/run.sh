@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2001,SC2016  # sed indents multi-line output; single quotes are literal on purpose
+# Offline test of tools/tf-run.sh (the gkoi-infra-runner's build step) against fake-terraform, in a throwaway copy of
+# the repo layout: TF_STACK=loadtest means envs/loadtest and nothing else outside envs/prod2/; destroy is loadtest-only
+# and needs ALLOW_DESTROY=yes; the load test's TF_VAR_ inputs reach terraform for loadtest and are refused for a prod2
+# stack; a loadtest apply logs ONE GKOI_LOADTEST_OUTPUTS line. No AWS call, no terraform. Run: tools/tests/tf-run/run.sh
+set -u
+D="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"; SRC="$D/../../tf-run.sh"
+W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
+mkdir -p "$W/repo/tools" "$W/repo/envs/loadtest" "$W/repo/envs/prod2/network" "$W/repo/envs/prod2/loadtest-x" "$W/bin"
+cp "$SRC" "$W/repo/tools/tf-run.sh"
+touch "$W/repo/envs/loadtest/versions.tf" "$W/repo/envs/prod2/network/versions.tf"
+cp "$D/fake-terraform" "$W/bin/terraform"
+T="$W/repo/tools/tf-run.sh"
+export PATH="$W/bin:$PATH" FAKE_LOG="$W/calls.log"
+KEYV="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtestkeyonlyfortheplantest gkoi-loadtest"
+CIDRV='["203.0.113.7/32"]'
+fails=0; n=0
+expect() { # <name> <want rc> <got rc> [<want text> <got text>]
+  n=$((n + 1))
+  if [ "$2" != "$3" ] || { [ $# -ge 5 ] && ! grep -qF -- "$4" <<<"$5"; }; then
+    fails=$((fails + 1)); echo "FAIL $n: $1 → rc $3 (want $2)${4:+, want text '$4'}"; [ $# -lt 5 ] || sed 's/^/     /' <<<"$5"
+  else echo "ok   $n: $1 → rc $3"; fi
+}
+calls() { if [ -f "$FAKE_LOG" ]; then wc -l < "$FAKE_LOG" | tr -d ' '; else echo 0; fi; }
+run() { # env assignments… — runs tf-run.sh with a clean env + the given vars; prints its output
+  : > "$FAKE_LOG"
+  env -i PATH="$PATH" FAKE_LOG="$FAKE_LOG" HOME="$W" "$@" bash "$T" 2>&1
+}
+
+# --- the stack path -------------------------------------------------------------------------------------------------
+out="$(run TF_STACK=loadtest TF_ACTION=plan TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV")"
+expect "loadtest plan" 0 $? "stack loadtest (envs/loadtest)" "$out"
+expect "loadtest plan ran terraform in envs/loadtest" 0 "$(grep -c -v -- "-chdir=$W/repo/envs/loadtest " "$FAKE_LOG")"
+expect "loadtest plan: terraform saw both TF_VAR_ inputs" 1 "$(grep -cF " plan -input=false -lock-timeout=5m -detailed-exitcode -out=tfplan | key=$KEYV cidrs=$CIDRV" "$FAKE_LOG")"
+expect "loadtest plan logs the cidrs and the key's type+comment, not its body" 0 $? \
+  "operator_cidrs=$CIDRV ssh_public_key=ssh-ed25519 gkoi-loadtest" "$out"
+n=$((n + 1)); if grep -qF AAAAC3Nza <<<"$out"; then fails=$((fails + 1)); echo "FAIL $n: the key body is in the log"; else echo "ok   $n: the key body is not in the log"; fi
+out="$(run TF_STACK=network TF_ACTION=plan)"
+expect "a prod2 stack still plans (envs/prod2/network)" 0 $? "stack network (envs/prod2/network)" "$out"
+expect "  … in envs/prod2/network" 0 "$(grep -c -v -- "-chdir=$W/repo/envs/prod2/network " "$FAKE_LOG")"
+for bad in ../loadtest envs/loadtest loadtest/ prod2/network ../../etc LOADTEST; do
+  out="$(run TF_STACK="$bad" TF_ACTION=plan TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV")"
+  expect "TF_STACK=$bad refused" 2 $? "TF_STACK must be a stack directory name" "$out"
+done
+out="$(run TF_STACK=loadtest-x TF_ACTION=plan)"
+expect "an unknown stack name is looked for under envs/prod2 only" 2 $? "no stack at envs/prod2/loadtest-x" "$out"
+expect "  … no terraform call for a refused stack" 0 "$(calls)"
+
+# --- the inputs -----------------------------------------------------------------------------------------------------
+out="$(run TF_STACK=loadtest TF_ACTION=plan TF_VAR_operator_cidrs="$CIDRV")"
+expect "loadtest without TF_VAR_ssh_public_key refused" 2 $? "loadtest needs TF_VAR_ssh_public_key" "$out"
+out="$(run TF_STACK=loadtest TF_ACTION=plan TF_VAR_ssh_public_key="$KEYV")"
+expect "loadtest without TF_VAR_operator_cidrs refused" 2 $? "loadtest needs TF_VAR_operator_cidrs" "$out"
+out="$(run TF_STACK=network TF_ACTION=plan TF_VAR_operator_cidrs="$CIDRV")"
+expect "a prod2 stack with TF_VAR_operator_cidrs set refused" 2 $? "refusing to run prod2/network" "$out"
+out="$(run TF_STACK=network TF_ACTION=apply TF_VAR_ssh_public_key="$KEYV")"
+expect "a prod2 stack with TF_VAR_ssh_public_key set refused" 2 $? "refusing to run prod2/network" "$out"
+expect "  … no terraform call" 0 "$(calls)"
+
+# --- destroy --------------------------------------------------------------------------------------------------------
+out="$(run TF_STACK=network TF_ACTION=destroy ALLOW_DESTROY=yes)"
+expect "destroy of a prod2 stack refused (even with ALLOW_DESTROY)" 2 $? "TF_ACTION=destroy is for TF_STACK=loadtest only" "$out"
+expect "  … no terraform call" 0 "$(calls)"
+out="$(run TF_STACK=loadtest TF_ACTION=destroy TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV")"
+expect "loadtest destroy without ALLOW_DESTROY refused" 3 $? "needs ALLOW_DESTROY=yes" "$out"
+expect "  … no terraform call" 0 "$(calls)"
+out="$(run TF_STACK=loadtest TF_ACTION=destroy ALLOW_DESTROY=no TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV")"
+expect "loadtest destroy with ALLOW_DESTROY=no refused" 3 $? "needs ALLOW_DESTROY=yes" "$out"
+out="$(run TF_STACK=loadtest TF_ACTION=destroy ALLOW_DESTROY=yes TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" \
+  FAKE_CHANGES='[{"address":"aws_vpc.this","change":{"actions":["delete"]}}]')"
+expect "loadtest destroy with ALLOW_DESTROY=yes" 0 $? "== destroyed; the state of envs/loadtest lists nothing" "$out"
+expect "  … planned with -destroy" 1 "$(grep -c ' plan .*-destroy -out=tfplan' "$FAKE_LOG")"
+expect "  … applied that saved plan" 1 "$(grep -c ' apply .* tfplan ' "$FAKE_LOG")"
+out="$(run TF_STACK=loadtest TF_ACTION=destroy ALLOW_DESTROY=yes TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" \
+  FAKE_STATE=aws_vpc.this)"
+expect "loadtest destroy that leaves state fails" 5 $? "the state still lists after the destroy" "$out"
+out="$(run TF_STACK=network TF_ACTION=plan)"
+expect "a prod2 plan has no -destroy" 0 "$(grep -c -- '-destroy' "$FAKE_LOG")"
+
+# --- apply: the outputs line ----------------------------------------------------------------------------------------
+out="$(run TF_STACK=loadtest TF_ACTION=apply TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" \
+  FAKE_CHANGES='[{"address":"aws_vpc.this","change":{"actions":["create"]}}]')"
+expect "loadtest apply logs one compact outputs line" 0 $? \
+  'GKOI_LOADTEST_OUTPUTS {"media_public_ip":"198.51.100.10","load_public_ip":"198.51.100.11","engine_commit":"abc123"}' "$out"
+expect "  … exactly one" 1 "$(grep -c '^GKOI_LOADTEST_OUTPUTS ' <<<"$out")"
+out="$(run TF_STACK=loadtest TF_ACTION=apply TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" FAKE_PLAN_EC=0)"
+expect "loadtest apply with no changes still logs the outputs line" 0 $? "GKOI_LOADTEST_OUTPUTS {" "$out"
+out="$(run TF_STACK=network TF_ACTION=apply FAKE_CHANGES='[{"address":"x.y","change":{"actions":["create"]}}]')"
+expect "a prod2 apply logs no loadtest outputs line" 0 "$(grep -c GKOI_LOADTEST_OUTPUTS <<<"$out")"
+out="$(run TF_STACK=loadtest TF_ACTION=apply TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" \
+  FAKE_CHANGES='[{"address":"aws_vpc.this","change":{"actions":["delete","create"]}}]')"
+expect "a loadtest apply that replaces still needs ALLOW_DESTROY" 3 $? "refusing to apply without ALLOW_DESTROY=yes" "$out"
+out="$(run TF_STACK=loadtest TF_ACTION=nuke TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV")"
+expect "an unknown action refused" 2 $? "TF_ACTION must be plan, apply or destroy" "$out"
+
+[ $fails -eq 0 ] && echo "all $n ok" || echo "$fails of $n FAILED"
+[ $fails -eq 0 ]

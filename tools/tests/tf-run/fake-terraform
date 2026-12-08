@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# A stand-in for terraform for tools/tests/tf-run/run.sh. Every call is logged to $FAKE_LOG with the two load-test
+# TF_VAR_ values it saw. Knobs: FAKE_PLAN_EC (plan's exit code, default 2 = changes), FAKE_CHANGES (the
+# resource_changes JSON `show -json` prints), FAKE_STATE (what `state list` prints).
+set -u
+printf '%s | key=%s cidrs=%s\n' "$*" "${TF_VAR_ssh_public_key:-}" "${TF_VAR_operator_cidrs:-}" >> "$FAKE_LOG"
+args=" $* "
+case "$args" in
+  *" init "*) exit 0 ;;
+  *" test "*) exit 0 ;;
+  *" plan "*) exit "${FAKE_PLAN_EC:-2}" ;;
+  *" show -json "*) printf '{"resource_changes":%s}\n' "${FAKE_CHANGES:-[]}" ;;
+  *" apply "*) exit 0 ;;
+  *" output -json run "*) printf '{\n  "media_public_ip": "198.51.100.10",\n  "load_public_ip": "198.51.100.11",\n  "engine_commit": "abc123"\n}\n' ;;
+  *" output "*) echo 'run = <sensitive-free>' ;;
+  *" state list "*) [ -n "${FAKE_STATE:-}" ] && printf '%s\n' "$FAKE_STATE"; exit 0 ;;
+  *) echo "fake-terraform: unexpected call: $*" >&2; exit 9 ;;
+esac

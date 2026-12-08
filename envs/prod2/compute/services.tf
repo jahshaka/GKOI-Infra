@@ -19,6 +19,17 @@ locals {
   # The worker's Download-build scratch: a task volume on the (enlarged) ephemeral storage.
   vod_build_dir = "/scratch/vod-build"
 
+  # Q11 (SPEC-PLATFORM-STREAM-QUICK-WINS-V1): the WORKER publishes LiveSessions / StandbySessions (per box + per region,
+  # one PutMetricData a minute behind a Redis lock — apps/worker/src/metrics.ts) once the namespace is set; the task role
+  # may publish only there (iam.tf "Metrics"). The region is explicit (the worker otherwise needs AWS_REGION) and is
+  # this stack's region. var.engine_env still wins (an override, or "" to turn it off). The api does not read either.
+  engine_worker_env_list = [for k in sort(keys(local.engine_worker_env)) : { name = k, value = local.engine_worker_env[k] }]
+  engine_worker_env = merge(
+    { METRICS_CLOUDWATCH_NAMESPACE = var.engine_metrics_namespace, METRICS_CLOUDWATCH_REGION = local.region },
+    local.engine_env,
+    { VOD_BUILD_DIR = local.vod_build_dir },
+  )
+
   awslogs = { for n, g in merge(local.log_group, { engine-edge = aws_cloudwatch_log_group.engine_edge.name }) : n => {
     logDriver = "awslogs"
     options = {
@@ -124,7 +135,7 @@ locals {
     name             = "worker"
     image            = local.image["engine-worker"]
     essential        = true
-    environment      = concat(local.engine_env_list, [{ name = "VOD_BUILD_DIR", value = local.vod_build_dir }])
+    environment      = local.engine_worker_env_list
     secrets          = local.engine_secrets
     mountPoints      = [{ sourceVolume = "vod-build", containerPath = local.vod_build_dir, readOnly = false }]
     healthCheck      = { command = ["CMD", "node", "-e", local.node_health["engine-worker"]], interval = 10, timeout = 5, retries = 6, startPeriod = 30 }

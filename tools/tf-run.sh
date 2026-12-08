@@ -1,23 +1,59 @@
 #!/usr/bin/env bash
 # Plan (and optionally apply the saved plan) for one stack. Run by buildspec.yml in CodeBuild; also usable on a
 # box with credentials: TF_STACK=network TF_ACTION=plan tools/tf-run.sh
+#
+#   TF_STACK=<name>    envs/prod2/<name>; the ONE exception is TF_STACK=loadtest = envs/loadtest (the throwaway Q14
+#                      load-test env, its own VPC + state key). No other path is accepted.
+#   TF_ACTION=plan | apply | destroy
+#                      destroy: loadtest ONLY, and only with ALLOW_DESTROY=yes (plan -destroy, then apply exactly that
+#                      saved plan; the state must list nothing afterwards).
+#   loadtest also needs TF_VAR_ssh_public_key + TF_VAR_operator_cidrs (public values, from the build env); a prod2 stack
+#   refuses to run with either set. After a loadtest apply (also one with no changes) the log carries ONE line
+#   `GKOI_LOADTEST_OUTPUTS <terraform output -json run, compact>` — envs/loadtest/tf.sh outputs-from-log reads it.
 set -euo pipefail
 
 die() { echo "tf-run: $*" >&2; exit 2; }
 
 case "${TF_ACTION:-}" in
-  plan | apply) ;;
-  *) die "TF_ACTION must be plan or apply (got '${TF_ACTION:-}')" ;;
+  plan | apply | destroy) ;;
+  *) die "TF_ACTION must be plan, apply or destroy (got '${TF_ACTION:-}')" ;;
 esac
 [[ "${TF_STACK:-}" =~ ^[a-z0-9-]+$ ]] || die "TF_STACK must be a stack directory name (got '${TF_STACK:-}')"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-dir="$root/envs/prod2/$TF_STACK"
-[ -f "$dir/versions.tf" ] || die "no stack at envs/prod2/$TF_STACK"
+if [ "$TF_STACK" = loadtest ]; then
+  rel=envs/loadtest
+  [ -n "${TF_VAR_ssh_public_key:-}" ] || die "loadtest needs TF_VAR_ssh_public_key (the run's public key, from the build env)"
+  [ -n "${TF_VAR_operator_cidrs:-}" ] || die "loadtest needs TF_VAR_operator_cidrs (an HCL list, from the build env)"
+else
+  rel="envs/prod2/$TF_STACK"
+  [ "$TF_ACTION" != destroy ] || die "TF_ACTION=destroy is for TF_STACK=loadtest only (a prod2 stack deletes through apply + ALLOW_DESTROY)"
+  if [ -n "${TF_VAR_ssh_public_key+x}" ] || [ -n "${TF_VAR_operator_cidrs+x}" ]; then
+    die "TF_VAR_ssh_public_key / TF_VAR_operator_cidrs are the load test's inputs; refusing to run prod2/$TF_STACK with them set"
+  fi
+fi
+dir="$root/$rel"
+[ -f "$dir/versions.tf" ] || die "no stack at $rel"
+if [ "$TF_ACTION" = destroy ] && [ "${ALLOW_DESTROY:-}" != yes ]; then
+  echo "tf-run: TF_ACTION=destroy needs ALLOW_DESTROY=yes (the operator's approval); nothing run" >&2
+  exit 3
+fi
 
-echo "== stack $TF_STACK, action $TF_ACTION, commit ${CODEBUILD_RESOLVED_SOURCE_VERSION:-local}"
+echo "== stack $TF_STACK ($rel), action $TF_ACTION, commit ${CODEBUILD_RESOLVED_SOURCE_VERSION:-local}"
+if [ "$TF_STACK" = loadtest ]; then
+  # public values: the operator's egress /32(s) and the key's type + comment (not the key body)
+  echo "== loadtest inputs: operator_cidrs=$TF_VAR_operator_cidrs ssh_public_key=$(awk '{ print $1, ($3 == "" ? "-" : $3) }' <<<"$TF_VAR_ssh_public_key")"
+fi
 
 terraform -chdir="$dir" init -input=false -lockfile=readonly
+
+# loadtest: its run outputs on ONE log line (what run.sh reads; tf.sh outputs-from-log saves it to a file).
+loadtest_outputs() {
+  [ "$TF_STACK" = loadtest ] || return 0
+  local j
+  j="$(terraform -chdir="$dir" output -json run | jq -c .)" || { echo "tf-run: could not read the loadtest outputs" >&2; exit 5; }
+  echo "GKOI_LOADTEST_OUTPUTS $j"
+}
 
 # The stack's offline tests (mock provider: no AWS call, no state) run BEFORE the plan; a failure stops the run.
 # Listed stacks only: compute's tests/ predate the 2026-11-11 unparking and fail on main (2 of 7) — add it here once
@@ -28,8 +64,10 @@ if [[ "$TEST_STACKS" == *" $TF_STACK "* ]] && [ -d "$dir/tests" ]; then
   terraform -chdir="$dir" test -no-color || { echo "tf-run: terraform test FAILED for $TF_STACK — no plan" >&2; exit 4; }
 fi
 
+destroy_flag=()
+[ "$TF_ACTION" = destroy ] && destroy_flag=(-destroy)
 set +e
-terraform -chdir="$dir" plan -input=false -lock-timeout=5m -detailed-exitcode -out=tfplan
+terraform -chdir="$dir" plan -input=false -lock-timeout=5m -detailed-exitcode ${destroy_flag[@]+"${destroy_flag[@]}"} -out=tfplan
 plan_ec=$?
 set -e
 case "$plan_ec" in
@@ -57,8 +95,25 @@ if [ "$TF_ACTION" = plan ]; then
   exit 0
 fi
 
+if [ "$TF_ACTION" = destroy ]; then
+  if [ "$changes" = yes ]; then
+    terraform -chdir="$dir" apply -input=false -lock-timeout=5m tfplan
+  else
+    echo "== nothing to destroy"
+  fi
+  left="$(terraform -chdir="$dir" state list)"
+  if [ -n "$left" ]; then
+    echo "tf-run: the state still lists after the destroy:" >&2
+    printf '%s\n' "$left" >&2
+    exit 5
+  fi
+  echo "== destroyed; the state of $rel lists nothing"
+  exit 0
+fi
+
 if [ "$changes" = no ]; then
   echo "== no changes; nothing to apply"
+  loadtest_outputs
   exit 0
 fi
 
@@ -72,3 +127,4 @@ fi
 terraform -chdir="$dir" apply -input=false -lock-timeout=5m tfplan
 echo "== applied; outputs:"
 terraform -chdir="$dir" output -no-color
+loadtest_outputs
