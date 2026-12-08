@@ -347,3 +347,42 @@ run "fq_maxrate_fraction_refused" {
   }
   expect_failures = [var.fq_flow_maxrate_mbit]
 }
+
+# ---- SPEC-MEDIA-AUTOSCALING-AWS-V1 (autoscaling exactly when a region's max_size > 1) ----------------------------------
+
+# The defaults: the operator's two open choices stay at TODAY's values — every region max_size 1 (no autoscaling
+# anywhere) and Virginia (use1) kept enabled.
+run "autoscale_defaults_are_today" {
+  command = plan
+  assert {
+    condition     = alltrue([for k, v in local.enabled : v.max_size == 1]) && contains(keys(local.enabled), "use1") && var.media_regions.use1.enabled
+    error_message = "max_size 1 everywhere, Virginia enabled"
+  }
+  assert {
+    condition     = !module.box_usw2[0].autoscale.on && !module.box_euc1[0].autoscale.on && !module.box_use1[0].autoscale.on && !module.box_apne1[0].autoscale.on
+    error_message = "no region autoscales by default"
+  }
+  assert {
+    condition     = alltrue([for k, v in local.enabled : v.stream_cost.tx_mbps == 30 && v.box_base.cpu_pct == 5 && v.scale_in_minutes == 30 && v.scale_in_cooldown == 1800 && !v.warm_pool])
+    error_message = "the per-region autoscale defaults (placeholder costs, 30 min, 1800 s, NO warm pool until it is turned on)"
+  }
+}
+
+# Frankfurt at max 3 with its own costs: the module autoscales it; the other regions stay one box.
+run "euc1_autoscale" {
+  command = plan
+  variables {
+    media_regions = {
+      euc1 = { enabled = true, label = "Frankfurt", rehearsal_stream_host = "stream-euc1-p2.gkoi.com", rehearsal_origin_host = "origin-live-euc1-p2.gkoi.com", live_stream_host = "stream-euc1.gkoi.com", live_origin_host = "origin-live-euc1.gkoi.com", origin_verify_secret = "gkoi/media/euc1/origin-verify", serve_live_names = true, manage_live_records = true, max_boxes = 3, max_size = 3, stream_cost = { tx_mbps = 1000, cpu_pct = 0.55, mem_pct = 0.25 }, scale_in_minutes = 45 }
+      use1 = { enabled = true, label = "Virginia", rehearsal_stream_host = "stream-use1-p2.gkoi.com", rehearsal_origin_host = "origin-live-use1-p2.gkoi.com", live_stream_host = "stream-use1.gkoi.com", live_origin_host = "origin-live-use1.gkoi.com", origin_verify_secret = "gkoi/media/use1/origin-verify", serve_live_names = true, manage_live_records = true }
+    }
+  }
+  assert {
+    condition     = module.box_euc1[0].autoscale.on && module.box_euc1[0].autoscale.slots_per_box == 4 && module.box_euc1[0].autoscale.reserve == 3 && !module.box_euc1[0].autoscale.warm_pool
+    error_message = "euc1 autoscales with its own stream_cost (4 slots, reserve 3) ; step 1: no warm pool until warm_pool = true"
+  }
+  assert {
+    condition     = !module.box_use1[0].autoscale.on
+    error_message = "use1 at max_size 1 stays one box"
+  }
+}

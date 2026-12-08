@@ -232,3 +232,63 @@ variable "probe_port" {
   type        = bool
   default     = false
 }
+
+# --- SPEC-MEDIA-AUTOSCALING-AWS-V1 (EC2 Auto Scaling decides; the engine only places). Everything it adds exists ONLY
+# when max_size > 1 (local.autoscale): a one-box region plans exactly as before. README "Autoscaling (warm pool, policies)".
+
+variable "stream_cost" {
+  description = <<-EOT
+    The measured cost of ONE more stream on a box (spec §2.1; step V1 measures it on m6in): tx Mb/s, CPU %, memory %.
+    The box's media agent turns it into its FreeSlots figure; slots_per_box and the reserve come from it too.
+    The defaults are PLACEHOLDERS until V1 (tx ~30 Mb/s and CPU 0.55 % are relayed estimates; memory is a guess).
+  EOT
+  type = object({
+    tx_mbps = number
+    cpu_pct = number
+    mem_pct = number
+  })
+  default = { tx_mbps = 30, cpu_pct = 0.55, mem_pct = 0.25 }
+  validation {
+    condition     = var.stream_cost.tx_mbps > 0 && var.stream_cost.cpu_pct > 0 && var.stream_cost.mem_pct > 0
+    error_message = "stream_cost: every figure must be > 0 (a free cost would make the slot count infinite)."
+  }
+}
+
+variable "box_base" {
+  description = "An IDLE box's load (spec §2.1, measured by V1): CPU % and memory %. PLACEHOLDERS until V1."
+  type = object({
+    cpu_pct = number
+    mem_pct = number
+  })
+  default = { cpu_pct = 5, mem_pct = 15 }
+  validation {
+    condition     = var.box_base.cpu_pct >= 0 && var.box_base.cpu_pct < 85 && var.box_base.mem_pct >= 0 && var.box_base.mem_pct < 90
+    error_message = "box_base: an idle box must sit below the hard stops (CPU 85 %, memory 90 %)."
+  }
+}
+
+variable "scale_in_minutes" {
+  description = "Scale in after a whole box's worth of slots (+ the reserve) has been free for this many minutes in a row (spec §2.2; PO 12-08 Q7: 30, tuned after V1/V2)."
+  type        = number
+  default     = 30
+  validation {
+    condition     = var.scale_in_minutes >= 5 && var.scale_in_minutes <= 120 && floor(var.scale_in_minutes) == var.scale_in_minutes
+    error_message = "scale_in_minutes: a whole number 5-120."
+  }
+}
+
+variable "scale_in_cooldown" {
+  description = "The in-slots SIMPLE policy's cooldown in seconds, counted after its activity (incl. the terminate hook's drain) ends (spec §2.2; PO 12-08 Q7: 1800)."
+  type        = number
+  default     = 1800
+  validation {
+    condition     = var.scale_in_cooldown >= 300 && floor(var.scale_in_cooldown) == var.scale_in_cooldown
+    error_message = "scale_in_cooldown: whole seconds, at least 300."
+  }
+}
+
+variable "warm_pool" {
+  description = "max_size > 1: keep a STOPPED, initialised box in every free address slot (spec §2.3; PO 12-08 Q8). Default false: the `ready` hook must exist (a first apply with max_size > 1) BEFORE the pool fills — turn it on as an explicit second apply (README)."
+  type        = bool
+  default     = false
+}

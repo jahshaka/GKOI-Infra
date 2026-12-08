@@ -36,6 +36,10 @@ mock_provider "aws" {
   mock_resource "aws_route53_health_check" {
     defaults = { id = "hc-0" }
   }
+  # max_size > 1 autoscales (SPEC-MEDIA-AUTOSCALING-AWS-V1): the slot alarms need an ARN-shaped policy ARN
+  mock_resource "aws_autoscaling_policy" {
+    defaults = { arn = "arn:aws:autoscaling:eu-central-1:127214190346:scalingPolicy:x:autoScalingGroupName/gkoi-prod2-media-euc1:policyName/x" }
+  }
 }
 
 # slot 2 / 3 get their own addresses (the mock default would give every EIP slot 1's)
@@ -174,8 +178,8 @@ run "two_slots" {
     error_message = "the region-wide filters + alarm stay (the latency member uses them until weighted_dns)"
   }
   assert {
-    condition     = strcontains(one([for q in aws_cloudwatch_metric_alarm.cpu_box[0].metric_query : q.expression]), "GROUP BY InstanceId") && strcontains(one([for q in aws_cloudwatch_metric_alarm.cpu_box[0].metric_query : q.expression]), "AutoScalingGroupName = 'gkoi-prod2-media-euc1'") && aws_cloudwatch_metric_alarm.cpu_box[0].threshold == 75
-    error_message = "the per-box CPU alarm"
+    condition     = strcontains(one([for q in aws_cloudwatch_metric_alarm.cpu_box[0].metric_query : q.expression]), "GROUP BY InstanceId") && strcontains(one([for q in aws_cloudwatch_metric_alarm.cpu_box[0].metric_query : q.expression]), "AutoScalingGroupName = 'gkoi-prod2-media-euc1'") && aws_cloudwatch_metric_alarm.cpu_box[0].threshold == 85
+    error_message = "the per-box CPU alarm (max_size 2 autoscales since SPEC-MEDIA-AUTOSCALING-AWS-V1: at the hard stop, 85)"
   }
   assert {
     condition     = length(aws_route53_record.weighted) == 0 && length(output.slots) == 2 && output.slots["2"].host == "stream-euc1-2.gkoi.com"

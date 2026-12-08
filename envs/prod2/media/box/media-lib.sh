@@ -227,3 +227,30 @@ cert_cache_restore() { # LINEAGE → 0 = restored from the cache (unexpired); 1 
   fi
   say "cert cache: $lin restored"
 }
+
+# ---- autoscaling (SPEC-MEDIA-AUTOSCALING-AWS-V1; config .autoscale, present only when the region's max_size > 1) -------
+# The ASG's launch hook (`ready`, default ABANDON) holds every launch — cold, into the warm pool, out of the warm pool —
+# until the box completes it. State files: warm-ready = the warm init finished (compose pulled, not started);
+# in-service = the box completed `ready` as an in-service box (a later reboot / roll / hand apply is not a launch).
+WARM_READY="$STATE/warm-ready"
+IN_SERVICE_MARK="$STATE/in-service"
+autoscale_mode() { jq -e '(.autoscale // null) | type == "object"' "$CFG" >/dev/null 2>&1; }
+lifecycle_target() { imds meta-data/autoscaling/target-lifecycle-state; } # InService | Warmed:Stopped | Terminated …
+
+complete_ready_hook() { # RESULT (CONTINUE | ABANDON) → the launch hook completed for this instance
+  local region iid asg hook
+  region="$(own_region)"; iid="$(instance_id)"; asg="$(cfg .autoscale.asg_name)"; hook="$(cfg .autoscale.launch_hook)"
+  if aws autoscaling complete-lifecycle-action --region "$region" --auto-scaling-group-name "$asg" \
+    --lifecycle-hook-name "$hook" --instance-id "$iid" --lifecycle-action-result "$1" >/dev/null; then
+    say "ready: launch hook '$hook' completed ($1)"
+  else
+    warn "ready: complete-lifecycle-action $1 failed (no pending launch action, or the call failed — the hook times out to ABANDON)"
+    return 1
+  fi
+}
+
+ready_hook_heartbeat() { # renew the launch hook's heartbeat (a warm box waiting for a free address slot)
+  aws autoscaling record-lifecycle-action-heartbeat --region "$(own_region)" --auto-scaling-group-name "$(cfg .autoscale.asg_name)" \
+    --lifecycle-hook-name "$(cfg .autoscale.launch_hook)" --instance-id "$(instance_id)" >/dev/null 2>&1 \
+    || warn "ready: heartbeat failed"
+}

@@ -43,6 +43,16 @@ variable "media_regions" {
                             per-box CPU alarm. max_size may then go up to it (README "More than one box per region")
       weighted_dns          max_boxes > 1 only, the WINDOW step after the manual change batch: the live stream + origin
                             names become weighted per slot and the stream.gkoi.com member an alias to them (default false)
+    SPEC-MEDIA-AUTOSCALING-AWS-V1 — AUTOSCALING is on for a region exactly when its max_size > 1 (the operator sets the
+    max per region: 1 = today, nothing new; up to max_boxes). Virginia (use1) is kept, like every enabled region; it
+    autoscales only with max_size > 1 too. With max_size > 1 the ASG owns the desired count (desired_capacity is then NEVER
+    used: a new group starts at min_size) and min_size is the floor (the removed engine FORCE N):
+      stream_cost           ONE more stream's cost on a box: tx_mbps, cpu_pct, mem_pct (PLACEHOLDERS 30 / 0.55 / 0.25
+                            until the spec's V1 measures m6in) — the agents' FreeSlots + slots_per_box + the reserve
+      box_base              an idle box's cpu_pct / mem_pct (PLACEHOLDERS 5 / 15 until V1)
+      scale_in_minutes      a whole box (+ the reserve) free this long → one box goes (default 30)
+      scale_in_cooldown     seconds after that box's drain before the next scale-in (default 1800)
+      warm_pool             a stopped, initialised box in every free address slot (default false: an explicit SECOND apply after max_size > 1 — README)
   EOT
   type = map(object({
     enabled               = bool
@@ -64,6 +74,11 @@ variable "media_regions" {
     desired_capacity      = optional(number, 1)
     max_boxes             = optional(number, 1)
     weighted_dns          = optional(bool, false)
+    stream_cost           = optional(object({ tx_mbps = number, cpu_pct = number, mem_pct = number }), { tx_mbps = 30, cpu_pct = 0.55, mem_pct = 0.25 })
+    box_base              = optional(object({ cpu_pct = number, mem_pct = number }), { cpu_pct = 5, mem_pct = 15 })
+    scale_in_minutes      = optional(number, 30)
+    scale_in_cooldown     = optional(number, 1800)
+    warm_pool             = optional(bool, false)
   }))
   default = {
     usw2 = {

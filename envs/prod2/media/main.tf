@@ -378,6 +378,11 @@ module "box_usw2" {
   weighted_records            = local.weighted_records.usw2
   auto_alias_name             = local.stream_host_live.usw2
   probe_port                  = var.media_probe_port
+  stream_cost                 = local.enabled.usw2.stream_cost
+  box_base                    = local.enabled.usw2.box_base
+  scale_in_minutes            = local.enabled.usw2.scale_in_minutes
+  scale_in_cooldown           = local.enabled.usw2.scale_in_cooldown
+  warm_pool                   = local.enabled.usw2.warm_pool
 }
 
 module "box_euc1" {
@@ -424,6 +429,11 @@ module "box_euc1" {
   weighted_records            = local.weighted_records.euc1
   auto_alias_name             = local.stream_host_live.euc1
   probe_port                  = var.media_probe_port
+  stream_cost                 = local.enabled.euc1.stream_cost
+  box_base                    = local.enabled.euc1.box_base
+  scale_in_minutes            = local.enabled.euc1.scale_in_minutes
+  scale_in_cooldown           = local.enabled.euc1.scale_in_cooldown
+  warm_pool                   = local.enabled.euc1.warm_pool
 }
 
 module "box_use1" {
@@ -470,6 +480,11 @@ module "box_use1" {
   weighted_records            = local.weighted_records.use1
   auto_alias_name             = local.stream_host_live.use1
   probe_port                  = var.media_probe_port
+  stream_cost                 = local.enabled.use1.stream_cost
+  box_base                    = local.enabled.use1.box_base
+  scale_in_minutes            = local.enabled.use1.scale_in_minutes
+  scale_in_cooldown           = local.enabled.use1.scale_in_cooldown
+  warm_pool                   = local.enabled.use1.warm_pool
 }
 
 module "box_apne1" {
@@ -516,6 +531,11 @@ module "box_apne1" {
   weighted_records            = local.weighted_records.apne1
   auto_alias_name             = local.stream_host_live.apne1
   probe_port                  = var.media_probe_port
+  stream_cost                 = local.enabled.apne1.stream_cost
+  box_base                    = local.enabled.apne1.box_base
+  scale_in_minutes            = local.enabled.apne1.scale_in_minutes
+  scale_in_cooldown           = local.enabled.apne1.scale_in_cooldown
+  warm_pool                   = local.enabled.apne1.warm_pool
 }
 
 # Singapore (SPEC-MEDIA-SCALING-V1 §9) — defined, OFF (media_regions.apse1.enabled + modules/regions apse1.enabled).
@@ -564,6 +584,11 @@ module "box_apse1" {
   weighted_records            = local.weighted_records.apse1
   auto_alias_name             = local.stream_host_live.apse1
   probe_port                  = var.media_probe_port
+  stream_cost                 = local.enabled.apse1.stream_cost
+  box_base                    = local.enabled.apse1.box_base
+  scale_in_minutes            = local.enabled.apse1.scale_in_minutes
+  scale_in_cooldown           = local.enabled.apse1.scale_in_cooldown
+  warm_pool                   = local.enabled.apse1.warm_pool
 }
 
 # --- Valkey (data stack) from the home box: a same-VPC SG reference. The spoke boxes come in through the data

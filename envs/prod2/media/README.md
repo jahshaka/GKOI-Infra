@@ -223,12 +223,19 @@ Commit `releases/mikaido.json` (tools/gkoi-release) → apply `media` (rewrites 
 `source.zip`, the bundle) → on each box:
 
 ```
+ids="$(aws autoscaling describe-auto-scaling-groups --region <r> --auto-scaling-group-names gkoi-prod2-media-<key> \
+  --query 'AutoScalingGroups[0].Instances[?LifecycleState==`InService`].InstanceId' --output text)"
 aws ssm send-command --region <r> --document-name AWS-RunShellScript \
-  --targets Key=tag:aws:autoscaling:groupName,Values=gkoi-prod2-media-<key> \
+  --instance-ids $ids \
   --max-concurrency 1 --max-errors 0 \
   --parameters 'commands=["/opt/gkoi-media/media-bootstrap.sh apply --only config && /opt/gkoi-media/roll.sh --drain-wait 60"]' \
   --timeout-seconds 7200
 ```
+
+The IN-SERVICE instance ids, not the ASG tag: with autoscaling (`max_size` > 1) the tag also matches the STOPPED boxes
+of the warm pool, which SSM cannot reach (their commands would hang until the timeout and count as errors). A warm box
+needs no roll: when it leaves the pool its resume re-reads the config parameter and pulls the current digests before it
+joins (below). A box launched while the roll runs gets the new release from its own boot.
 
 `--max-concurrency 1`: with several boxes in a region they roll ONE AT A TIME (each drains while the others take the
 streams); `--max-errors 0` stops the rest after a failed roll. With one box it changes nothing.
@@ -322,7 +329,7 @@ share a name, so the switch is the 1.1.8 pattern:
    `<key>-s<k>`, weight 1, TTL 60). Then `terraform state rm` the two `live["…"]` records and `import` the weighted
    ones (import blocks, as `imports-118.tf`), set `weighted_dns = true`, apply: the `stream.gkoi.com` member becomes the
    alias. Without the state rm the plan STOPS on prevent_destroy — on purpose.
-4. Only then `max_size` / desired above 1 (the engine's scaler, or by hand).
+4. Only then `max_size` above 1 — that turns on autoscaling (below): the ASG decides the count from then on.
 
 On the box, with slots only (a one-box region's compose + `MEDIA_BOX_INSTANCES` stay byte-identical):
 - `MEDIA_BOX_INSTANCES` entries carry **`boxHost` = the slot name** (the engine reaches THIS box by it: `live/` URLs,
@@ -331,9 +338,86 @@ On the box, with slots only (a one-box region's compose + `MEDIA_BOX_INSTANCES` 
 - the pools' **`MTX_WEBRTCADDITIONALHOSTS` = the slot name** (WebRTC ICE reaches this exact box, not the region's name);
 - the agent gets the host NIC's sysfs `statistics` directory of the default-route interface read-only at
   `/host/sys/class/net/<if>/statistics` + `MEDIA_AGENT_NET_STATS_DIR` (its `txMbps` / `rxMbps`; no interface found = a
-  warning and no NIC figures) and **`MEDIA_BOX_FULL=dry-run`** (a one-box region sets nothing = the engine's default `off`).
+  warning and no NIC figures) and **`MEDIA_BOX_FULL=dry-run`** (a one-box region sets nothing = the engine's default `off`;
+  an autoscaled region sets `on` — below).
 
-Not here: the scaler itself (engine worker; its IAM is compute's `engine_media_scaler`).
+### Autoscaling (warm pool, policies) — SPEC-MEDIA-AUTOSCALING-AWS-V1 (code 2026-12-08, applied with the operator)
+
+EC2 Auto Scaling decides how many boxes a region runs; the engine only PLACES streams (least-loaded box, the FULL hard
+stop, the last-box rule). The engine worker's own box-count logic, its FORCE N and compute's IAM grant for it are removed. A region
+autoscales exactly when its **`media_regions.<key>.max_size` > 1** (up to `max_boxes`, i.e. its address slots). The
+operator sets the max per region; every default is 1 = today (nothing below exists, the plan shows only the box bundle's
+script bytes). Virginia (`use1`) is kept like every enabled region and autoscales only with `max_size` > 1 too.
+
+**The signal: FREE STREAM SLOTS.** Every box's media agent publishes `GKOI/Media` `FreeSlots` (dimension
+`AutoScalingGroupName`, every 10 s, StorageResolution 1, one datapoint per 10-s bucket): how many more streams it can
+take before its first hard stop (tx 4250 Mb/s, CPU 85 %, memory 90 %), from its 60-s averages and the measured cost of
+one stream. FULL, draining or booting = 0; a box whose load is unknown publishes nothing (never "has room"). The engine
+side is SPEC E2/E3 — until that agent release runs, no FreeSlots exists and only the safety nets act.
+
+| Per region (max_size > 1) | What |
+|---|---|
+| `stream_cost` | one stream's tx Mb/s, CPU %, memory % — **placeholders 30 / 0.55 / 0.25 until the spec's V1 measures m6in** |
+| `box_base` | an idle box's CPU % / memory % — placeholders 5 / 15 |
+| slots_per_box | `floor(min(4250 / tx, (85 − base cpu) / cpu, (90 − base mem) / mem))` — 141 at the placeholders (network binds first). Module output `autoscale` |
+| reserve | `max(3, ceil(10 % of slots_per_box))` — 15 at the placeholders |
+| **out-slots** | step policy +1: `Sum(FreeSlots)` per 10 s below the reserve in 2 of 3 periods (alarm `…-free-slots-low`; missing = notBreaching) |
+| **in-slots** | SIMPLE policy −1, cooldown `scale_in_cooldown` (1800 s): `Sum(FreeSlots, 60 s) / 6` above slots_per_box + reserve for `scale_in_minutes` (30) of 30 minutes (alarm `…-free-slots-high`; missing = notBreaching). A simple policy takes no new alarm until its activity — the terminate hook's drain included — and its cooldown are over: one box at a time |
+| safety nets | target tracking, `disable_scale_in`: `ASGAverageCPUUtilization` 80, `ASGAverageNetworkOut` 3.0e10 bytes / 60 s (4 Gb/s — the unit is **not verified**, V2), `mem_used_percent` (CloudWatch agent) 85. They only ADD: when several policies fire the largest capacity wins |
+| warm pool | `Stopped`, min 0, no reuse on scale-in, prepared capacity = `max_size`: every free address slot holds a stopped, initialised box — only with `warm_pool = true`, **default false** (an explicit second apply, below; false = cold launches) |
+| launch hook `ready` | EC2_INSTANCE_LAUNCHING, heartbeat 1800 s, default **ABANDON** — the box completes it itself (below); a box that cannot get ready is replaced |
+| ASG | detailed monitoring (launch template), `default_instance_warmup` 180, `AZRebalance` suspended, **`desired_capacity` no longer managed by Terraform** (an apply would reset a loaded region); `min_size` is the floor — the replacement of the engine's FORCE N (PO 12-08 Q3) |
+| IAM | + `FreeSlotsMetric`: `cloudwatch:PutMetricData` with `cloudwatch:namespace = GKOI/Media` |
+| alarms | `…-cpu-high` and `…-box-cpu-high` at 85 (the hard stop): the boxes run near 80 by design |
+
+**No scale-in protection** (PO 12-08 Q1): least-loaded placement keeps a stream on every box, so protection would block
+every scale-in. Nothing live is cut because the terminate hook DRAINS (the box takes no new stream, its streams run to
+their natural end ≤ 70 min inside `drain_max_minutes` 120, then it lets go). A burst above the reserve goes on the
+least-loaded box above the line (the last-box rule) while the out alarm adds a box (PO Q2: no go-live hold).
+
+**On the box** (config `.autoscale`: `launch_hook`, `asg_name`, `stream_cost`, `hard_stop`, `clear` — absent = today):
+- **warm init** (IMDS `target-lifecycle-state` = `Warmed:*`): every phase, but compose only renders + pulls (no `up`);
+  `/var/lib/gkoi-media/warm-ready`; completes `ready` CONTINUE. The ASG stops the box; it keeps its slot EIP.
+- **resume** (`gkoi-media-resume.service`, written FIRST in every apply, oneshot at boot → `media-bootstrap.sh resume`):
+  on the boot out of the pool (target `InService`, warm-ready) `apply --only config,eip,certs,env,compose,lifecycle` (the
+  current config + digests), then `check`: 0 → CONTINUE, else ABANDON. A box stopped before its warm init finished (no
+  warm-ready) runs the full apply instead.
+- **cold launch** (target `InService` at the first boot): user-data's apply as today, then `check` and the same completion.
+- each completion as an in-service box writes `/var/lib/gkoi-media/in-service`: a reboot, `roll.sh` or a hand apply is
+  never a launch again. An `apply --only …` never completes the hook.
+- **phase eip, no free slot while the launch is pending** (a draining box still holds its slot and the pool refilled):
+  wait in 60-s steps, heartbeating `ready`, up to `drain_max_minutes` + 30, instead of failing at once.
+- the agent: `MEDIA_BOX_FULL=on`, the six marks (`MEDIA_BOX_FULL_{,CLEAR_}{CPU_PCT,TX_MBPS,MEM_PCT}` = 85/80, 4250/4000,
+  90/85), `MEDIA_STREAM_COST_{TX_MBPS,CPU_PCT,MEM_PCT}`, `MEDIA_AGENT_ASG_NAME`, `MEDIA_AGENT_METRICS_REGION` + the NIC
+  stats. (The memory marks and the costs are read by the engine's E2/E3 agent; an older agent ignores them.)
+
+**Turning a region on — TWO applies** (an ordering trap, not verified live): the warm pool is a block of the ASG, the
+`ready` hook a separate resource created AFTER the group. In one apply the pool's first boxes could launch before the
+hook exists — AWS then stops them as soon as they run, before their user-data finished (a box stopped before phase
+`resume` wrote its unit would later join as an in-service box that never set itself up). So `warm_pool` defaults to
+**false** and turning a region on is:
+1. raise `max_size` to n (one commit + apply; `warm_pool` stays false): policies, alarms, the `ready` hook, monitoring,
+   the config's `autoscale` object — no warm box yet. **Then roll the region** (Releases, below: `apply --only config`
+   + `roll.sh`, one box at a time): the RUNNING boxes only get the new agent env (`MEDIA_BOX_FULL=on`, the marks, the
+   costs, the FreeSlots publishing target) only from a roll (they need no resume unit: they never leave a warm pool) — until then they publish no FreeSlots and
+   only the safety nets act;
+2. then set `warm_pool = true` (a second commit + apply): the pool fills with boxes the hook holds.
+(A box in service from before keeps running untouched; it has no in-service mark, so its next REBOOT runs the full
+apply + `check` once — compose up is refused while it holds live work, as always. A warm box the ASG takes out of the
+pool before its init finished — no warm-ready, no stack running — runs compose + lifecycle before its `check`, so it
+is started, not ABANDONed.)
+
+Tests: `modules/media-box/tests/autoscale.tftest.hcl`, the `autoscale_*` / `euc1_autoscale` runs of
+`tests/multi.tftest.hcl`, `tools/tests/media-autoscale/run.sh`.
+
+| Cost (list prices from memory, **not read**) | Each |
+|---|---|
+| a running m6in.xlarge | ~$203/mo usw2 ($0.2785/h) — only while the ASG keeps it |
+| a warm (stopped) box | its gp3 100 GiB: ~$8 usw2 / ~$9.5 euc1 / ~$9.6 apne1; no instance hours; its slot EIP (~$3.65) exists anyway |
+| detailed monitoring | ~$2.10 per running box |
+| FreeSlots publishing | ~$2.63 per running box (6 calls / min) + $0.30 per region (one metric) |
+| alarms | ~$0.30 high-resolution out + $0.10 in + three target-tracking alarms (~$0.30) per region |
+| example | 5 regions at `max_size` 3, one box running each: 10 warm boxes (~$90) + 5 × ~$4.73 + ~$3.50 ≈ **$118/mo** on top of today's running boxes; each extra running box ~$0.29/h while the load lasts |
 
 ### The browser region probe port (`media_probe_port`, default false) — RELEASE GATE
 
@@ -756,6 +840,11 @@ env change looks like this; `--allow-destroy`) and the two services updated in p
 `live["stream.gkoi.com"]` — as designed (step 6 first).
 
 ## Validate (offline)
+
+Autoscaling (2026-12-08): `modules/media-box/tests/autoscale.tftest.hcl` (from `modules/media-box`), the `autoscale_*` /
+`euc1_autoscale` runs at the end of `tests/multi.tftest.hcl` (same copy-without-`imports-118.tf` recipe as below), and
+`tools/tests/media-autoscale/run.sh` (warm init, resume, cold launch, the slot wait, the agent env; stubbed IMDS / AWS
+CLI / docker).
 
 m6in + pacing (2026-12-07): `tools/tests/media-pacing/run.sh` (the sysctl file, the NIC re-root onto fq per queue, the
 idle / boot guard, the optional maxrate root + its boot unit, `check`'s pacing line; stubbed tc / sysctl / systemctl) and

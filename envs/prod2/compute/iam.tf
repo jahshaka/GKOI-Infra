@@ -236,27 +236,3 @@ resource "aws_iam_role_policy" "fm" {
   role     = aws_iam_role.task[each.key].id
   policy   = data.aws_iam_policy_document.fm.json
 }
-
-# SPEC-MEDIA-MULTI-SERVER-V1 §2.5: the engine worker's media scaler (MEDIA_SCALER=dry-run|on) sets the media ASGs'
-# desired count and terminates a drained box with decrement — every media region (resource ARN pattern; the media
-# stack names them gkoi-prod2-media-<key>). Describe* takes no resource-level permission. OFF until engine_media_scaler.
-data "aws_iam_policy_document" "engine_media_scaler" {
-  count = var.engine_media_scaler ? 1 : 0
-  statement {
-    sid       = "MediaAsgRead"
-    actions   = ["autoscaling:DescribeAutoScalingGroups"]
-    resources = ["*"]
-  }
-  statement {
-    sid       = "MediaAsgScale"
-    actions   = ["autoscaling:SetDesiredCapacity", "autoscaling:TerminateInstanceInAutoScalingGroup"]
-    resources = ["arn:aws:autoscaling:*:${var.account_id}:autoScalingGroup:*:autoScalingGroupName/gkoi-prod2-media-*"]
-  }
-}
-
-resource "aws_iam_role_policy" "engine_media_scaler" {
-  count  = var.engine_media_scaler ? 1 : 0
-  name   = "engine-media-scaler"
-  role   = aws_iam_role.task["engine-worker"].id
-  policy = data.aws_iam_policy_document.engine_media_scaler[0].json
-}

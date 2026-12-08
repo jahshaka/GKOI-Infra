@@ -56,6 +56,20 @@ locals {
     for p in setproduct(var.weighted_records, local.slot_keys) : "${p[0]}#${p[1]}" => { name = p[0], slot = p[1] }
   } : {}
   pool_hls = [for i in local.pools : (i + 1) * 10000 + 8888]
+
+  # ---- SPEC-MEDIA-AUTOSCALING-AWS-V1: EC2 Auto Scaling (every resource / key below is ABSENT at max_size = 1) -------
+  autoscale = var.max_size > 1
+  hard_stop = { tx_mbps = 4250, cpu_pct = 85, mem_pct = 90 } # 85 % of the 5 Gb/s internet cap; CPU; memory
+  clear     = { tx_mbps = 4000, cpu_pct = 80, mem_pct = 85 } # the FULL flag clears below all three
+  # §2.1: one box's stream slots (the resource that binds first) and the region's reserve.
+  slots_per_box = floor(min(
+    local.hard_stop.tx_mbps / var.stream_cost.tx_mbps,
+    (local.hard_stop.cpu_pct - var.box_base.cpu_pct) / var.stream_cost.cpu_pct,
+    (local.hard_stop.mem_pct - var.box_base.mem_pct) / var.stream_cost.mem_pct,
+  ))
+  reserve = max(3, ceil(0.10 * local.slots_per_box))
+  # The CPU alarms (region average + hottest box): 75 % today; at the hard stop (85) once the boxes run near 80 by design.
+  cpu_alarm_pct = local.autoscale ? 85 : 75
 }
 
 data "aws_ssm_parameter" "ami" {
@@ -339,6 +353,22 @@ data "aws_iam_policy_document" "box" {
       resources = ["${aws_s3_bucket.certs[0].arn}/slots/*"]
     }
   }
+  # max_size > 1: the media agent publishes FreeSlots (spec §2.1) — explicit, so we do not lean on what the managed
+  # CloudWatchAgentServerPolicy happens to contain. PutMetricData has no resource-level permission; the namespace
+  # condition is the scope.
+  dynamic "statement" {
+    for_each = local.autoscale ? [1] : []
+    content {
+      sid       = "FreeSlotsMetric"
+      actions   = ["cloudwatch:PutMetricData"]
+      resources = ["*"]
+      condition {
+        test     = "StringEquals"
+        variable = "cloudwatch:namespace"
+        values   = ["GKOI/Media"]
+      }
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "box" {
@@ -370,6 +400,15 @@ resource "aws_ssm_parameter" "config" {
     local.multi ? { slots = [for k in local.slot_keys : { slot = tonumber(k), allocation_id = local.slots[k].allocation_id, public_ip = local.slots[k].public_ip, host = lookup(local.slot_host, k, "") }] } : {},
     local.multi ? { cert_cache = { bucket = one(aws_s3_bucket.certs[*].id), region = var.region, prefix = "slots/" } } : {},
     var.probe_port ? { probe_port = true } : {},
+    # max_size > 1 (SPEC-MEDIA-AUTOSCALING-AWS-V1 §4 I2/I3): the launch hook the box completes, the agent's FULL marks
+    # and stream costs (its FreeSlots figure). Absent at max_size = 1: the box behaves exactly as before.
+    local.autoscale ? { autoscale = {
+      launch_hook = "ready"
+      asg_name    = local.name
+      stream_cost = var.stream_cost
+      hard_stop   = local.hard_stop
+      clear       = local.clear
+    } } : {},
   ))
 }
 
@@ -465,6 +504,14 @@ resource "aws_launch_template" "box" {
     security_groups             = [aws_security_group.box.id, aws_security_group.origin.id]
   }
 
+  # max_size > 1: 1-minute EC2 metrics (the NetworkOut / CPU target-tracking safety nets). Absent = today (5-minute).
+  dynamic "monitoring" {
+    for_each = local.autoscale ? [1] : []
+    content {
+      enabled = true
+    }
+  }
+
   block_device_mappings {
     device_name = "/dev/sda1"
     ebs {
@@ -489,16 +536,36 @@ resource "aws_launch_template" "box" {
 }
 
 resource "aws_autoscaling_group" "box" {
-  name                      = local.name
-  min_size                  = var.min_size
-  max_size                  = var.max_size
-  desired_capacity          = var.desired_capacity
+  name     = local.name
+  min_size = var.min_size
+  max_size = var.max_size
+  # max_size > 1: the policies own the desired count — an apply must never reset it (it would scale a loaded region
+  # down to the variable; the removed engine FORCE N is replaced by min_size: spec §9 Q3). null = not managed here.
+  desired_capacity          = local.autoscale ? null : var.desired_capacity
   vpc_zone_identifier       = var.public_subnet_ids
   health_check_type         = "EC2"
   health_check_grace_period = 900
   default_cooldown          = 300
   wait_for_capacity_timeout = "0" # an apply never waits on the bootstrap (it takes minutes; README "Bring one region up")
   enabled_metrics           = ["GroupInServiceInstances", "GroupDesiredCapacity", "GroupTerminatingInstances", "GroupPendingInstances"]
+  # max_size > 1 (spec §2.3): a new box counts toward the group's metrics after 3 minutes; no AZ rebalance (it would
+  # launch + drain boxes for no load reason). null = unset, as today.
+  default_instance_warmup = local.autoscale ? 180 : null
+  suspended_processes     = local.autoscale ? ["AZRebalance"] : null
+
+  # max_size > 1 (spec §2.3, PO 12-08 Q8): every free address slot keeps a STOPPED, initialised box (pool size =
+  # max_size - desired: max_group_prepared_capacity left at its default). A box going back on scale-in is terminated,
+  # never re-warmed (its streams' state). The `ready` launch hook (below) holds each one until the box completes it.
+  dynamic "warm_pool" {
+    for_each = local.autoscale && var.warm_pool ? [1] : []
+    content {
+      pool_state = "Stopped"
+      min_size   = 0
+      instance_reuse_policy {
+        reuse_on_scale_in = false
+      }
+    }
+  }
 
   launch_template {
     id      = aws_launch_template.box.id
@@ -542,11 +609,164 @@ resource "aws_autoscaling_group" "box" {
       condition     = !var.weighted_dns || (local.multi && length(var.weighted_records) > 0)
       error_message = "${var.key}: weighted_dns needs max_boxes > 1 and the names to weight (weighted_records)."
     }
+    precondition {
+      condition     = !local.autoscale || local.slots_per_box >= 1
+      error_message = "${var.key}: stream_cost / box_base leave ${local.slots_per_box} stream slots per box — autoscaling (max_size > 1) needs at least 1."
+    }
   }
 
   # No instance_refresh block: with ONE EIP a new box would take the address from a live one. With slots (max_boxes > 1)
   # it becomes possible (the terminate hook drains) — left for a later step (SPEC-MEDIA-MULTI-SERVER-V1 §2.6). An image
   # release never replaces a box (box/roll.sh, in place, one box at a time: SSM --max-concurrency 1).
+}
+
+# =================================================================================================================
+# SPEC-MEDIA-AUTOSCALING-AWS-V1 §2.2 / §2.3 — the ASG scales itself. Everything below exists only at max_size > 1.
+# The box PUSHES FreeSlots (GKOI/Media, AutoScalingGroupName, 10 s); AWS's alarms judge it. When several policies fire,
+# the largest capacity wins, and the three safety nets cannot scale in: they never fight the slot policies.
+# =================================================================================================================
+
+# The launch hook: a box (cold, entering the warm pool, or leaving it) is held until it completes `ready` itself
+# (media-bootstrap.sh: after the warm init, or after resume + `check`). A box that cannot get ready times out to
+# ABANDON and is replaced. A separate resource: initial_lifecycle_hook applies only when a group is CREATED.
+# (Its ASG reference orders it after the group; the group itself waits for the config parameter, which waits for the
+# box bundle's uploads — the stack's config.bundle.uploaded.)
+resource "aws_autoscaling_lifecycle_hook" "ready" {
+  count                  = local.autoscale ? 1 : 0
+  name                   = "ready"
+  autoscaling_group_name = aws_autoscaling_group.box.name
+  lifecycle_transition   = "autoscaling:EC2_INSTANCE_LAUNCHING"
+  default_result         = "ABANDON"
+  heartbeat_timeout      = 1800
+}
+
+# out-slots (primary): +1 box when the region's free stream slots drop below the reserve in 2 of 3 ten-second periods.
+# Missing data = notBreaching (the safety nets cover a missing figure); a late datapoint can only add a box early.
+resource "aws_autoscaling_policy" "out_slots" {
+  count                     = local.autoscale ? 1 : 0
+  name                      = "${local.name}-out-slots"
+  autoscaling_group_name    = aws_autoscaling_group.box.name
+  policy_type               = "StepScaling"
+  adjustment_type           = "ChangeInCapacity"
+  estimated_instance_warmup = 180
+  step_adjustment {
+    scaling_adjustment          = 1
+    metric_interval_upper_bound = 0 # below the threshold (a LessThan alarm's breach is negative)
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "out_slots" {
+  count               = local.autoscale ? 1 : 0
+  alarm_name          = "${local.name}-free-slots-low"
+  alarm_description   = "Media ${var.key}: fewer than ${local.reserve} free stream slots in the region (2 of 3 x 10 s) — add a box (out-slots)"
+  namespace           = "GKOI/Media"
+  metric_name         = "FreeSlots"
+  dimensions          = { AutoScalingGroupName = aws_autoscaling_group.box.name }
+  statistic           = "Sum"
+  period              = 10
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  threshold           = local.reserve
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_autoscaling_policy.out_slots[0].arn]
+}
+
+# in-slots: -1 box after a whole box's worth of slots (+ the reserve) has been free for scale_in_minutes in a row.
+# SIMPLE scaling: it takes no new alarm until its activity — including the terminate hook's drain — and its cooldown
+# are over, so boxes leave one at a time, slowly. Missing data never scales in.
+resource "aws_autoscaling_policy" "in_slots" {
+  count                  = local.autoscale ? 1 : 0
+  name                   = "${local.name}-in-slots"
+  autoscaling_group_name = aws_autoscaling_group.box.name
+  policy_type            = "SimpleScaling"
+  adjustment_type        = "ChangeInCapacity"
+  scaling_adjustment     = -1
+  cooldown               = var.scale_in_cooldown
+}
+
+resource "aws_cloudwatch_metric_alarm" "in_slots" {
+  count               = local.autoscale ? 1 : 0
+  alarm_name          = "${local.name}-free-slots-high"
+  alarm_description   = "Media ${var.key}: more than ${local.slots_per_box + local.reserve} free stream slots (a box + the reserve) for ${var.scale_in_minutes} minutes — remove one box (in-slots; the terminate hook drains it)"
+  evaluation_periods  = var.scale_in_minutes
+  datapoints_to_alarm = var.scale_in_minutes
+  threshold           = local.slots_per_box + local.reserve
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_autoscaling_policy.in_slots[0].arn]
+  metric_query {
+    id = "m1"
+    metric {
+      namespace   = "GKOI/Media"
+      metric_name = "FreeSlots"
+      dimensions  = { AutoScalingGroupName = aws_autoscaling_group.box.name }
+      stat        = "Sum"
+      period      = 60
+    }
+  }
+  metric_query {
+    id          = "e1"
+    expression  = "m1 / 6" # six 10-second reports per minute → the region's free slots
+    label       = "FreeSlots (per 10 s, minute average)"
+    return_data = true
+  }
+}
+
+# The safety nets (scale-in OFF): they act only when FreeSlots is missing (agent down, PutMetricData failing) — FreeSlots
+# is computed from the same CPU / network / memory and trips first below each hard stop.
+resource "aws_autoscaling_policy" "cpu_net" {
+  count                     = local.autoscale ? 1 : 0
+  name                      = "${local.name}-cpu-net"
+  autoscaling_group_name    = aws_autoscaling_group.box.name
+  policy_type               = "TargetTrackingScaling"
+  estimated_instance_warmup = 180
+  target_tracking_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ASGAverageCPUUtilization"
+    }
+    target_value     = 80
+    disable_scale_in = true
+  }
+}
+
+# 0.8 x 5 Gb/s = 4 Gb/s = 3.0e10 bytes per 60 s (detailed monitoring: the launch template's `monitoring`). UNVERIFIED:
+# the unit of ASGAverageNetworkOut as AWS defines it (bytes per instance per period) — the spec's V2 checks it.
+resource "aws_autoscaling_policy" "net_net" {
+  count                     = local.autoscale ? 1 : 0
+  name                      = "${local.name}-net-net"
+  autoscaling_group_name    = aws_autoscaling_group.box.name
+  policy_type               = "TargetTrackingScaling"
+  estimated_instance_warmup = 180
+  target_tracking_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ASGAverageNetworkOut"
+    }
+    target_value     = 30000000000
+    disable_scale_in = true
+  }
+}
+
+# The CloudWatch agent's mem_used_percent, aggregated by AutoScalingGroupName (box/cloudwatch-agent.json.tmpl).
+resource "aws_autoscaling_policy" "mem_net" {
+  count                     = local.autoscale ? 1 : 0
+  name                      = "${local.name}-mem-net"
+  autoscaling_group_name    = aws_autoscaling_group.box.name
+  policy_type               = "TargetTrackingScaling"
+  estimated_instance_warmup = 180
+  target_tracking_configuration {
+    customized_metric_specification {
+      namespace   = "GKOI/Media"
+      metric_name = "mem_used_percent"
+      statistic   = "Average"
+      metric_dimension {
+        name  = "AutoScalingGroupName"
+        value = aws_autoscaling_group.box.name
+      }
+    }
+    target_value     = 85
+    disable_scale_in = true
+  }
 }
 
 # --- DNS: the rehearsal names always; the live names only when the stack is told to take them over ------------
@@ -626,14 +846,14 @@ resource "aws_cloudwatch_metric_alarm" "in_service" {
 
 resource "aws_cloudwatch_metric_alarm" "cpu" {
   alarm_name          = "${local.name}-cpu-high"
-  alarm_description   = "Media ${var.key}: CPU above 75 % for 15 minutes (the per-box stream capacity is untested — plan §5.5)"
+  alarm_description   = local.autoscale ? "Media ${var.key}: CPU above 85 % (the hard stop) for 15 minutes — the boxes run near 80 by design (autoscaling)" : "Media ${var.key}: CPU above 75 % for 15 minutes (the per-box stream capacity is untested — plan §5.5)"
   namespace           = "AWS/EC2"
   metric_name         = "CPUUtilization"
   dimensions          = { AutoScalingGroupName = aws_autoscaling_group.box.name }
   statistic           = "Average"
   period              = 300
   evaluation_periods  = 3
-  threshold           = 75
+  threshold           = local.cpu_alarm_pct
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "missing"
   alarm_actions       = var.alarm_topic_arn == null ? [] : [var.alarm_topic_arn]
@@ -646,9 +866,9 @@ resource "aws_cloudwatch_metric_alarm" "cpu" {
 resource "aws_cloudwatch_metric_alarm" "cpu_box" {
   count               = local.multi ? 1 : 0
   alarm_name          = "${local.name}-box-cpu-high"
-  alarm_description   = "Media ${var.key}: a box's CPU above 75 % for 15 minutes (per box: GROUP BY InstanceId)"
+  alarm_description   = "Media ${var.key}: a box's CPU above ${local.cpu_alarm_pct} % for 15 minutes (per box: GROUP BY InstanceId)"
   evaluation_periods  = 3
-  threshold           = 75
+  threshold           = local.cpu_alarm_pct
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "missing"
   alarm_actions       = var.alarm_topic_arn == null ? [] : [var.alarm_topic_arn]

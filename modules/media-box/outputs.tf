@@ -55,3 +55,13 @@ output "cert_cache_bucket" {
   description = "max_boxes > 1: the region's certificate cache bucket (null at max_boxes = 1)."
   value       = try(aws_s3_bucket.certs[0].id, null)
 }
+
+output "autoscale" {
+  description = "SPEC-MEDIA-AUTOSCALING-AWS-V1: on (max_size > 1), the slots one box holds, the region's reserve, the warm pool. The figures are computed either way (V2 / README read them)."
+  value = {
+    on            = local.autoscale
+    slots_per_box = local.slots_per_box
+    reserve       = local.reserve
+    warm_pool     = local.autoscale && var.warm_pool
+  }
+}

@@ -6,8 +6,24 @@
 #   media-bootstrap.sh apply [--only P[,P…]]   as root: run the phases in order (default: all)
 #   media-bootstrap.sh check                   read-only: is this box set up and serving? exit 0 = yes, 1 = something is not
 #   media-bootstrap.sh render                  print the compose file it would run (secrets are in env files, never printed)
+#   media-bootstrap.sh resume                  as root, at boot (gkoi-media-resume.service; autoscaled boxes only): a box
+#                                              leaving the warm pool joins (see "Autoscaling" below)
+#
+# Autoscaling (config .autoscale — the region's max_size > 1; SPEC-MEDIA-AUTOSCALING-AWS-V1 §2.3 / I3). Absent = none of
+# this runs. The ASG's launch hook `ready` holds each launch until the box completes it:
+#   warm init  (IMDS target Warmed:*): every phase, but compose only renders + pulls (no `up`); writes warm-ready;
+#              completes `ready` CONTINUE — the ASG then stops the box in its address slot
+#   resume     (the next boot, target InService, gkoi-media-resume.service): apply --only config,eip,certs,env,compose,
+#              lifecycle (the current release), then `check`: 0 → CONTINUE, else ABANDON (the ASG replaces the box).
+#              A box whose warm init never finished (no warm-ready) runs the full apply instead
+#   cold       (target InService at the first boot): user-data's apply as today, then `check` and the same completion
+#   Each writes in-service on CONTINUE as an in-service box: a later reboot / roll / hand apply is not a launch.
+#   phase eip: no free slot while the launch is pending (a draining box still holds one) → wait (60 s steps, heartbeating
+#   `ready`), up to drain_max_minutes + 30, instead of failing at once.
 #
 # The phases, in order:
+#   resume     autoscaled boxes: gkoi-media-resume.service (oneshot at boot → `resume`); FIRST, so a warm box stopped
+#              in the middle of its init still resumes. Not autoscaled: nothing (a leftover unit is removed)
 #   packages   apt basics, Docker CE + compose (key fingerprint pinned), the AWS CLI (snap, else the pinned v2 zip),
 #              certbot + dns-route53 (snap, else Ubuntu's packages, else a venv), UTC, chrony on the Amazon Time Sync
 #              Service; the SSM agent (snap, preinstalled on Canonical's AMI) running
@@ -51,7 +67,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=media-lib.sh
 . "$HERE/media-lib.sh"
 
-PHASES=(packages config eip sysctl docker cloudwatch certs env compose lifecycle)
+PHASES=(resume packages config eip sysctl docker cloudwatch certs env compose lifecycle)
+RESUME_UNIT=/etc/systemd/system/gkoi-media-resume.service
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 CWAGENT_KEY_FPR=937616F3450B7D806CBD9725D58167303B789C72
 CW_CTL=/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
@@ -182,11 +199,29 @@ phase_config() {
 
 # =====================================================================================================================
 phase_eip_slots() { # SPEC-MEDIA-MULTI-SERVER-V1 §2.1: claim the first free address slot
-  local iid region k alloc ip holder i
+  local iid region k waited=0 max_wait
   iid="$(instance_id)" || die "no instance id from IMDS"; region="$(own_region)"
   if k="$(own_slot)" && [ "$(public_ip)" = "$(jq -r --argjson k "$k" '.slots[] | select(.slot == $k) | .public_ip' "$CFG")" ]; then
     printf '%s\n' "$k" > "$SLOT_FILE"; say "eip: slot $k ($(public_ip)) is this box's"; return 0
   fi
+  eip_claim_slot "$iid" "$region" && return 0
+  # SPEC-MEDIA-AUTOSCALING-AWS-V1 §2.3: while a box drains it still holds its slot, and the warm pool may launch one box
+  # too many — a box whose launch is still pending WAITS for the slot (heartbeating `ready`) instead of failing.
+  if autoscale_mode && [ ! -e "$IN_SERVICE_MARK" ]; then
+    max_wait=$(($(cfg_or .drain_max_minutes 120) + 30))
+    while [ "$waited" -lt "$max_wait" ]; do
+      say "eip: no free address slot yet (a draining box still holds one) — waiting ($waited/$max_wait min, target $(lifecycle_target || echo '?'))"
+      ready_hook_heartbeat
+      sleep "${GKOI_MEDIA_SLOT_WAIT:-60}"; waited=$((waited + 1))
+      eip_claim_slot "$iid" "$region" && return 0
+    done
+    die "eip: no free address slot after $max_wait minutes ($(jq -r '[.slots[].slot] | map(tostring) | join(", ")' "$CFG") all held)"
+  fi
+  die "eip: no free address slot ($(jq -r '[.slots[].slot] | map(tostring) | join(", ")' "$CFG") all held) — the ASG max must not exceed max_boxes"
+}
+
+eip_claim_slot() { # IID REGION → 0 = a slot claimed (SLOT_FILE written), 1 = none free right now
+  local iid="$1" region="$2" k alloc ip holder i
   while IFS=$'\t' read -r k alloc ip; do
     holder="$(aws ec2 describe-addresses --region "$region" --allocation-ids "$alloc" --query 'Addresses[0].InstanceId' --output text 2>/dev/null)" \
       || { warn "eip: cannot read slot $k ($alloc) — trying the next"; continue; }
@@ -202,7 +237,7 @@ phase_eip_slots() { # SPEC-MEDIA-MULTI-SERVER-V1 §2.1: claim the first free add
     [ "$(public_ip)" = "$ip" ] || warn "eip: slot $k associated, but IMDS still shows $(public_ip)"
     say "eip: slot $k $ip → $iid"; return 0
   done < <(jq -r '.slots | sort_by(.slot)[] | "\(.slot)\t\(.allocation_id)\t\(.public_ip)"' "$CFG")
-  die "eip: no free address slot ($(jq -r '[.slots[].slot] | map(tostring) | join(", ")' "$CFG") all held) — the ASG max must not exceed max_boxes"
+  return 1
 }
 
 phase_eip() {
@@ -610,8 +645,34 @@ phase_env() {
 }
 
 # =====================================================================================================================
+autoscale_agent_env() { # → the media agent's autoscaling env as compose `environment:` lines (each after a newline)
+  local name path v out=""
+  while IFS=$'\t' read -r name path; do
+    v="$(cfg "$path")" || { warn "compose: no $path in the config's autoscale object"; return 1; }
+    [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { warn "compose: $path '$v' is not a number"; return 1; }
+    out+=$'\n'"      $name: \"$v\""
+  done <<'EOF'
+MEDIA_BOX_FULL_CPU_PCT	.autoscale.hard_stop.cpu_pct
+MEDIA_BOX_FULL_CLEAR_CPU_PCT	.autoscale.clear.cpu_pct
+MEDIA_BOX_FULL_TX_MBPS	.autoscale.hard_stop.tx_mbps
+MEDIA_BOX_FULL_CLEAR_TX_MBPS	.autoscale.clear.tx_mbps
+MEDIA_BOX_FULL_MEM_PCT	.autoscale.hard_stop.mem_pct
+MEDIA_BOX_FULL_CLEAR_MEM_PCT	.autoscale.clear.mem_pct
+MEDIA_STREAM_COST_TX_MBPS	.autoscale.stream_cost.tx_mbps
+MEDIA_STREAM_COST_CPU_PCT	.autoscale.stream_cost.cpu_pct
+MEDIA_STREAM_COST_MEM_PCT	.autoscale.stream_cost.mem_pct
+EOF
+  v="$(cfg .autoscale.asg_name)" || return 1
+  [[ "$v" =~ ^[A-Za-z0-9._-]+$ ]] || { warn "compose: asg_name '$v' is not plain"; return 1; }
+  out+=$'\n'"      MEDIA_AGENT_ASG_NAME: \"$v\""
+  v="$(cfg .region)" || return 1
+  [[ "$v" =~ ^[a-z]{2}-[a-z]+-[0-9]$ ]] || { warn "compose: region '$v' is not an AWS region"; return 1; }
+  out+=$'\n'"      MEDIA_AGENT_METRICS_REGION: \"$v\""
+  printf '%s' "$out"
+}
+
 compose_render() {
-  local agent mtx origin stream origin_host slug ip url n i b pools="" eng srt srt_line lineage slot agent_slot="" agent_logging="" probe_line="" ice_host nif agent_vol=""
+  local agent mtx origin stream origin_host slug ip url n i b pools="" eng srt srt_line lineage slot agent_slot="" agent_logging="" probe_line="" ice_host nif agent_vol="" full_mode
   agent="$(cfg '.images["media-agent"]')"; mtx="$(cfg .images.mediamtx)"; origin="$(cfg '.images["media-origin"]')"
   stream="$(cfg .stream_host)"; origin_host="$(cfg .origin_host)"; srt="$(cfg_or .srt false)"
   lineage="$stream"; ice_host="$stream"
@@ -621,8 +682,11 @@ compose_render() {
     slot="$(own_slot)" || die "compose: this box holds no address slot (phase eip first)"
     lineage="$(slot_host "$slot")"; ice_host="$lineage" # WebRTC ICE: this exact box, never the region's name
     # + the box's load figures (the host NIC's sysfs statistics, read-only) and the FULL flag in dry-run (the engine's
-    # MEDIA_BOX_FULL; absent = off, as on a one-box region)
-    agent_slot=$'\n'"      GKOI_MEDIA_SLOT: \"$slot\""$'\n''      MEDIA_BOX_FULL: "dry-run"'
+    # MEDIA_BOX_FULL; absent = off, as on a one-box region). Autoscaled (config .autoscale): FULL on, its six marks, the
+    # stream costs and where to publish FreeSlots (SPEC-MEDIA-AUTOSCALING-AWS-V1 §4 I3).
+    full_mode=dry-run; autoscale_mode && full_mode=on
+    agent_slot=$'\n'"      GKOI_MEDIA_SLOT: \"$slot\""$'\n'"      MEDIA_BOX_FULL: \"$full_mode\""
+    if autoscale_mode; then agent_slot+="$(autoscale_agent_env)" || die "compose: the config's autoscale object is not usable"; fi
     nif="$(primary_if)"
     if [[ "$nif" =~ ^[A-Za-z0-9._-]+$ ]]; then
       agent_slot+=$'\n'"      MEDIA_AGENT_NET_STATS_DIR: \"/host/sys/class/net/$nif/statistics\""
@@ -753,6 +817,10 @@ phase_compose() {
   aws ecr get-login-password --region "$region" | docker login --username AWS --password-stdin "$registry" >/dev/null \
     || die "compose: ECR login to $registry failed"
   compose pull --quiet || die "compose: pull failed"
+  # Autoscaled box entering the warm pool: pulled, NOT started — resume brings it up with the then-current release.
+  if autoscale_mode && [[ "$(lifecycle_target || true)" == Warmed:* ]]; then
+    say "compose: warm box — images pulled, not started (resume starts them)"; return 0
+  fi
   compose up -d --remove-orphans || die "compose: up failed"
   local i unhealthy s c
   for i in $(seq 1 36); do
@@ -787,6 +855,90 @@ EOF
   systemctl enable --now gkoi-media-lifecycle.service >/dev/null 2>&1 || die "lifecycle: the watcher did not start"
   systemctl try-restart gkoi-media-lifecycle.service >/dev/null 2>&1 || true
   say "lifecycle: watcher running"
+}
+
+# =====================================================================================================================
+# Autoscaling (config .autoscale): the resume unit, the launch hook's completion, the resume command.
+phase_resume() {
+  if ! autoscale_mode; then
+    [ -e "$RESUME_UNIT" ] || return 0
+    systemctl disable gkoi-media-resume.service >/dev/null 2>&1 || true
+    rm -f "$RESUME_UNIT"; systemctl daemon-reload || warn "systemctl daemon-reload failed"
+    say "resume: removed gkoi-media-resume.service (not an autoscaled box)"; return 0
+  fi
+  # Enabled, never started here: it acts at the NEXT boot (the one that takes the box out of the warm pool).
+  write_file 0644 "$RESUME_UNIT" <<EOF && systemctl daemon-reload
+[Unit]
+Description=GKOI media: join from the ASG warm pool (media-bootstrap.sh resume; the launch hook 'ready')
+After=docker.service network-online.target cloud-final.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=$TOOL/media-bootstrap.sh resume
+StandardOutput=append:/var/log/gkoi-media-bootstrap.log
+StandardError=append:/var/log/gkoi-media-bootstrap.log
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl is-enabled --quiet gkoi-media-resume.service 2>/dev/null || systemctl enable gkoi-media-resume.service >/dev/null 2>&1 \
+    || die "resume: gkoi-media-resume.service not enabled (a warm box could not rejoin)"
+  say "resume: unit enabled"
+}
+
+# After an apply on an autoscaled box: complete the launch hook if this run WAS a launch.
+ready_after_apply() {
+  autoscale_mode || return 0
+  local t; t="$(lifecycle_target)" || { warn "ready: no lifecycle target from IMDS — the launch hook is left to its timeout"; return 0; }
+  case "$t" in
+    Warmed:*)
+      : > "$WARM_READY"
+      say "ready: warm init done (target $t)"
+      complete_ready_hook CONTINUE || true ;;
+    InService)
+      if [ -e "$IN_SERVICE_MARK" ]; then return 0; fi # a reboot / roll / hand apply of a box already in service
+      # A warm box taken out of the pool MID-INIT (the target turned InService after its compose phase skipped `up`):
+      # no warm-ready and no stack running — start it now instead of ABANDONing a box that is merely not up yet.
+      if [ ! -e "$WARM_READY" ] && [ -z "$(container_of media-agent)" ]; then
+        say "ready: in service but the stack is not running (taken mid-init) — compose + lifecycle first"
+        phase_compose; phase_lifecycle
+      fi
+      if (do_check); then
+        : > "$IN_SERVICE_MARK"; rm -f "$WARM_READY"
+        complete_ready_hook CONTINUE || true
+      else
+        warn "ready: check failed — ABANDON (the ASG replaces this box)"
+        complete_ready_hook ABANDON || true
+        return 1
+      fi ;;
+    *) say "ready: target $t — no launch to complete" ;;
+  esac
+}
+
+run_apply() { # ONLY (comma list, "" = every phase) [launch] — "launch": complete the launch hook after (a full apply, or resume)
+  local only="$1" launch="${2:-}" p
+  install -d -m 0755 "$TOOL" "$STATE"
+  say "== apply $(date -u +%FT%TZ) ${only:+(only $only)}"
+  for p in "${PHASES[@]}"; do
+    if [ -n "$only" ] && [[ ",$only," != *",$p,"* ]]; then continue; fi
+    say "-- $p"; "phase_$p"
+  done
+  if [ "$launch" = launch ]; then ready_after_apply || die "ready: this box did not pass check"; fi
+  say "== done ($WARNINGS warnings)"
+}
+
+do_resume() { # at boot (gkoi-media-resume.service): a box leaving the warm pool joins
+  local t
+  autoscale_mode || { say "resume: not an autoscaled box — nothing to do"; return 0; }
+  t="$(lifecycle_target)" || { say "resume: no lifecycle target from IMDS — nothing to do"; return 0; }
+  if [ "$t" != InService ]; then say "resume: target $t — nothing to do"; return 0; fi
+  if [ -e "$IN_SERVICE_MARK" ]; then say "resume: already in service (a reboot) — nothing to do"; return 0; fi
+  if [ -e "$WARM_READY" ]; then
+    say "resume: leaving the warm pool — joining"
+    run_apply config,eip,certs,env,compose,lifecycle launch
+  else
+    say "resume: in service without a finished warm init — the full apply"
+    run_apply "" launch
+  fi
 }
 
 pacing_check() { # read-only: the NIC's qdisc + the host's congestion control, and every running container's (a namespace
@@ -861,15 +1013,10 @@ case "$cmd" in
     need_root
     only=""
     while [ $# -gt 0 ]; do case "$1" in --only) only="${2:-}"; shift 2 ;; *) die "unknown argument $1" ;; esac; done
-    install -d -m 0755 "$TOOL" "$STATE"
-    say "== apply $(date -u +%FT%TZ) ${only:+(only $only)}"
-    for p in "${PHASES[@]}"; do
-      if [ -n "$only" ] && [[ ",$only," != *",$p,"* ]]; then continue; fi
-      say "-- $p"; "phase_$p"
-    done
-    say "== done ($WARNINGS warnings)"
+    if [ -z "$only" ]; then run_apply "" launch; else run_apply "$only"; fi # only a FULL apply can be a launch (user-data)
     ;;
+  resume) need_root; do_resume ;;
   check) do_check ;;
   render) compose_render ;;
-  *) echo "usage: media-bootstrap.sh apply [--only P[,P…]] | check | render   (phases: ${PHASES[*]})" >&2; exit 2 ;;
+  *) echo "usage: media-bootstrap.sh apply [--only P[,P…]] | check | render | resume   (phases: ${PHASES[*]})" >&2; exit 2 ;;
 esac
