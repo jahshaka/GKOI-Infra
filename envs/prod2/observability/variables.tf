@@ -75,3 +75,9 @@ variable "alb_5xx_per_5min" {
   type    = number
   default = 20
 }
+
+variable "valkey_replication_lag_high_s" {
+  description = "SPEC-PROD-NO-CROSSOVER-V1 B4: per product Valkey member, ReplicationLag (seconds, Maximum over 5 minutes, 2 periods) above this alarms. Only the replica reports it."
+  type        = number
+  default     = 5
+}

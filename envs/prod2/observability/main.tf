@@ -46,6 +46,38 @@ locals {
   }
 
   home_alarm_actions = [module.logs_usw2.alerts_topic_arn]
+
+  # SPEC-PROD-NO-CROSSOVER-V1 B4: the per-product stores from the data stack (B2). A product gets alarms only once
+  # it is in these maps; before the data stack has the outputs at all, both are empty and this stack plans 0 changes.
+  product_db     = try(local.data.product_db, {})
+  product_valkey = try(local.data.product_valkey, {})
+
+  # One entry per Valkey member node, keyed by the node id (globally unique: it carries the product's group name).
+  # The node ids are known once the data stack is applied (B2 sorts them), so data is applied before this stack.
+  valkey_members = merge([
+    for p, v in local.product_valkey : { for m in v.member_clusters : m => { product = p, group = v.id } }
+  ]...)
+
+  # Dashboard rows added after the shared ones (full rows: no "." shorthand across products). Each row is wrapped in
+  # an object before flatten(), which would otherwise flatten the rows themselves into loose strings.
+  product_db_dashboard_rows = [
+    for r in flatten([
+      for p in sort(keys(local.product_db)) : [
+        { row = ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.product_db[p].instance_id] },
+        { row = ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", local.product_db[p].instance_id, { yAxis = "right" }] },
+      ]
+    ]) : r.row
+  ]
+  # Per product member node (CacheClusterId): memory %, engine CPU, and replication lag (s) on the right axis.
+  valkey_member_dashboard_rows = [
+    for r in flatten([
+      for m in sort(keys(local.valkey_members)) : [
+        { row = ["AWS/ElastiCache", "DatabaseMemoryUsagePercentage", "CacheClusterId", m] },
+        { row = ["AWS/ElastiCache", "EngineCPUUtilization", "CacheClusterId", m] },
+        { row = ["AWS/ElastiCache", "ReplicationLag", "CacheClusterId", m, { yAxis = "right" }] },
+      ]
+    ]) : r.row
+  ]
 }
 
 # --- log groups -----------------------------------------------------------------------------------------------
@@ -244,6 +276,145 @@ resource "aws_cloudwatch_metric_alarm" "efs_io_limit" {
   ok_actions          = local.home_alarm_actions
 }
 
+# --- per-product store alarms (SPEC-PROD-NO-CROSSOVER-V1 B4) ---------------------------------------------------
+# The shared alarms above stay until B8 retires the shared stores. Same thresholds as the shared ones.
+
+resource "aws_cloudwatch_metric_alarm" "pg_cpu" {
+  for_each            = local.product_db
+  alarm_name          = "gkoi-prod2-pg-${each.key}-cpu-high"
+  alarm_description   = "${each.key} RDS CPU above ${var.rds_cpu_high_pct}% for 15 minutes"
+  namespace           = "AWS/RDS"
+  metric_name         = "CPUUtilization"
+  dimensions          = { DBInstanceIdentifier = each.value.instance_id }
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = var.rds_cpu_high_pct
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "pg_storage" {
+  for_each            = local.product_db
+  alarm_name          = "gkoi-prod2-pg-${each.key}-storage-low"
+  alarm_description   = "${each.key} RDS free storage below ${var.rds_free_storage_low_bytes} bytes"
+  namespace           = "AWS/RDS"
+  metric_name         = "FreeStorageSpace"
+  dimensions          = { DBInstanceIdentifier = each.value.instance_id }
+  statistic           = "Minimum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = var.rds_free_storage_low_bytes
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "pg_memory" {
+  for_each            = local.product_db
+  alarm_name          = "gkoi-prod2-pg-${each.key}-memory-low"
+  alarm_description   = "${each.key} RDS freeable memory below ${var.rds_freeable_memory_low_bytes} bytes for 15 minutes"
+  namespace           = "AWS/RDS"
+  metric_name         = "FreeableMemory"
+  dimensions          = { DBInstanceIdentifier = each.value.instance_id }
+  statistic           = "Minimum"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = var.rds_freeable_memory_low_bytes
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "pg_connections" {
+  for_each            = local.product_db
+  alarm_name          = "gkoi-prod2-pg-${each.key}-connections-high"
+  alarm_description   = "${each.key} RDS connections above ${var.rds_connections_high}"
+  namespace           = "AWS/RDS"
+  metric_name         = "DatabaseConnections"
+  dimensions          = { DBInstanceIdentifier = each.value.instance_id }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = var.rds_connections_high
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# Valkey: one alarm per MEMBER node on CacheClusterId (the shared alarms use ReplicationGroupId, which may publish
+# nothing and leave them in INSUFFICIENT_DATA; V4 treats that state as a fail). "missing" keeps a dead dimension
+# visible as INSUFFICIENT_DATA instead of a quiet OK.
+resource "aws_cloudwatch_metric_alarm" "valkey_member_memory" {
+  for_each            = local.valkey_members
+  alarm_name          = "${each.key}-memory-high"
+  alarm_description   = "${each.value.product} Valkey node ${each.key} memory above ${var.valkey_memory_high_pct}% (noeviction: writes fail when full)"
+  namespace           = "AWS/ElastiCache"
+  metric_name         = "DatabaseMemoryUsagePercentage"
+  dimensions          = { CacheClusterId = each.key }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = var.valkey_memory_high_pct
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "valkey_member_cpu" {
+  for_each            = local.valkey_members
+  alarm_name          = "${each.key}-cpu-high"
+  alarm_description   = "${each.value.product} Valkey node ${each.key} engine CPU above 80% for 15 minutes"
+  namespace           = "AWS/ElastiCache"
+  metric_name         = "EngineCPUUtilization"
+  dimensions          = { CacheClusterId = each.key }
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = 80
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# Only the replica reports ReplicationLag and the roles swap on a failover, so every member has one and a node that
+# is primary (no data) counts as not breaching.
+resource "aws_cloudwatch_metric_alarm" "valkey_member_lag" {
+  for_each            = local.valkey_members
+  alarm_name          = "${each.key}-replication-lag-high"
+  alarm_description   = "${each.value.product} Valkey node ${each.key} replication lag above ${var.valkey_replication_lag_high_s} s for 10 minutes (replica only)"
+  namespace           = "AWS/ElastiCache"
+  metric_name         = "ReplicationLag"
+  dimensions          = { CacheClusterId = each.key }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = var.valkey_replication_lag_high_s
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# A Multi-AZ failover, failure or low storage on any product instance reaches the alerts topic. ElastiCache's half
+# is notification_topic_arn on each replication group (data stack, B2).
+resource "aws_db_event_subscription" "products" {
+  count            = length(local.product_db) > 0 ? 1 : 0
+  name             = "gkoi-prod2-pg-products"
+  sns_topic        = module.logs_usw2.alerts_topic_arn
+  source_type      = "db-instance"
+  source_ids       = sort([for p in values(local.product_db) : p.instance_id])
+  event_categories = ["failover", "failure", "availability", "low storage", "notification"]
+  enabled          = true
+}
+
 # --- dashboard skeleton ---------------------------------------------------------------------------------------
 
 resource "aws_cloudwatch_dashboard" "prod2" {
@@ -285,10 +456,13 @@ resource "aws_cloudwatch_dashboard" "prod2" {
           region = "us-west-2"
           stat   = "Average"
           period = 300
-          metrics = [
-            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.data.db_instance_id],
-            [".", "DatabaseConnections", ".", ".", { yAxis = "right" }],
-          ]
+          metrics = concat(
+            [
+              ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.data.db_instance_id],
+              [".", "DatabaseConnections", ".", ".", { yAxis = "right" }],
+            ],
+            local.product_db_dashboard_rows,
+          )
         }
       },
       {
@@ -298,10 +472,13 @@ resource "aws_cloudwatch_dashboard" "prod2" {
           region = "us-west-2"
           stat   = "Maximum"
           period = 300
-          metrics = [
-            ["AWS/ElastiCache", "DatabaseMemoryUsagePercentage", "ReplicationGroupId", local.data.valkey_id],
-            [".", "EngineCPUUtilization", ".", "."],
-          ]
+          metrics = concat(
+            [
+              ["AWS/ElastiCache", "DatabaseMemoryUsagePercentage", "ReplicationGroupId", local.data.valkey_id],
+              [".", "EngineCPUUtilization", ".", "."],
+            ],
+            local.valkey_member_dashboard_rows,
+          )
         }
       },
       {
