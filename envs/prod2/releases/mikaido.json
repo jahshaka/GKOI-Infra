@@ -1,34 +1,34 @@
 {
-  "built_at": "2026-12-11T17:32:36Z",
-  "codebuild_build_id": "gkoi-build-mikaido:6bb462b7-40e5-4efd-82fc-08feb3f223c8",
-  "commit": "28451816c686642ddaf90821b8bce271c264a12f",
+  "built_at": "2026-12-11T23:36:40Z",
+  "codebuild_build_id": "gkoi-build-mikaido:3e883066-1c62-4ae1-9201-5b34df13d257",
+  "commit": "5bd359590f271f822f1e90e1cba5cc88f338e318",
   "images": {
     "engine-api": {
-      "digest": "sha256:4eefa196f59cf87f5ba7c9750ded5d8f3b138e185c025a9025217d31feb2e9cd",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-api@sha256:4eefa196f59cf87f5ba7c9750ded5d8f3b138e185c025a9025217d31feb2e9cd"
+      "digest": "sha256:dbe7928704d748fe442acc06f1260a97ef4a3f28ea8df5ab13a642158f188f8f",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-api@sha256:dbe7928704d748fe442acc06f1260a97ef4a3f28ea8df5ab13a642158f188f8f"
     },
     "engine-edge": {
-      "digest": "sha256:dd9b87afbc8a31a2424a91caef0ccd4707ecae1209c8edfa741248464c551d81",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-edge@sha256:dd9b87afbc8a31a2424a91caef0ccd4707ecae1209c8edfa741248464c551d81"
+      "digest": "sha256:b0bf4524e19e70b66dcf82e3ac558fda42240124837cbc9cc3f55b3d8e8eab99",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-edge@sha256:b0bf4524e19e70b66dcf82e3ac558fda42240124837cbc9cc3f55b3d8e8eab99"
     },
     "engine-web": {
-      "digest": "sha256:866c0ae0ec54acba26b061f2e5db9ef1edf6b31b4ef31c08c935c88e77b2d83e",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-web@sha256:866c0ae0ec54acba26b061f2e5db9ef1edf6b31b4ef31c08c935c88e77b2d83e"
+      "digest": "sha256:82d2cd39e702722ebe0c1d223dcab8ac86788d9dc51951ea6bb77f2218e128b1",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-web@sha256:82d2cd39e702722ebe0c1d223dcab8ac86788d9dc51951ea6bb77f2218e128b1"
     },
     "engine-worker": {
-      "digest": "sha256:f520139b30506194eea16cc1b3471e92e5722651b26e248cea580198754b9067",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-worker@sha256:f520139b30506194eea16cc1b3471e92e5722651b26e248cea580198754b9067"
+      "digest": "sha256:f78624fc315b15ac58710d6544bd53e8ca304dbec6f8145af1a0894cbb939c95",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-worker@sha256:f78624fc315b15ac58710d6544bd53e8ca304dbec6f8145af1a0894cbb939c95"
     },
     "media-agent": {
-      "digest": "sha256:2e9bdba1cf739ba2ecb65cd2226eb40a8437b2d262ff9c91cb7acd9ad76ee6e0",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/media-agent@sha256:2e9bdba1cf739ba2ecb65cd2226eb40a8437b2d262ff9c91cb7acd9ad76ee6e0"
+      "digest": "sha256:18b815afdb58d4d772538205c65a7cd05bd07f4a258a2225630744cab1216a81",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/media-agent@sha256:18b815afdb58d4d772538205c65a7cd05bd07f4a258a2225630744cab1216a81"
     },
     "mediamtx": {
-      "digest": "sha256:3c485f9ea7737bfd9269e933de57ae6ba827b5790aa0bd992416dcd7672512d6",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/mediamtx@sha256:3c485f9ea7737bfd9269e933de57ae6ba827b5790aa0bd992416dcd7672512d6"
+      "digest": "sha256:299e12d384447eb8f965f947618b9f0e02d04cadef58fe91520bb6be557470c8",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/mediamtx@sha256:299e12d384447eb8f965f947618b9f0e02d04cadef58fe91520bb6be557470c8"
     }
   },
   "repo": "mikaido",
-  "source_sha256": "6288ad8db3be17f9619cd4ae87fb46a2fae0391eb688144968b7003ceb99f323",
-  "tag": "gkoi-2026.12.11-1"
+  "source_sha256": "763902cd90898d2efc9d542a73a8d59f9e7b5ffa0310ea597d486066de6bf722",
+  "tag": "gkoi-2026.12.11-2"
 }
