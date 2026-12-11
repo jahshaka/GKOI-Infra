@@ -108,6 +108,18 @@ resource "aws_vpc_security_group_egress_rule" "to_rds" {
   referenced_security_group_id = local.rds_sg
 }
 
+# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6, X1): 5432 out to the stats OWN instance SG, beside to_rds
+# (which stays until B8). Only once the data stack holds product_db.stats.
+resource "aws_vpc_security_group_egress_rule" "to_rds_own" {
+  for_each                     = { for k, v in { app = aws_security_group.app.id, bootstrap = aws_security_group.bootstrap.id } : k => v if local.own_db != null }
+  security_group_id            = each.value
+  description                  = "Postgres (RDS gkoi-prod2-pg-stats)"
+  ip_protocol                  = "tcp"
+  from_port                    = 5432
+  to_port                      = 5432
+  referenced_security_group_id = local.own_db_sg
+}
+
 # =================================================================================================================
 # SEPARATE rules on the SHARED groups (additive)
 # =================================================================================================================
@@ -129,6 +141,18 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_stats" {
 resource "aws_vpc_security_group_ingress_rule" "rds_from_stats" {
   for_each                     = { stats-app = aws_security_group.app.id, stats-db-bootstrap = aws_security_group.bootstrap.id }
   security_group_id            = local.rds_sg
+  description                  = "Postgres from ${each.key} (stats stack)"
+  ip_protocol                  = "tcp"
+  from_port                    = 5432
+  to_port                      = 5432
+  referenced_security_group_id = each.value
+}
+
+# The same two on the stats OWN instance SG (owned by the data stack, B2, created with no ingress). rds_from_stats
+# stays until B8.
+resource "aws_vpc_security_group_ingress_rule" "rds_from_stats_own" {
+  for_each                     = { for k, v in { stats-app = aws_security_group.app.id, stats-db-bootstrap = aws_security_group.bootstrap.id } : k => v if local.own_db != null }
+  security_group_id            = local.own_db_sg
   description                  = "Postgres from ${each.key} (stats stack)"
   ip_protocol                  = "tcp"
   from_port                    = 5432

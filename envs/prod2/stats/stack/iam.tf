@@ -23,7 +23,19 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
 }
 
 locals {
-  exec = {
+  exec = merge(local.exec_always, local.exec_split)
+
+  # The split's prune task (SPEC-PROD-NO-CROSSOVER-V1 B6), only once product_db.stats exists: ci-postgres, the
+  # bootstrap log group, and exactly the old master, the new master (once RDS manages it) and DB_PASSWORD.
+  exec_split = { for k, v in {
+    stats-db-prune = {
+      repos   = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres"]
+      logs    = [aws_cloudwatch_log_group.stats["stats-db-bootstrap"].arn]
+      secrets = compact([local.data.db_master_secret_arn, local.own_master_secret_arn, local.secret_arn["DB_PASSWORD"]])
+    }
+  } : k => v if local.own_db != null }
+
+  exec_always = {
     statd = {
       repos   = [var.repos["statd"].arn]
       logs    = [aws_cloudwatch_log_group.stats["statd"].arn]
@@ -34,11 +46,12 @@ locals {
       logs    = [aws_cloudwatch_log_group.stats["stats-app"].arn]
       secrets = [for n in ["FORWARD_KEY", "DB_PASSWORD", "ADMIN_INITIAL_PASSWORD"] : local.secret_arn[n]]
     }
-    # The bootstrap: the RDS-managed MASTER secret (to create the role + database) and the stats_app password it sets.
+    # The bootstrap: the RDS-managed MASTER secret of the db_home instance (to create the role + database) and the
+    # stats_app password it sets.
     stats-db-bootstrap = {
       repos   = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres"]
       logs    = [aws_cloudwatch_log_group.stats["stats-db-bootstrap"].arn]
-      secrets = [local.data.db_master_secret_arn, local.secret_arn["DB_PASSWORD"]]
+      secrets = [local.db_home.master_secret_arn, local.secret_arn["DB_PASSWORD"]]
     }
   }
 }

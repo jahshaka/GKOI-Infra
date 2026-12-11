@@ -5,9 +5,15 @@
 #              matchd retries and GKOI Live spools), the buffer on EFS, read-only root, no ECS Exec.
 #   stats-app  0.25 vCPU / 0.5 GB, surge 100 / 200 (several app tasks may run: the ingest serialises in the database),
 #              a scratch /tmp, read-only root, no ECS Exec.
-# Both held at 0 tasks while parked.
+# Both held at 0 tasks while parked; app_parked holds ONLY the app at 0 (statd keeps taking intake and buffers).
 
 locals {
+  # Tasks per service (min = max). app_parked (SPEC-PROD-NO-CROSSOVER-V1 B6, X2) never touches statd.
+  capacity = {
+    statd     = var.parked ? 0 : var.statd_desired_count
+    stats-app = var.parked || var.app_parked ? 0 : 1
+  }
+
   awslogs = { for n, g in aws_cloudwatch_log_group.stats : n => {
     logDriver = "awslogs"
     options = {
@@ -122,7 +128,7 @@ locals {
   app_env = {
     STATS_HOST                   = "0.0.0.0"
     STATS_PORT                   = tostring(local.app_port)
-    STATS_DATABASE_URL           = "postgres://stats_app@${local.data.db_endpoint}:${local.data.db_port}/stats?sslmode=no-verify"
+    STATS_DATABASE_URL           = "postgres://stats_app@${local.db_home.endpoint}:${local.db_home.port}/stats?sslmode=no-verify"
     STATS_DATABASE_PASSWORD_FILE = "/run/stats/db_password"
     STATS_FORWARD_KEY_FILE       = "/run/stats/forward_key"
     STATS_ADMIN_USER             = var.stats_admin_user
@@ -208,8 +214,8 @@ module "statd" {
   ]
   health_check_grace_period_seconds = 60
 
-  min_capacity                       = var.parked ? 0 : var.statd_desired_count
-  max_capacity                       = var.parked ? 0 : var.statd_desired_count
+  min_capacity                       = local.capacity.statd
+  max_capacity                       = local.capacity.statd
   deployment_minimum_healthy_percent = 0
   deployment_maximum_percent         = 100
   enable_execute_command             = false
@@ -241,8 +247,8 @@ module "app" {
   ]
   health_check_grace_period_seconds = 90
 
-  min_capacity           = var.parked ? 0 : 1
-  max_capacity           = var.parked ? 0 : 1
+  min_capacity           = local.capacity["stats-app"]
+  max_capacity           = local.capacity["stats-app"]
   enable_execute_command = false
 
   # ECS refuses a target group no load balancer listener uses.

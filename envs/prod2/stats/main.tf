@@ -138,6 +138,8 @@ module "stack" {
   repos      = { for k, r in aws_ecr_repository.stats : k => { name = r.name, url = r.repository_url, arn = r.arn } }
 
   parked              = var.parked
+  app_parked          = var.app_parked
+  db_home             = var.db_home
   statd_image_tag     = var.statd_image_tag
   stats_app_image_tag = var.stats_app_image_tag
   postgres_image_tag  = var.postgres_image_tag

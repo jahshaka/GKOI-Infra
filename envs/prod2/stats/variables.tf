@@ -31,6 +31,30 @@ variable "parked" {
   default     = false
 }
 
+variable "app_parked" {
+  description = "true = ONLY the stats app at 0 tasks; statd keeps running, takes intake and buffers it to its EFS until the app is back (README, what breaks: up to 1 GiB matchd / 256 MiB page / 256 MiB GKOI Live). An operating control, kept after the no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6, X2). parked = true still holds both at 0."
+  type        = bool
+  default     = false
+}
+
+# -----------------------------------------------------------------------------------------------------------------
+# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6)
+# -----------------------------------------------------------------------------------------------------------------
+
+variable "db_home" {
+  description = "MIGRATION SWITCH, deleted by B8 of SPEC-PROD-NO-CROSSOVER-V1 (rule 10). shared = the app, the bootstrap and its IAM use the old shared instance gkoi-prod2-pg; own = the data stack product_db.stats instance (gkoi-prod2-pg-stats). own needs that store to exist."
+  type        = string
+  default     = "shared"
+  validation {
+    condition     = contains(["shared", "own"], var.db_home)
+    error_message = "db_home is shared or own."
+  }
+  validation {
+    condition     = var.db_home == "shared" || can(data.terraform_remote_state.data.outputs.product_db["stats"].endpoint)
+    error_message = "db_home = own needs the data stack output product_db.stats (apply envs/prod2/data with products.stats.create = true first)."
+  }
+}
+
 # -----------------------------------------------------------------------------------------------------------------
 # Images (the War Room's tagged release, built from the kit and pushed from the box; IMMUTABLE tags, pinned by digest)
 # -----------------------------------------------------------------------------------------------------------------

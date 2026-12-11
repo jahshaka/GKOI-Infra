@@ -37,6 +37,19 @@ variable "parked" {
   type = bool
 }
 
+variable "app_parked" {
+  type = bool
+}
+
+variable "db_home" {
+  description = "Migration switch (shared | own), deleted by B8 of SPEC-PROD-NO-CROSSOVER-V1."
+  type        = string
+  validation {
+    condition     = contains(["shared", "own"], var.db_home)
+    error_message = "db_home is shared or own."
+  }
+}
+
 variable "statd_image_tag" {
   type = string
 }

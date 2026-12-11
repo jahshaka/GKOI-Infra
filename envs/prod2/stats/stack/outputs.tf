@@ -57,8 +57,29 @@ output "endpoints" {
 
 output "services" {
   value = {
-    statd     = { service = module.statd.service_name, family = module.statd.task_definition_family, running = !var.parked }
-    stats-app = { service = module.app.service_name, family = module.app.task_definition_family, running = !var.parked }
+    statd     = { service = module.statd.service_name, family = module.statd.task_definition_family, running = local.capacity.statd > 0 }
+    stats-app = { service = module.app.service_name, family = module.app.task_definition_family, running = local.capacity["stats-app"] > 0 }
+  }
+}
+
+# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6): where stats points, the new 5432 rules, the prune task and
+# the tasks per service. No secret value (secret ARNs only). tests/no-crossover.tftest.hcl pins it.
+output "no_crossover" {
+  value = {
+    db_home              = var.db_home
+    db_endpoint          = local.db_home.endpoint
+    bootstrap_pghost     = one([for e in jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].environment : e.value if e.name == "PGHOST"])
+    bootstrap_master_arn = local.db_home.master_secret_arn
+    to_rds_own           = { for k, r in aws_vpc_security_group_egress_rule.to_rds_own : k => { from = r.security_group_id, to = r.referenced_security_group_id, port = r.from_port } }
+    rds_from_stats_own   = { for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats_own : k => { on = r.security_group_id, from = r.referenced_security_group_id, port = r.from_port } }
+    capacity             = local.capacity
+    prune = length(aws_ecs_task_definition.prune) == 0 ? null : {
+      family             = aws_ecs_task_definition.prune[0].family
+      execution_role_arn = aws_iam_role.exec["stats-db-prune"].arn
+      container          = jsondecode(aws_ecs_task_definition.prune[0].container_definitions)[0]
+      run_config_name    = aws_ssm_parameter.prune_run_config[0].name
+      run_config         = jsondecode(aws_ssm_parameter.prune_run_config[0].value)
+    }
   }
 }
 
@@ -86,13 +107,16 @@ output "exec_secrets" {
 
 # What this stack holds on objects OTHER stacks own — only additive resources of its own (tests/ pins it exactly).
 output "shared_touch" {
-  value = {
+  value = merge({
     "alb-sg ${local.alb_sg}"                    = sort([for k, r in aws_vpc_security_group_egress_rule.alb_to_stats : "egress ${r.from_port} -> ${k == "stats-app" ? "stats-app" : "statd"}"])
     "https-listener gkoi-prod2-alb:443"         = sort(concat(["certificate ${aws_acm_certificate.alb.domain_name}"], [for r in local.public_rules : "rule ${r.priority}"]))
     "internal-alb ${data.aws_lb.internal.name}" = ["listener ${aws_lb_listener.internal_app.port}"]
     "internal-alb-sg ${local.internal_sg}"      = sort(["ingress ${aws_vpc_security_group_ingress_rule.internal_alb_from_statd.from_port} <- statd", "egress ${aws_vpc_security_group_egress_rule.internal_alb_to_app.from_port} -> stats-app"])
     "rds-sg ${local.rds_sg}"                    = sort([for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats : "ingress ${r.from_port} <- ${k}"])
-  }
+    },
+    # The stats OWN instance SG (the data stack's, B2): only once product_db.stats exists (B6).
+    { for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats_own : "rds-stats-sg ${local.own_db_sg}" => "ingress ${r.from_port} <- ${k}"... },
+  )
 }
 
 # The buffer's file-system policy: the Allow's conditions (tests/ pins the access-point lock).
