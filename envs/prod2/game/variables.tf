@@ -59,10 +59,14 @@ variable "game_regions" {
     # Tokyo (operator 2026-11-11): both names are NEW, so the box serves + owns them from its first boot (like the media
     # box's path B). Its VPC cannot reach the snap store: the preflight needs it covered by warroom_tool_override.
     apne1 = { enabled = true, serve_live_names = true, manage_live_records = true }
+    # Singapore (SPEC-MEDIA-SCALING-V1 §9, built 2026-12-07): defined, OFF until the next prod release — enabled here AND
+    # in modules/regions; both names new, so live names from the first boot (as Tokyo). The CMS's GAME_REGION_CODES and
+    # the stats stack's statd_regions + MATCHD_KEY_apse1 must carry apse1 first (README "Singapore").
+    apse1 = { enabled = false, serve_live_names = true, manage_live_records = true }
   }
   validation {
-    condition     = alltrue([for k, v in var.game_regions : contains(["usw2", "euc1", "use1", "apne1"], k)])
-    error_message = "game_regions keys are usw2, euc1, use1, apne1 (the CMS's GAME_REGION_CODES minus dev)."
+    condition     = alltrue([for k, v in var.game_regions : contains(["usw2", "euc1", "use1", "apne1", "apse1"], k)])
+    error_message = "game_regions keys are usw2, euc1, use1, apne1, apse1 (the CMS's GAME_REGION_CODES minus dev)."
   }
   validation {
     condition     = alltrue([for v in values(var.game_regions) : v.min_size <= v.desired_capacity && v.desired_capacity <= v.max_size && v.max_size <= 1])

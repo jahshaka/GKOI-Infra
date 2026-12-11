@@ -71,6 +71,7 @@ resource "aws_ecr_replication_configuration" "this" {
     module.template_euc1,
     module.template_use1,
     module.template_apne1,
+    module.template_apse1,
   ]
 }
 
@@ -94,6 +95,14 @@ module "template_apne1" {
   source           = "../../../modules/ecr-creation-template"
   count            = local.r.apne1.enabled ? 1 : 0
   providers        = { aws = aws.apne1 }
+  prefix           = "gkoi"
+  lifecycle_policy = local.lifecycle_policy
+}
+
+module "template_apse1" {
+  source           = "../../../modules/ecr-creation-template"
+  count            = local.r.apse1.enabled ? 1 : 0
+  providers        = { aws = aws.apse1 }
   prefix           = "gkoi"
   lifecycle_policy = local.lifecycle_policy
 }

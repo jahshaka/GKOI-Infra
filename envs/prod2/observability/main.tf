@@ -85,6 +85,17 @@ module "logs_apne1" {
   alerts_topic_name = var.alerts_topic_name
 }
 
+# Singapore's gkoi-ops-alerts topic is made by hand before this stack is applied with apse1 on (media README
+# "Adding Singapore (apse1)", step 1). Off until modules/regions enables apse1.
+module "logs_apse1" {
+  source            = "../../../modules/region-log-groups"
+  count             = local.r.apse1.enabled ? 1 : 0
+  providers         = { aws = aws.apse1 }
+  names             = local.box_groups.apse1
+  retention_days    = var.log_retention_days
+  alerts_topic_name = var.alerts_topic_name
+}
+
 # --- alarms (home region) -------------------------------------------------------------------------------------
 
 resource "aws_cloudwatch_metric_alarm" "rds_cpu" {

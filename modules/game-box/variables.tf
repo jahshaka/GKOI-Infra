@@ -1,5 +1,5 @@
 variable "key" {
-  description = "The game region code (usw2 / euc1 / use1 / apne1): matchd's `region`, the CMS's labs.game_regions code."
+  description = "The game region code (usw2 / euc1 / use1 / apne1 / apse1): matchd's `region`, the CMS's labs.game_regions code."
   type        = string
 }
 

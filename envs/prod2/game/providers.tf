@@ -35,3 +35,11 @@ provider "aws" {
   allowed_account_ids = [var.account_id]
   default_tags { tags = local.tags }
 }
+
+# Singapore (ap-southeast-1): the apse1 game box (game_regions.apse1, defined OFF; SPEC-MEDIA-SCALING-V1 §9).
+provider "aws" {
+  alias               = "apse1"
+  region              = "ap-southeast-1"
+  allowed_account_ids = [var.account_id]
+  default_tags { tags = local.tags }
+}

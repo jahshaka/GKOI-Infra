@@ -15,12 +15,13 @@ variable "zone_id" {
 }
 
 # =================================================================================================================
-# The regions — ONE ASG (min/max 1 today) per enabled entry. Keys are the engine's live-origin slugs.
+# The regions — ONE ASG (min/max 1 today) per enabled entry. Keys are the region keys (the slug is regionSlug(region)).
 # =================================================================================================================
 
 variable "media_regions" {
   description = <<-EOT
-    Per media region (usw2 / euc1 / use1 / apne1; the key is the live-origin slug = regionSlug(region)):
+    Per media region (usw2 / euc1 / use1 / apne1 / apse1 off). The key names the region's hosts and box id; the
+    live-origin slug is the engine's regionSlug(region), which differs from the key for apne1 (apn1) and apse1 (aps1):
       enabled               create the region's box (ASG, EIP, SGs, role, config, rehearsal records, alarms)
       label                 the region's name in the app (the engine's MEDIA_BOX_INSTANCES `label`)
       rehearsal_stream_host NEW name for RTMPS ingest while the box is proven privately (A record → the EIP, created)
@@ -105,10 +106,26 @@ variable "media_regions" {
       serve_live_names      = true
       manage_live_records   = true
     }
+    # Singapore (SPEC-MEDIA-SCALING-V1 §9, built 2026-12-07; README "Adding Singapore (apse1)"): defined, OFF until the
+    # next prod release — enabled here AND in modules/regions. Path B (the live names from the first boot, as Tokyo).
+    # The KEY is apse1 (these names, the box id); the engine's live-origin slug is regionSlug("ap-southeast-1") = aps1,
+    # so the CloudFront behaviour is /r/aps1/*. Orchestrator ruling 2026-12-07: Singapore keeps aps1; Mumbai
+    # (ap-south-1, also aps1) would get an explicit exception in the engine's liveOrigin.ts + media-bootstrap.sh.
+    apse1 = {
+      enabled               = false
+      label                 = "Singapore"
+      rehearsal_stream_host = "stream-apse1-p2.gkoi.com"
+      rehearsal_origin_host = "origin-live-apse1-p2.gkoi.com"
+      live_stream_host      = "stream-apse1.gkoi.com"
+      live_origin_host      = "origin-live-apse1.gkoi.com"
+      origin_verify_secret  = "gkoi/media/apse1/origin-verify"
+      serve_live_names      = true
+      manage_live_records   = true
+    }
   }
   validation {
-    condition     = alltrue([for k, v in var.media_regions : contains(["usw2", "euc1", "use1", "apne1"], k)])
-    error_message = "media_regions keys are usw2, euc1, use1, apne1 (another region needs its provider + module block first)."
+    condition     = alltrue([for k, v in var.media_regions : contains(["usw2", "euc1", "use1", "apne1", "apse1"], k)])
+    error_message = "media_regions keys are usw2, euc1, use1, apne1, apse1 (another region needs its provider + module block first)."
   }
   validation {
     condition     = alltrue([for v in values(var.media_regions) : v.pool_count >= 1 && v.pool_count <= 5])
@@ -317,7 +334,7 @@ variable "ingest_regional_stream_hosts" {
   type        = map(string)
   default     = { usw2 = "stream-usw2.gkoi.com" }
   validation {
-    condition     = alltrue([for k, h in var.ingest_regional_stream_hosts : contains(["usw2", "euc1", "use1", "apne1"], k) && can(regex("^[a-z0-9-]+\\.gkoi\\.com$", h))])
+    condition     = alltrue([for k, h in var.ingest_regional_stream_hosts : contains(["usw2", "euc1", "use1", "apne1", "apse1"], k) && can(regex("^[a-z0-9-]+\\.gkoi\\.com$", h))])
     error_message = "ingest_regional_stream_hosts: a media region key → a single label under gkoi.com."
   }
 }

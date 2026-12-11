@@ -164,6 +164,16 @@ module "stream_events_apne1" {
   depends_on      = [module.logs_apne1]
 }
 
+module "stream_events_apse1" {
+  source          = "../../../modules/stream-event-filters"
+  count           = local.r.apse1.enabled ? 1 : 0
+  providers       = { aws = aws.apse1 }
+  name_prefix     = "gkoi-prod2-stream-apse1"
+  namespace       = local.stream_ns
+  media_log_group = "/gkoi/prod2/media/apse1/container"
+  depends_on      = [module.logs_apse1]
+}
+
 # --- the dashboard (home region; it reads every region's metrics) -----------------------------------------------
 
 resource "aws_cloudwatch_dashboard" "streaming_event" {

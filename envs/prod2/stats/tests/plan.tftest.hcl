@@ -372,6 +372,25 @@ run "unparked" {
   }
 }
 
+# Singapore (SPEC-MEDIA-SCALING-V1 §9): NOT in the default list (a new MATCHD key secret is created EMPTY, and statd's
+# task would then fail to start until it is filled — media README "Adding Singapore (apse1)"). The release adds it:
+run "singapore_statd_region" {
+  command = apply # the secrets' names are only known after the apply (as in "unparked")
+  variables {
+    stage         = "full"
+    parked        = false
+    statd_regions = ["apne1", "apse1", "euc1", "use1", "usw2"]
+  }
+  assert {
+    condition     = module.stack[0].statd_config.regions.apse1 == "/etc/statd/keys/apse1.key" && contains(keys(output.secrets_to_fill), "gkoi/prod2/stats/MATCHD_KEY_apse1")
+    error_message = "apse1: its own key file + MATCHD_KEY_apse1 (the game stack's stats_key_secret_prefix + key)"
+  }
+  assert {
+    condition     = length(module.stack[0].exec_secrets["statd"]) == 8
+    error_message = "statd: 3 + one per region (five)"
+  }
+}
+
 # --- refusals -----------------------------------------------------------------------------------------------------
 run "bad_stage_refused" {
   command = plan

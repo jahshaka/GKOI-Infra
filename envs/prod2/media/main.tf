@@ -100,6 +100,7 @@ locals {
     length(data.aws_ecr_image.origin_euc1) > 0 ? { euc1 = data.aws_ecr_image.origin_euc1[0].image_digest } : {},
     length(data.aws_ecr_image.origin_use1) > 0 ? { use1 = data.aws_ecr_image.origin_use1[0].image_digest } : {},
     length(data.aws_ecr_image.origin_apne1) > 0 ? { apne1 = data.aws_ecr_image.origin_apne1[0].image_digest } : {},
+    length(data.aws_ecr_image.origin_apse1) > 0 ? { apse1 = data.aws_ecr_image.origin_apse1[0].image_digest } : {},
   )
 
   agent_env = merge({
@@ -290,6 +291,13 @@ data "aws_ecr_image" "origin_apne1" {
   image_tag       = var.media_origin_image_tag
 }
 
+data "aws_ecr_image" "origin_apse1" {
+  count           = var.media_origin_image_override == "" && contains(keys(local.enabled), "apse1") ? 1 : 0
+  provider        = aws.apse1
+  repository_name = var.media_origin_ecr_repo
+  image_tag       = var.media_origin_image_tag
+}
+
 # --- the secrets (EXISTING, us-west-2 — read by ARN; values never enter this state) -----------------------------
 
 data "aws_secretsmanager_secret" "engine" {
@@ -472,6 +480,48 @@ module "box_apne1" {
   auto_host                   = var.ingest_auto_host
   auto_latency_record         = var.ingest_auto_latency_records
   log_prefix                  = local.config.apne1.cw.log_prefix
+  cert_renewal_alarm          = var.cert_renewal_alarms
+}
+
+# Singapore (SPEC-MEDIA-SCALING-V1 §9) — defined, OFF (media_regions.apse1.enabled + modules/regions apse1.enabled).
+# Key apse1 (names, box id); the engine's live-origin slug is aps1 (README "Adding Singapore (apse1)").
+module "box_apse1" {
+  source    = "../../../modules/media-box"
+  count     = contains(keys(local.enabled), "apse1") ? 1 : 0
+  providers = { aws = aws.apse1 }
+
+  key                         = "apse1"
+  region                      = module.regions.all.apse1.region
+  account_id                  = var.account_id
+  is_home                     = false
+  vpc_id                      = local.net.regions.apse1.vpc_id
+  public_subnet_ids           = local.net.regions.apse1.public_subnet_ids
+  home_cidr                   = local.net.home_cidr
+  instance_type               = coalesce(local.enabled.apse1.instance_type, var.default_instance_type)
+  root_volume_gib             = local.enabled.apse1.root_volume_gib
+  ami_ssm_parameter           = var.ami_ssm_parameter
+  min_size                    = local.enabled.apse1.min_size
+  max_size                    = local.enabled.apse1.max_size
+  desired_capacity            = local.enabled.apse1.desired_capacity
+  pool_count                  = local.enabled.apse1.pool_count
+  origin_ingress_cidrs        = local.origin_ingress.apse1
+  origin_open_to_world        = local.enabled.apse1.origin_open_to_world
+  rehearsal_records           = local.rehearsal_records.apse1
+  live_records                = local.live_records.apse1
+  zone_id                     = var.zone_id
+  acme_names                  = local.acme_names.apse1
+  secret_arns                 = local.secret_arns.apse1
+  recordings_buckets          = local.recordings_buckets
+  bundle_object_arns          = local.bundle_object_arns
+  ecr_repositories            = local.ecr_repositories
+  alarm_topic_arn             = try(local.obs.alerts_topic_arns.apse1, null)
+  lifecycle_heartbeat_seconds = var.lifecycle_heartbeat_seconds
+  config                      = local.config.apse1
+  user_data                   = local.user_data.apse1
+  srt_enabled                 = var.ingest_srt
+  auto_host                   = var.ingest_auto_host
+  auto_latency_record         = var.ingest_auto_latency_records
+  log_prefix                  = local.config.apse1.cw.log_prefix
   cert_renewal_alarm          = var.cert_renewal_alarms
 }
 
