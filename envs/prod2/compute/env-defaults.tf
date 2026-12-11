@@ -50,6 +50,8 @@ locals {
   }
 
   default_engine_env = {
+    # Unclean drop of an OBS / stream-key source: wait 120 s before ending (agreed 12-11; was the code default 15 s).
+    EXTERNAL_RECONNECT_GRACE_SEC = "120"
     APP_ENV              = "production"
     LOG_LEVEL            = "info"
     AUTH_MODE            = "gateway"
