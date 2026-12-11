@@ -70,6 +70,11 @@ output "ecs_tasks_security_group_id" {
   value = aws_security_group.ecs_tasks.id
 }
 
+output "product_task_security_group_ids" {
+  description = "Per product (cms, engine, fm): its own task SG. Services carry it beside ecs_tasks; its stores admit only it (SPEC-PROD-NO-CROSSOVER-V1)."
+  value       = { for k, sg in aws_security_group.product_tasks : k => sg.id }
+}
+
 output "peering_ids" {
   value = merge(
     length(module.peer_euc1) > 0 ? { euc1 = module.peer_euc1[0].id } : {},

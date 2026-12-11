@@ -202,3 +202,24 @@ resource "aws_vpc_security_group_egress_rule" "ecs_tasks_all" {
   ip_protocol       = "-1"
   cidr_ipv4         = "0.0.0.0/0"
 }
+
+# --- one task SG per product (SPEC-PROD-NO-CROSSOVER-V1 B1) ----------------------------------------------------
+# Each app service carries [ecs_tasks (kept for the ALB rules), its product SG]; a product's own stores admit ONLY
+# its product SG, so no product reaches another's database or Valkey. No ingress here: the ALB rules stay on
+# ecs_tasks. Egress is open, as ecs_tasks_all.
+
+resource "aws_security_group" "product_tasks" {
+  for_each    = toset(["cms", "engine", "fm"])
+  name        = "gkoi-prod2-tasks-${each.key}"
+  description = "The ${each.key} ECS tasks own SG: only the ${each.key} data stores admit it. No ingress (ALB rules stay on gkoi-prod2-ecs-tasks)."
+  vpc_id      = module.vpc_usw2.vpc_id
+  tags        = { Name = "gkoi-prod2-tasks-${each.key}" }
+}
+
+resource "aws_vpc_security_group_egress_rule" "product_tasks_all" {
+  for_each          = aws_security_group.product_tasks
+  security_group_id = each.value.id
+  description       = "All egress (NAT, endpoints, own data stores, peered regions)"
+  ip_protocol       = "-1"
+  cidr_ipv4         = "0.0.0.0/0"
+}
