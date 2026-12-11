@@ -25,9 +25,13 @@ output "shape" {
     db_snapshot_identifier = aws_db_instance.this.snapshot_identifier
     db_multi_az            = aws_db_instance.this.multi_az
     db_instance_class      = aws_db_instance.this.instance_class
+    db_deletion_protection = aws_db_instance.this.deletion_protection
+    db_skip_final_snapshot = aws_db_instance.this.skip_final_snapshot
+    db_final_snapshot_id   = aws_db_instance.this.final_snapshot_identifier
     pg_ingress_sg_ids      = sort([for r in aws_vpc_security_group_ingress_rule.pg : r.referenced_security_group_id])
     valkey = var.valkey ? {
       snapshot_name              = aws_elasticache_replication_group.this[0].snapshot_name
+      secret_recovery_days       = aws_secretsmanager_secret.valkey[0].recovery_window_in_days
       num_cache_clusters         = aws_elasticache_replication_group.this[0].num_cache_clusters
       automatic_failover_enabled = aws_elasticache_replication_group.this[0].automatic_failover_enabled
       multi_az_enabled           = aws_elasticache_replication_group.this[0].multi_az_enabled

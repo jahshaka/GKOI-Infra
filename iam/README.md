@@ -57,33 +57,40 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
   `/gkoi/prod2/ecs/db-restore`. **The same risk as the stats bootstrap below, and larger:** a RunTask caller may override a
   container's command, and these execution roles inject the OLD RDS master, each product's NEW master, the app
   passwords and both Valkey URLs (with their auth tokens); with the log read, the holder of this policy can read all of
-  them. The spec (section 6.1) has the operator attach it before the rehearsal; whether it stays attached after the
-  window (section 6.3) is the operator's call, not decided in the spec. Not validated with Access Analyzer (no AWS
-  call when written). Attach it AFTER `envs/prod2/db-restore` is applied:
+  them. **Agreed 12-11: attached for the rehearsal (spec 6.2) and the release window (spec 6.3) ONLY, and detached
+  right after each**; it is never left attached between them or after the window. Not validated with Access Analyzer
+  (no AWS call when written). Attach it AFTER `envs/prod2/db-restore` is applied, at the start of the rehearsal or the
+  window:
 
 ```bash
 aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-db-split \
   --policy-document file://iam/gkoi-orchestrator-db-split.json
 # check from the dev box (prints the run config JSON, no AccessDenied):
 gkoi-aws ssm get-parameter --name /gkoi/prod2/db-restore/run-config --query Parameter.Value --output text
-# to detach it, if that is decided:
+# detach right after the rehearsal, and again right after the window:
 aws iam delete-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-db-split
+# then check the name is ABSENT. These are INLINE policies: list-attached-role-policies never shows them.
+aws iam list-role-policies --role-name gkoi-orchestrator
 ```
 
-- `gkoi-orchestrator-stats-bootstrap.json` — **not attached; attaching it would let its holder read the RDS master
-  password via RunTask overrides plus the log; only for a future orchestrator-run bootstrap, after that risk is
-  accepted.** (A RunTask caller may override the container's command — e.g. to print `PGPASSWORD`, which the task's
+- `gkoi-orchestrator-stats-bootstrap.json` — **window-only (agreed 12-11, as db-split above): attached for the
+  rehearsal and the release window ONLY, detached right after each.** Attached, it lets its holder read the RDS master
+  password via RunTask overrides plus the log. (A RunTask caller may override the container's command — e.g. to print `PGPASSWORD`, which the task's
   execution role injects from the RDS-managed master secret — and this policy also grants reading the task's log.) The
   stats stack's ONE-OFF database bootstrap (`envs/prod2/stats/README.md` "Apply order" step 5) is run by the OPERATOR's
   own AWS user (PowerUserAccess + the /gkoi/ roles), as the apply is. What the file would grant: `ssm:GetParameter` on
   `/gkoi/prod2/stats/db-bootstrap-run-config`; `ecs:RunTask` on the `gkoi-prod2-stats-db-bootstrap` family only, only in
   cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-stats-db-bootstrap` only (the task has NO task role),
   only to ECS tasks; `ecs:DescribeTasks` in that cluster (the exit code); `logs:GetLogEvents` on
-  `/gkoi/prod2/ecs/stats-db-bootstrap`. Should that risk ever be accepted:
+  `/gkoi/prod2/ecs/stats-db-bootstrap`. At the start of the rehearsal or the window:
 
 ```bash
 aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-stats-bootstrap \
   --policy-document file://iam/gkoi-orchestrator-stats-bootstrap.json
 # check from the dev box (prints the run config JSON, no AccessDenied):
 gkoi-aws ssm get-parameter --name /gkoi/prod2/stats/db-bootstrap-run-config --query Parameter.Value --output text
+# detach right after the rehearsal, and again right after the window:
+aws iam delete-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-stats-bootstrap
+# then check the name is ABSENT. These are INLINE policies: list-attached-role-policies never shows them.
+aws iam list-role-policies --role-name gkoi-orchestrator
 ```

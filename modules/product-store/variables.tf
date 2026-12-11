@@ -40,6 +40,18 @@ variable "managed_master" {
   default     = true
 }
 
+variable "deletion_protection" {
+  description = "RDS deletion protection. true for every store; false only to remove one (the trial, spec 6.2 step 7), in its own apply first."
+  type        = bool
+  default     = true
+}
+
+variable "skip_final_snapshot" {
+  description = "true = no final snapshot on removal (the trial only: it is not an archive, and a fixed name would collide on a second rehearsal). Products keep gkoi-prod2-pg-<name>-final."
+  type        = bool
+  default     = false
+}
+
 variable "instance_class" {
   type = string
 }
@@ -131,5 +143,6 @@ variable "notification_topic_arn" {
 }
 
 variable "secret_recovery_days" {
-  type = number
+  description = "Recovery window of the gkoi/prod2/<name>/valkey secret on removal. 0 = deleted at once (the trial only, so a second rehearsal can re-create the name)."
+  type        = number
 }

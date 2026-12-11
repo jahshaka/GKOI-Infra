@@ -4,16 +4,20 @@
 # app's own ioredis. A product's NEW Valkey is a snapshot restore of the old shared node, so it holds every product's
 # db number (engine 0, fm 1, cms 2). By MODE (a RunTask override; the task definition sets none, so a bare run does
 # nothing):
-#   check-old  on OLD_URL: DBSIZE of db 0, 1, 2; when OWN_DB is 0 (the engine) also whether engine:golive:start-mode
-#              exists in db 0 (a 0/1 count, never its value). Read-only.
+#   check-old  on OLD_URL: the key count of EVERY db that INFO keyspace lists (db 0, 1, 2 always shown, 0 when absent;
+#              any other db that holds keys is shown and flagged UNEXPECTED); when OWN_DB is 0 (the engine) also
+#              whether engine:golive:start-mode exists in db 0 (a 0/1 count, never its value). Read-only.
 #   check-new  the same on NEW_URL.
-#   flush      on NEW_URL only (refused when its host:port equals OLD_URL's): FLUSHDB on the two db numbers that are
-#              not OWN_DB, then the check-new output. Exit 0 only when both foreign DBSIZE are 0.
+#   flush      on NEW_URL only (refused when its host:port equals OLD_URL's). Reads INFO keyspace first and REFUSES,
+#              before touching anything, when a db other than 0, 1, 2 holds keys (exit 4: nobody owns it; a person
+#              decides). Then FLUSHDB on the two db numbers that are not OWN_DB, then the check-new output. Exit 0 only
+#              when INFO keyspace afterwards shows keys in OWN_DB alone (or nowhere); any other db with keys = exit 5.
 # Environment: MODE, OWN_DB (0, 1 or 2), PRODUCT (a label for the log); secrets OLD_URL, NEW_URL (rediss://:<token>@
 #   host:port, no db number; gkoi/prod2/valkey url and gkoi/prod2/<product>/valkey url).
 # Never prints a URL, a token, a key's value or a key name other than engine:golive:start-mode: numbers and host names
 # only. The URLs reach node through its environment, never its argv.
-# Exit: 0 ok · 2 bad input · 3 unreachable / auth refused · 5 a foreign db is not empty after the flush ·
+# Exit: 0 ok · 2 bad input · 3 unreachable / auth refused · 4 flush refused: a db outside 0-2 holds keys ·
+#   5 a db other than OWN_DB holds keys after the flush ·
 #   6 ioredis does not resolve from this image's working directory.
 set -eu
 
@@ -49,15 +53,28 @@ if (mode === "flush") {
   const old = parse("OLD_URL");
   if (old.host === target.host && old.port === target.port) die(2, "NEW_URL points at the OLD node (" + old.host + "): flush runs on a NEW node only");
 }
-const sizes = async (c) => {
-  const out = {};
-  for (const db of [0, 1, 2]) { await c.select(db); out[db] = await c.dbsize(); }
-  if (own === 0) { await c.select(0); out.startMode = await c.exists("engine:golive:start-mode"); }
+// INFO keyspace lists every db that holds keys ("db<n>:keys=<k>,expires=..."); an absent db holds none.
+const keyspace = async (c) => {
+  const out = new Map();
+  for (const line of String(await c.info("keyspace")).split(/\r?\n/)) {
+    const m = /^db(\d+):keys=(\d+)/.exec(line);
+    if (m) out.set(Number(m[1]), Number(m[2]));
+  }
+  for (const db of [0, 1, 2]) if (!out.has(db)) out.set(db, 0);
   return out;
 };
+const sizes = async (c) => {
+  const ks = await keyspace(c);
+  let startMode = null;
+  if (own === 0) { await c.select(0); startMode = await c.exists("engine:golive:start-mode"); }
+  return { ks, startMode };
+};
+const unexpected = (s) => [...s.ks].filter(([db, n]) => db > 2 && n > 0).map(([db]) => db);
 const show = (side, s) => {
-  say(side + " " + target.host + ":" + target.port + " DBSIZE db0=" + s[0] + " db1=" + s[1] + " db2=" + s[2] +
+  const dbs = [...s.ks.keys()].sort((a, b) => a - b);
+  say(side + " " + target.host + ":" + target.port + " keyspace " + dbs.map((d) => "db" + d + "=" + s.ks.get(d)).join(" ") +
       (own === 0 ? " engine:golive:start-mode exists=" + s.startMode : ""));
+  for (const d of unexpected(s)) say("UNEXPECTED db" + d + " holds " + s.ks.get(d) + " keys (no product owns it)");
 };
 (async () => {
   const c = new Redis(target.url, { lazyConnect: true, connectTimeout: 10000, maxRetriesPerRequest: 1,
@@ -70,6 +87,10 @@ const show = (side, s) => {
       show(mode === "check-old" ? "OLD" : "NEW", await sizes(c));
       say("CHECK_OK");
     } else {
+      const before = await sizes(c);
+      show("NEW before", before);
+      const odd = unexpected(before);
+      if (odd.length) die(4, "refusing to flush: db " + odd.join(", ") + " hold keys outside 0-2; nothing was flushed");
       for (const db of [0, 1, 2]) {
         if (db === own) continue;
         await c.select(db);
@@ -78,9 +99,9 @@ const show = (side, s) => {
       }
       const s = await sizes(c);
       show("NEW", s);
-      const foreign = [0, 1, 2].filter((d) => d !== own);
-      if (foreign.some((d) => s[d] !== 0)) die(5, "a foreign db is not empty after FLUSHDB");
-      say("FLUSH_OK own db" + own + " kept (" + s[own] + " keys)");
+      const left = [...s.ks].filter(([db, n]) => db !== own && n > 0).map(([db]) => db);
+      if (left.length) die(5, "db " + left.join(", ") + " still hold keys after the flush; only db" + own + " may");
+      say("FLUSH_OK own db" + own + " kept (" + s.ks.get(own) + " keys); no other db holds keys");
     }
   } catch (e) {
     die(3, "a command failed on " + target.host + " (" + (e.code || e.name) + ": " + String(e.message || "").slice(0, 200) + ")");

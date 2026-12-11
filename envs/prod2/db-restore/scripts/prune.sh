@@ -6,7 +6,7 @@
 #   fingerprint-old  on PGHOST_OLD as the OLD master: KEEP_DB's 10 largest tables, "FP <schema.table> <rows>" sorted by
 #                    name. Read-only.
 #   fingerprint-new  the same on PGHOST_NEW (as the NEW master when set). The window compares the two outputs.
-#   prune            on PGHOST_NEW only (refused when it equals PGHOST_OLD): DROP DATABASE ... WITH (FORCE) for every
+#   prune            on PGHOST_NEW only (the host guard below): DROP DATABASE ... WITH (FORCE) for every
 #                    database outside {KEEP_DB, postgres, rdsadmin, template0, template1}; then DROP ROLE for the other
 #                    app roles among cms, mikaido_app, filemanager_app, stats_app. Never REASSIGN, never anything
 #                    outside these lists. A refused DROP is printed and the run exits non-zero. Then the identity
@@ -16,11 +16,16 @@
 #   login-check      KEEP_ROLE signs in to KEEP_DB on PGHOST_NEW with APP_PASSWORD (as restore.sh step 5).
 #   reach            for each host:port in REACH_TARGETS, a 5 s TCP probe (busybox nc -z): "<host>:<port> OPEN" or
 #                    "BLOCKED". Exit 0 only when the OPEN set equals EXPECT_OPEN. Needs no credential.
+# The prune's host guard (it drops databases, so a string compare of the two hosts is not enough): PGHOST_NEW must
+#   start with "gkoi-prod2-pg-${PRODUCT}." (that product's own instance endpoint), must not start with the OLD shared
+#   instance's identifier "gkoi-prod2-pg.", and must differ from PGHOST_OLD. PRUNE_TEST_ALLOW_LOCAL=1 relaxes ONLY the
+#   two prefix rules, for the local proof against a container; Terraform never sets it (the tests assert that).
 # The master on the NEW host is NEW_MASTER_USER / NEW_MASTER_PASSWORD when set, else OLD_MASTER_* (a restored copy
 # keeps the snapshot's master password until RDS manages a new one, spec section 4).
-# Environment: MODE, PGHOST_OLD, PGHOST_NEW, PGPORT (the new instance), PGPORT_OLD (default PGPORT), PGSSLMODE,
-#   KEEP_DB, KEEP_ROLE; secrets OLD_MASTER_USER, OLD_MASTER_PASSWORD, [NEW_MASTER_USER, NEW_MASTER_PASSWORD],
-#   APP_PASSWORD; EXPECT_EXTRA_ROLES (space separated; empty on prod, the local proof only); REACH_TARGETS, EXPECT_OPEN.
+# Environment: MODE, PRODUCT (cms, engine, fm, stats, trial; required by prune), PGHOST_OLD, PGHOST_NEW, PGPORT (the
+#   new instance), PGPORT_OLD (default PGPORT), PGSSLMODE, KEEP_DB, KEEP_ROLE; secrets OLD_MASTER_USER,
+#   OLD_MASTER_PASSWORD, [NEW_MASTER_USER, NEW_MASTER_PASSWORD], APP_PASSWORD; EXPECT_EXTRA_ROLES (space separated; empty on prod, the local proof only); REACH_TARGETS, EXPECT_OPEN;
+#   PRUNE_TEST_ALLOW_LOCAL (the local proof only, see above).
 # Never prints a secret: passwords travel in the environment of each psql call only, never on an argv.
 # Exit: 0 ok · 2 bad input · 3 host unreachable / sign-in refused · 4 a DROP was refused · 5 the identity check failed ·
 #   7 KEEP_ROLE cannot sign in · 8 the reach set differs from EXPECT_OPEN.
@@ -103,11 +108,29 @@ SQL
   say "FINGERPRINT_OK side=$1 db=$KEEP_DB tables=$(printf '%s\n' "$out" | sed '/^$/d' | wc -l | tr -d ' ')"
 }
 
+# Refuses (exit 2) unless PGHOST_NEW is this product's own NEW instance (see the header). Runs before any connection.
+guard_new_host() {
+  case "${PRODUCT:-}" in cms | engine | fm | stats | trial) ;; *) die 2 "PRODUCT must be cms, engine, fm, stats or trial (got '${PRODUCT:-}')" ;; esac
+  new_lc="$(printf '%s' "$PGHOST_NEW" | tr '[:upper:]' '[:lower:]')"
+  old_lc="$(printf '%s' "$PGHOST_OLD" | tr '[:upper:]' '[:lower:]')"
+  [ "$new_lc" != "$old_lc" ] || die 2 "PGHOST_NEW equals PGHOST_OLD: prune runs on a NEW instance only"
+  if [ "${PRUNE_TEST_ALLOW_LOCAL:-}" = 1 ]; then
+    say "PRUNE_TEST_ALLOW_LOCAL=1: the host prefix rules are OFF (local proof only; never set on prod)"
+    return 0
+  fi
+  case "$new_lc" in
+    gkoi-prod2-pg.*) die 2 "PGHOST_NEW '$PGHOST_NEW' is the OLD shared instance (gkoi-prod2-pg.): refusing" ;;
+    "gkoi-prod2-pg-$PRODUCT".*) ;;
+    *) die 2 "PGHOST_NEW '$PGHOST_NEW' is not the $PRODUCT instance (it must start with gkoi-prod2-pg-$PRODUCT.): refusing" ;;
+  esac
+  return 0
+}
+
 prune() {
   need_keep
   [ -n "${PGHOST_OLD:-}" ] || die 2 "PGHOST_OLD is not set (needed to refuse a prune of the old instance)"
   side new
-  [ "$PGHOST_NEW" != "$PGHOST_OLD" ] || die 2 "PGHOST_NEW equals PGHOST_OLD: prune runs on a NEW instance only"
+  guard_new_host
   reach_pg
   me="$(q -d postgres -c 'SELECT current_user')"
   [ "$me" != "$KEEP_ROLE" ] || die 2 "the master is $KEEP_ROLE: refusing"

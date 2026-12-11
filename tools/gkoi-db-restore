@@ -17,8 +17,9 @@
 # Exit: the restore container's exit code (0 = RESTORE_OK; restore.sh/fetch.sh list the others), 1 on a tool error.
 # The task's log carries no secret; it is printed as is.
 set -euo pipefail
+# shellcheck disable=SC2034 # read by say/die in lib/gkoi-tools.sh
 GKOI_TOOL=gkoi-db-restore
-# shellcheck source=lib/gkoi-tools.sh
+# shellcheck source=lib/gkoi-tools.sh disable=SC1091 # resolved at run time from the script folder
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
 
 usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }

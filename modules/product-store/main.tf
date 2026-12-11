@@ -129,9 +129,11 @@ resource "aws_db_instance" "this" {
   auto_minor_version_upgrade = true
   apply_immediately          = false
 
-  deletion_protection       = true
-  skip_final_snapshot       = false
-  final_snapshot_identifier = "${local.db_id}-final"
+  # On for every store; the rehearsal turns it off for trial in one apply before removing it (spec 6.2 step 7).
+  deletion_protection = var.deletion_protection
+  # A product keeps its final snapshot on removal; trial skips it, so a second rehearsal never collides on the name.
+  skip_final_snapshot       = var.skip_final_snapshot
+  final_snapshot_identifier = var.skip_final_snapshot ? null : "${local.db_id}-final"
 
   enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
 

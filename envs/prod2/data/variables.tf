@@ -125,7 +125,11 @@ variable "products" {
     is RESTORED: snapshot_identifier (RDS) is required, and valkey_snapshot_name too for cms, engine, fm and trial.
     Both are ignored after creation. Sizes are fixed in main.tf (D1 = A2: db.t4g.small Multi-AZ, cache.t4g.small
     with one replica); stats gets no Valkey. admit = the product task SG key (cms, engine, fm) or "none"; null = the
-    product own (stats: none, trial: fm). allocated_storage must be at least the snapshot source storage.
+    product own (stats: none, trial: fm); admit may name only that own key or "none", never another product.
+    allocated_storage must be at least the snapshot source storage. Snapshot names must be the split's or the
+    rehearsal's: gkoi-prod2-pg-(final-split|trial)-* and gkoi-prod2-valkey-(final-split|trial)-*.
+    deletion_protection (default true): set false in its own apply before a store is removed (spec 6.2 step 7, the
+    trial), then remove the entry.
   EOT
   type = map(object({
     create               = optional(bool, false)
@@ -134,6 +138,7 @@ variable "products" {
     managed_master       = optional(bool, true)
     allocated_storage    = optional(number, 20)
     admit                = optional(string)
+    deletion_protection  = optional(bool, true)
   }))
   default = {
     cms    = {}
@@ -147,9 +152,26 @@ variable "products" {
     condition     = alltrue([for k in keys(var.products) : contains(["cms", "engine", "fm", "stats", "trial"], k)])
     error_message = "products keys are cms, engine, fm, stats and trial only."
   }
+  # admit can only narrow a store (none), never wire it to ANOTHER product's tasks: the key's own default or none.
+  # The defaults repeat local.product_admit_default in main.tf (a validation cannot read a local).
   validation {
-    condition     = alltrue([for p in values(var.products) : p.admit == null || contains(["cms", "engine", "fm", "none"], coalesce(p.admit, "none"))])
-    error_message = "products[*].admit is cms, engine, fm, none or null."
+    condition = alltrue([
+      for k, p in var.products : p.admit == null || p.admit == "none" || p.admit == lookup({ cms = "cms", engine = "engine", fm = "fm", stats = "none", trial = "fm" }, k, "none")
+    ])
+    error_message = "products[*].admit is null, \"none\" or the key's own product SG (cms: cms, engine: engine, fm: fm, trial: fm; stats: none only). A store never admits another product's tasks."
+  }
+  # Only the split's and the rehearsal's snapshots (spec 6.2 step 1, 6.3): never a stray or another stack's.
+  validation {
+    condition = alltrue([
+      for p in values(var.products) : p.snapshot_identifier == null || can(regex("^gkoi-prod2-pg-(final-split|trial)-", coalesce(p.snapshot_identifier, "-")))
+    ])
+    error_message = "products[*].snapshot_identifier must start gkoi-prod2-pg-final-split- or gkoi-prod2-pg-trial-."
+  }
+  validation {
+    condition = alltrue([
+      for p in values(var.products) : p.valkey_snapshot_name == null || can(regex("^gkoi-prod2-valkey-(final-split|trial)-", coalesce(p.valkey_snapshot_name, "-")))
+    ])
+    error_message = "products[*].valkey_snapshot_name must start gkoi-prod2-valkey-final-split- or gkoi-prod2-valkey-trial-."
   }
   # A store is never created empty (the module repeats this as a precondition on each resource).
   validation {

@@ -290,6 +290,12 @@ run "stats_store_shared_home" {
     })
     error_message = "the prune env: ${jsonencode(module.stack[0].no_crossover.prune.container.environment)}"
   }
+  # SF1: prune.sh's host guard passes for this task (PRODUCT stats, gkoi-prod2-pg-stats.) and its local-only test
+  # switch is never set by Terraform.
+  assert {
+    condition     = !contains([for e in module.stack[0].no_crossover.prune.container.environment : e.name], "PRUNE_TEST_ALLOW_LOCAL") && strcontains(module.stack[0].no_crossover.prune.container.command[0], "guard_new_host")
+    error_message = "the stats prune runs the guarded prune.sh and never sets PRUNE_TEST_ALLOW_LOCAL"
+  }
   assert {
     condition = jsonencode({ for s in module.stack[0].no_crossover.prune.container.secrets : s.name => s.valueFrom }) == jsonencode({
       APP_PASSWORD        = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"

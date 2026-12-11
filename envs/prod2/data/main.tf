@@ -385,8 +385,11 @@ module "store" {
 
   admit_sg_ids = local.product_admit[each.key] == "none" ? [] : [local.net.product_task_security_group_ids[local.product_admit[each.key]]]
 
-  snapshot_identifier   = each.value.snapshot_identifier
-  managed_master        = each.value.managed_master
+  snapshot_identifier = each.value.snapshot_identifier
+  managed_master      = each.value.managed_master
+  deletion_protection = each.value.deletion_protection
+  # trial is the rehearsal copy: no final snapshot (not an archive; a fixed name would collide on a re-run).
+  skip_final_snapshot   = each.key == "trial"
   instance_class        = "db.t4g.small"
   allocated_storage     = each.value.allocated_storage
   max_allocated_storage = var.db_max_allocated_storage
@@ -409,5 +412,6 @@ module "store" {
   valkey_peer_sg_ids     = []
   notification_topic_arn = local.any_valkey_on ? data.aws_sns_topic.alerts[0].arn : null
 
-  secret_recovery_days = var.secret_recovery_days
+  # trial's Valkey secret is deleted at once on removal, so a second rehearsal can re-create gkoi/prod2/trial/valkey.
+  secret_recovery_days = each.key == "trial" ? 0 : var.secret_recovery_days
 }

@@ -213,6 +213,25 @@ run "fm_and_trial" {
     condition     = alltrue([for t in concat(values(aws_ecs_task_definition.prune), values(aws_ecs_task_definition.flush)) : t.task_role_arn == null])
     error_message = "the prune / flush tasks have no task role (the scripts make no AWS call)"
   }
+  # SF1: the prune guard's test switch is never set by Terraform, and every PGHOST_NEW passes the guard
+  # (PRODUCT = the key, host starts gkoi-prod2-pg-<key>.); EXPECT_EXTRA_ROLES (local proof only) is never set either.
+  assert {
+    condition = alltrue(flatten([for t in concat(values(aws_ecs_task_definition.prune), values(aws_ecs_task_definition.flush)) : [
+      for e in jsondecode(t.container_definitions)[0].environment : !contains(["PRUNE_TEST_ALLOW_LOCAL", "EXPECT_EXTRA_ROLES"], e.name)
+    ]]))
+    error_message = "no prune / flush task sets PRUNE_TEST_ALLOW_LOCAL or EXPECT_EXTRA_ROLES"
+  }
+  assert {
+    condition = alltrue([for k, t in aws_ecs_task_definition.prune :
+      { for e in jsondecode(t.container_definitions)[0].environment : e.name => e.value }["PRODUCT"] == k &&
+      startswith({ for e in jsondecode(t.container_definitions)[0].environment : e.name => e.value }["PGHOST_NEW"], "gkoi-prod2-pg-${k}.")
+    ])
+    error_message = "each prune task's PRODUCT is its key and its PGHOST_NEW starts gkoi-prod2-pg-<key>. (prune.sh refuses anything else)"
+  }
+  assert {
+    condition     = alltrue([for t in values(aws_ecs_task_definition.prune) : strcontains(jsondecode(t.container_definitions)[0].command[0], "guard_new_host") && strcontains(jsondecode(t.container_definitions)[0].command[0], "gkoi-prod2-pg-$PRODUCT")])
+    error_message = "the prune command is the guarded prune.sh"
+  }
 }
 
 # --- engine + cms: own DB numbers, own images, own roles ---------------------------------------------------------
@@ -259,6 +278,25 @@ run "engine_and_cms" {
   assert {
     condition     = length(regexall("fm|filemanager|stats|trial", aws_iam_role_policy.split_exec["engine"].policy)) == 0 && length(regexall("engine|mikaido|fm/|filemanager|stats|trial", aws_iam_role_policy.split_exec["cms"].policy)) == 0
     error_message = "the engine and cms exec roles name no other product's resource"
+  }
+  # SF1: the prune guard's test switch is never set by Terraform, and every PGHOST_NEW passes the guard
+  # (PRODUCT = the key, host starts gkoi-prod2-pg-<key>.); EXPECT_EXTRA_ROLES (local proof only) is never set either.
+  assert {
+    condition = alltrue(flatten([for t in concat(values(aws_ecs_task_definition.prune), values(aws_ecs_task_definition.flush)) : [
+      for e in jsondecode(t.container_definitions)[0].environment : !contains(["PRUNE_TEST_ALLOW_LOCAL", "EXPECT_EXTRA_ROLES"], e.name)
+    ]]))
+    error_message = "no prune / flush task sets PRUNE_TEST_ALLOW_LOCAL or EXPECT_EXTRA_ROLES"
+  }
+  assert {
+    condition = alltrue([for k, t in aws_ecs_task_definition.prune :
+      { for e in jsondecode(t.container_definitions)[0].environment : e.name => e.value }["PRODUCT"] == k &&
+      startswith({ for e in jsondecode(t.container_definitions)[0].environment : e.name => e.value }["PGHOST_NEW"], "gkoi-prod2-pg-${k}.")
+    ])
+    error_message = "each prune task's PRODUCT is its key and its PGHOST_NEW starts gkoi-prod2-pg-<key>. (prune.sh refuses anything else)"
+  }
+  assert {
+    condition     = alltrue([for t in values(aws_ecs_task_definition.prune) : strcontains(jsondecode(t.container_definitions)[0].command[0], "guard_new_host") && strcontains(jsondecode(t.container_definitions)[0].command[0], "gkoi-prod2-pg-$PRODUCT")])
+    error_message = "the prune command is the guarded prune.sh"
   }
 }
 
