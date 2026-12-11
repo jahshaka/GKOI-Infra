@@ -51,6 +51,20 @@ locals {
   pw_secret_arn = { for app, a in var.apps : app => local.compute.secrets_to_fill[a.pw_secret] }
 
   image = "${local.repos["ci-postgres"]}@${data.aws_ecr_image.postgres.image_digest}"
+
+  # SPEC-PROD-NO-CROSSOVER-V1 B5a: each app's task reaches ITS OWN Postgres, from ITS OWN network. Both come from
+  # compute (B3): app_db = the host + port the app's services use as applied (db_home: shared or own), and
+  # run_task_network_by_app = [shared tasks SG, the app's product SG]. Compute has those outputs only once it is
+  # applied with B3; until then each app gets exactly what compute gives every service today (the shared endpoint,
+  # the shared SG). B8 removes these two fallbacks with the db_home switch (rule 10).
+  app_db = { for app in keys(var.apps) : app => try(
+    local.compute.app_db[app],
+    { host = local.data.db_endpoint, port = local.data.db_port },
+  ) }
+  app_network = { for app in keys(var.apps) : app => try(
+    local.compute.run_task_network_by_app[app],
+    local.compute.run_task_network,
+  ) }
 }
 
 data "aws_ecr_image" "postgres" {
@@ -143,8 +157,8 @@ resource "aws_ecs_task_definition" "psql" {
     entryPoint = ["/bin/sh", "-c"]
     command    = [file("${path.module}/scripts/psql.sh")]
     environment = [for k, v in {
-      PGHOST       = local.data.db_endpoint
-      PGPORT       = tostring(local.data.db_port)
+      PGHOST       = local.app_db[each.key].host
+      PGPORT       = tostring(local.app_db[each.key].port)
       PGDATABASE   = each.value.db
       PGUSER       = each.value.role
       PGSSLMODE    = "require" # rds.force_ssl=1; verify-full needs the RDS CA bundle (as compute: README "TLS to RDS")
@@ -172,15 +186,19 @@ resource "aws_ecs_task_definition" "psql" {
   tags = { Name = "gkoi-prod2-ops-psql-${each.key}", service = "ops-psql" }
 }
 
-# What prod-psql.sh needs to start a task (no secret in it).
+# What prod-psql.sh needs to start a task (no secret in it). networks.<app> is that app's own run-task network
+# (B5a); the single top-level subnets / securityGroups pair it replaces is removed, not kept beside it (rule 10).
 resource "aws_ssm_parameter" "run_config" {
   name = "/gkoi/prod2/ops/psql-run-config"
   type = "String"
   value = jsonencode({
-    cluster        = local.compute.cluster_name
-    log_group      = aws_cloudwatch_log_group.psql.name
-    families       = { for k, t in aws_ecs_task_definition.psql : k => t.family }
-    subnets        = local.compute.run_task_network.subnets
-    securityGroups = local.compute.run_task_network.securityGroups
+    cluster   = local.compute.cluster_name
+    log_group = aws_cloudwatch_log_group.psql.name
+    families  = { for k, t in aws_ecs_task_definition.psql : k => t.family }
+    networks = { for k in keys(aws_ecs_task_definition.psql) : k => {
+      subnets        = local.app_network[k].subnets
+      securityGroups = local.app_network[k].securityGroups
+      assignPublicIp = "DISABLED"
+    } }
   })
 }

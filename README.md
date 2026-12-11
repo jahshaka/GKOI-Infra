@@ -428,10 +428,13 @@ aws secretsmanager put-secret-value --secret-id gkoi/prod2/engine/VAULT_MASTER_K
 (from a file you delete afterwards, never on a command line that lands in shell history). One value shared by two apps is
 ONE secret: the CMS's `GATEWAY_SHARED_SECRET` IS `engine/GATEWAY_SHARED_SECRET`, its `FILES_SHARED_SECRET` IS
 `fm/GATEWAY_SHARED_SECRET`. The engine's and the FM's `POSTGRES_PASSWORD` read their `POSTGRES_APP_PASSWORD` (their
-schemas require the admin pair, and the RDS master never reaches a task — it stays RDS-managed). The three Redis URLs are
-the data stack's Valkey (`gkoi/prod2/valkey`, key `url`) with a database number each — `engine/REDIS_URL` …`:6379/0`,
-`fm/REDIS_URL` …`:6379/1`, `cms/RATE_LIMIT_REDIS_URL` …`:6379/2` (`rediss://`, TLS) — so a Valkey auth-token rotation updates
-all three. The engine edge reads the existing `gkoi/edge/live-origin` (the ALB's lock reads the same one).
+schemas require the admin pair, and the RDS master never reaches a task — it stays RDS-managed). Each product's Redis URL
+is ITS OWN Valkey (SPEC-PROD-NO-CROSSOVER-V1): the data stack's `gkoi/prod2/<p>/valkey` (key `url`) plus that product's
+database number — `engine/REDIS_URL` = `gkoi/prod2/engine/valkey` …`:6379/0`, `fm/REDIS_URL` = `gkoi/prod2/fm/valkey`
+…`:6379/1`, `cms/RATE_LIMIT_REDIS_URL` = `gkoi/prod2/cms/valkey` …`:6379/2` (`rediss://`, TLS). A Valkey auth-token
+rotation is per product: it changes only that product's URL secret. Until B8, the shared `gkoi/prod2/valkey` (the old
+node all three used before the switch) is the rollback target only. The engine edge reads the existing
+`gkoi/edge/live-origin` (the ALB's lock reads the same one).
 
 Per app: `cms` DB_PASSWORD, AUTH_ENCRYPTION_KEY, APP_API_SECRET, LABS_SUB_KEY, COMMERCE_PAYOUT_KEY, RATE_LIMIT_REDIS_URL,
 SMTP_PASS · `engine` POSTGRES_APP_PASSWORD, REDIS_URL, SESSION_COOKIE_SECRET, VAULT_MASTER_KEY, GATEWAY_SHARED_SECRET,
@@ -451,11 +454,13 @@ servers were retired on 2026-11-17).
 ### Migrate, then update
 
 Migrators run as ONE one-off task BEFORE the service update, never inside every task (the engine and FM migrators take no
-lock). Same image and env as the service:
+lock). Same image and env as the service, and that app's OWN network — compute's `run_task_network_by_app.<app>`
+(`cms-migrate` → `cms`, `engine-migrate` → `engine`, `fm-migrate` → `fm`): the shared tasks SG plus the app's product SG,
+without which the migrator cannot reach the app's own instance once `db_home.<app> = "own"` (SPEC-PROD-NO-CROSSOVER-V1):
 
 ```
 aws ecs run-task --cluster gkoi-prod2 --launch-type FARGATE --task-definition gkoi-prod2-engine-migrate \
-  --network-configuration 'awsvpcConfiguration={subnets=[…],securityGroups=[…],assignPublicIp=DISABLED}'   # output run_task_network
+  --network-configuration 'awsvpcConfiguration={subnets=[…],securityGroups=[…],assignPublicIp=DISABLED}'   # output run_task_network_by_app.engine
 aws ecs wait tasks-stopped …; check the container's exitCode = 0 (and its log /gkoi/prod2/ecs/engine-migrate)
 # then: compute apply with the new release (the service rolls, surging to 2)
 ```

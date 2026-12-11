@@ -6,7 +6,7 @@ reach it through ONE one-off Fargate task per call:
 
 ```
 prod-psql.sh <cms|engine|fm> [--write] [-F SEP] [-c SQL | -f FILE | < stdin]
-  ssm get-parameter /gkoi/prod2/ops/psql-run-config      cluster, families, subnets, SG, log group
+  ssm get-parameter /gkoi/prod2/ops/psql-run-config      cluster, families, log group, networks.<app> (subnets + SGs)
   ecs run-task gkoi-prod2-ops-psql-<app>                 override: RUN_ID, SQL_GZ_B64 (≤ 7000 chars), SQL_SHA256, WRITE, FIELD_SEP
   ecs describe-tasks … until STOPPED
   logs get-log-events /gkoi/prod2/ecs/ops-psql <app>/psql/<task id>   → @@BEGIN / @@OUT / @@ERR / @@END rc=N, base64
@@ -14,10 +14,10 @@ prod-psql.sh <cms|engine|fm> [--write] [-F SEP] [-c SQL | -f FILE | < stdin]
 
 | Piece | What |
 |---|---|
-| `aws_ecs_task_definition.psql` | `gkoi-prod2-ops-psql-{cms,engine,fm}`: 0.25 vCPU / 0.5 GiB, `gkoi/ci-postgres:16.15-alpine` by digest, user `postgres`, `scripts/psql.sh` inlined; PGHOST/PGDATABASE/PGUSER = the app's database + ONE role (db-restore's `apps` triples), `PGPASSWORD` = that app's password secret (an ECS secret), `PGSSLMODE=require` |
+| `aws_ecs_task_definition.psql` | `gkoi-prod2-ops-psql-{cms,engine,fm}`: 0.25 vCPU / 0.5 GiB, `gkoi/ci-postgres:16.15-alpine` by digest, user `postgres`, `scripts/psql.sh` inlined; PGHOST/PGPORT = compute's `app_db.<app>` (the instance that app's services use as applied: shared, or its own once `db_home.<app> = "own"` — so re-apply this stack after every compute `db_home` change); PGDATABASE/PGUSER = the app's database + ONE role (db-restore's `apps` triples), `PGPASSWORD` = that app's password secret (an ECS secret), `PGSSLMODE=require` |
 | `aws_iam_role.exec` | `/gkoi/gkoi-prod2-exec-ops-psql`: pull the mirror, write the log group, read the THREE app password secrets (ARNs from compute's `secrets_to_fill`). **No task role** — the container has no AWS credentials. Never the RDS master. |
 | `aws_cloudwatch_log_group.psql` | `/gkoi/prod2/ecs/ops-psql`, 1 day (it holds query RESULTS, base64; the tool reads them within seconds) |
-| `aws_ssm_parameter.run_config` | `/gkoi/prod2/ops/psql-run-config` — no secret in it |
+| `aws_ssm_parameter.run_config` | `/gkoi/prod2/ops/psql-run-config` — no secret in it. `networks.<app>` = compute's `run_task_network_by_app.<app>` (the subnets + [shared tasks SG, that app's product SG]; SPEC-PROD-NO-CROSSOVER-V1 B5a), so each app's task can reach its OWN instance after the switch. No top-level `subnets` / `securityGroups` any more |
 
 Inside the task (`scripts/psql.sh`): the SQL's sha256 is checked, then `psql -X -q -t -A -1 -v ON_ERROR_STOP=1` — ONE
 transaction, stopped + rolled back at the first error; `default_transaction_read_only=on` unless `WRITE=1` (a
