@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# A fixed stand-in for gkoi-aws, just enough for tools/gkoi-db-split. Every call is appended to $FAKE_DIR/calls.log.
+# ssm get-parameter prints $FAKE_CFG (db-restore run config) or $FAKE_STATS_CFG (stats prune run config) by name;
+# ecs run-task saves the request to $FAKE_DIR/request.json and starts a fixed task; describe-tasks answers STOPPED with
+# the overridden container exiting $FAKE_EXIT (default 0); logs get-log-events prints the group + stream it was asked
+# for. No AWS call.
+set -eu
+printf '%s\n' "$*" >> "$FAKE_DIR/calls.log"
+svc="$1" op="$2"
+arg_after() { # <flag> <args...>: the value after <flag>
+  local f="$1"; shift
+  while [ $# -gt 1 ]; do [ "$1" = "$f" ] && { printf '%s\n' "$2"; return 0; }; shift; done
+  return 1
+}
+case "$svc $op" in
+  "ssm get-parameter")
+    case "$(arg_after --name "$@")" in
+      /gkoi/prod2/db-restore/run-config) cfg="${FAKE_CFG:-}" ;;
+      /gkoi/prod2/stats/db-prune-run-config) cfg="${FAKE_STATS_CFG:-}" ;;
+      *) cfg="" ;;
+    esac
+    [ -n "$cfg" ] || { echo "An error occurred (ParameterNotFound)" >&2; exit 254; }
+    printf '%s\n' "$cfg" ;;
+  "ecs run-task")
+    f=""; for a in "$@"; do case "$a" in file://*) f="${a#file://}" ;; esac; done
+    cp "$f" "$FAKE_DIR/request.json"
+    printf '{"tasks":[{"taskArn":"arn:aws:ecs:us-west-2:127214190346:task/gkoi-prod2/0123abcd"}],"failures":[]}\n' ;;
+  "ecs describe-tasks")
+    c="$(jq -r '.overrides.containerOverrides[0].name' "$FAKE_DIR/request.json")"
+    jq -n --arg c "$c" --argjson x "${FAKE_EXIT:-0}" \
+      '{tasks:[{lastStatus:"STOPPED",stoppedReason:"Essential container in task exited",containers:[{name:$c,exitCode:$x}]}]}' ;;
+  "logs get-log-events")
+    jq -n --arg g "$(arg_after --log-group-name "$@")" --arg s "$(arg_after --log-stream-name "$@")" \
+      '{events:[{message:("fixed log line from " + $g + " " + $s)}]}' ;;
+  *) echo "fake-aws: unexpected call: $*" >&2; exit 99 ;;
+esac

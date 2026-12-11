@@ -126,8 +126,9 @@ variable "products" {
     Both are ignored after creation. Sizes are fixed in main.tf (D1 = A2: db.t4g.small Multi-AZ, cache.t4g.small
     with one replica); stats gets no Valkey. admit = the product task SG key (cms, engine, fm) or "none"; null = the
     product own (stats: none, trial: fm); admit may name only that own key or "none", never another product.
-    allocated_storage must be at least the snapshot source storage. Snapshot names must be the split's or the
-    rehearsal's: gkoi-prod2-pg-(final-split|trial)-* and gkoi-prod2-valkey-(final-split|trial)-*.
+    allocated_storage must be at least the snapshot source storage. Snapshot names are tied to the key: trial takes
+    only the rehearsal's gkoi-prod2-pg-trial-* / gkoi-prod2-valkey-trial-*; cms, engine, fm and stats only the
+    window's gkoi-prod2-pg-final-split-* / gkoi-prod2-valkey-final-split-*.
     deletion_protection (default true): set false in its own apply before a store is removed (spec 6.2 step 7, the
     trial), then remove the entry.
   EOT
@@ -160,18 +161,20 @@ variable "products" {
     ])
     error_message = "products[*].admit is null, \"none\" or the key's own product SG (cms: cms, engine: engine, fm: fm, trial: fm; stats: none only). A store never admits another product's tasks."
   }
-  # Only the split's and the rehearsal's snapshots (spec 6.2 step 1, 6.3): never a stray or another stack's.
+  # Only the split's and the rehearsal's snapshots (spec 6.2 step 1, 6.3): never a stray or another stack's. The kind
+  # is tied to the key (SF8): trial takes only the rehearsal's -trial- snapshots, a real product only the window's
+  # -final-split- archives, so a rehearsal snapshot can never become a product's store (nor the reverse).
   validation {
     condition = alltrue([
-      for p in values(var.products) : p.snapshot_identifier == null || can(regex("^gkoi-prod2-pg-(final-split|trial)-", coalesce(p.snapshot_identifier, "-")))
+      for k, p in var.products : p.snapshot_identifier == null || can(regex("^gkoi-prod2-pg-${k == "trial" ? "trial" : "final-split"}-", coalesce(p.snapshot_identifier, "-")))
     ])
-    error_message = "products[*].snapshot_identifier must start gkoi-prod2-pg-final-split- or gkoi-prod2-pg-trial-."
+    error_message = "products[*].snapshot_identifier: trial must start gkoi-prod2-pg-trial-; cms, engine, fm and stats must start gkoi-prod2-pg-final-split-."
   }
   validation {
     condition = alltrue([
-      for p in values(var.products) : p.valkey_snapshot_name == null || can(regex("^gkoi-prod2-valkey-(final-split|trial)-", coalesce(p.valkey_snapshot_name, "-")))
+      for k, p in var.products : p.valkey_snapshot_name == null || can(regex("^gkoi-prod2-valkey-${k == "trial" ? "trial" : "final-split"}-", coalesce(p.valkey_snapshot_name, "-")))
     ])
-    error_message = "products[*].valkey_snapshot_name must start gkoi-prod2-valkey-final-split- or gkoi-prod2-valkey-trial-."
+    error_message = "products[*].valkey_snapshot_name: trial must start gkoi-prod2-valkey-trial-; cms, engine and fm must start gkoi-prod2-valkey-final-split-."
   }
   # A store is never created empty (the module repeats this as a precondition on each resource).
   validation {

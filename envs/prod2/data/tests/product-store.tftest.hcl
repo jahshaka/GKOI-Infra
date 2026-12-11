@@ -387,6 +387,78 @@ run "crossed_snapshot_kinds_refused" {
   expect_failures = [var.products]
 }
 
+# SF8 follow-up: the snapshot kind is tied to the key. trial takes only -trial- snapshots; the real products only
+# -final-split- archives. Each run crosses ONE field, so each validation is proved on its own.
+run "trial_with_final_split_rds_refused" {
+  command = plan
+
+  variables {
+    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211" } }
+  }
+
+  expect_failures = [var.products]
+}
+
+run "trial_with_final_split_valkey_refused" {
+  command = plan
+
+  variables {
+    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-20261211" } }
+  }
+
+  expect_failures = [var.products]
+}
+
+run "fm_with_trial_rds_refused" {
+  command = plan
+
+  variables {
+    products = { fm = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" } }
+  }
+
+  expect_failures = [var.products]
+}
+
+run "fm_with_trial_valkey_refused" {
+  command = plan
+
+  variables {
+    products = { fm = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211" } }
+  }
+
+  expect_failures = [var.products]
+}
+
+run "cms_with_trial_rds_refused" {
+  command = plan
+
+  variables {
+    products = { cms = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" } }
+  }
+
+  expect_failures = [var.products]
+}
+
+run "engine_with_trial_valkey_refused" {
+  command = plan
+
+  variables {
+    products = { engine = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211" } }
+  }
+
+  expect_failures = [var.products]
+}
+
+run "stats_with_trial_rds_refused" {
+  command = plan
+
+  variables {
+    products = { stats = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211" } }
+  }
+
+  expect_failures = [var.products]
+}
+
 # The products map takes the five keys only.
 run "unknown_product_key_refused" {
   command = plan

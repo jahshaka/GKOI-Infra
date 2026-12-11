@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# gkoi-db-split: run ONE mode of the no-crossover split's one-off tasks (SPEC-PROD-NO-CROSSOVER-V1 B5b / B6, §6.2-6.3)
+# — gkoi-prod2-db-prune-<p>, gkoi-prod2-valkey-flush-<p>, gkoi-prod2-stats-db-prune — wait for it, print its log.
+#
+#   gkoi-db-split <mode> <product> [--yes] [--network bootstrap|app] [--targets "h:p ..." --expect-open "h:p ..."]
+#
+#   <mode>     prune task (scripts/prune.sh):        fingerprint-old | fingerprint-new | prune | login-check | reach
+#              flush task (scripts/valkey-flush.sh): check-old | check-new | flush
+#   <product>  cms | engine | fm | trial (db-restore's tasks) · stats (the stats stack's prune task; no flush)
+#   --yes      required by `prune` and `flush` (they drop databases / flush Valkey dbs on the NEW store); the
+#              read-only modes do not need it
+#   --network  stats only: the run-config network, `bootstrap` (default) or `app` (with reach only: the V2 check
+#              under the app's own SG)
+#   --targets / --expect-open   reach only, both required: REACH_TARGETS and EXPECT_OPEN (host:port, space
+#              separated; --expect-open "" = every target must be BLOCKED); prune.sh has no default for them
+#
+# The task's hosts, masters and keep names are its task definition's own: the run overrides MODE (and, for reach,
+# REACH_TARGETS / EXPECT_OPEN) and nothing else — never PGHOST_*, never a secret.
+# Reads the run config from SSM: /gkoi/prod2/db-restore/run-config (prune_families / flush_families, networks.<family>)
+# or, for stats, /gkoi/prod2/stats/db-prune-run-config (family, networks.<bootstrap|app>).
+# Exit: the task container's exit code (prune.sh / valkey-flush.sh list them), 1 on a tool error, 2 on usage.
+# The task's log carries no secret; it is printed as is.
+set -euo pipefail
+# shellcheck disable=SC2034 # read by say/die in lib/gkoi-tools.sh
+GKOI_TOOL=gkoi-db-split
+# shellcheck source=lib/gkoi-tools.sh disable=SC1091 # resolved at run time from the script folder
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 2 ] || usage
+MODE="$1" PRODUCT="$2"; shift 2
+YES=0 NETWORK="" TARGETS="" EXPECT="" HAVE_TARGETS=0 HAVE_EXPECT=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yes) YES=1; shift ;;
+    --network) [ $# -ge 2 ] || die "--network needs a value"; NETWORK="$2"; shift 2 ;;
+    --targets) [ $# -ge 2 ] || die "--targets needs a value"; TARGETS="$2"; HAVE_TARGETS=1; shift 2 ;;
+    --expect-open) [ $# -ge 2 ] || die "--expect-open needs a value"; EXPECT="$2"; HAVE_EXPECT=1; shift 2 ;;
+    -h|--help) usage ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+
+case "$MODE" in
+  fingerprint-old|fingerprint-new|prune|login-check|reach) KIND=prune ;;
+  check-old|check-new|flush) KIND=flush ;;
+  *) die "unknown mode '$MODE' (fingerprint-old | fingerprint-new | prune | login-check | reach | check-old | check-new | flush)" ;;
+esac
+case "$PRODUCT" in
+  cms|engine|fm|trial|stats) ;;
+  *) die "unknown product '$PRODUCT' (cms | engine | fm | trial | stats)" ;;
+esac
+[ "$PRODUCT" != stats ] || [ "$KIND" = prune ] || die "stats has no Valkey: $MODE is a flush mode (stats takes the prune modes only)"
+case "$MODE" in
+  prune|flush) [ "$YES" = 1 ] || die "$MODE changes the NEW $PRODUCT store: add --yes to run it" ;;
+esac
+if [ -n "$NETWORK" ]; then
+  [ "$PRODUCT" = stats ] || die "--network is for stats only (db-restore's tasks use networks.<family>)"
+  case "$NETWORK" in bootstrap) ;; app) [ "$MODE" = reach ] || die "--network app is for reach only" ;; *) die "--network is bootstrap or app" ;; esac
+fi
+host_port_list_ok() { # <list>: space separated host:port words (may be empty)
+  local w words
+  read -r -a words <<<"$1" || true
+  for w in "${words[@]}"; do
+    [[ "$w" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}$ ]] || return 1
+  done
+  return 0
+}
+if [ "$MODE" = reach ]; then
+  if [ "$HAVE_TARGETS" = 0 ] || [ "$HAVE_EXPECT" = 0 ]; then die "reach needs --targets and --expect-open (use --expect-open \"\" when every target must be BLOCKED)"; fi
+  [ -n "${TARGETS// /}" ] || die "--targets is empty"
+  host_port_list_ok "$TARGETS" || die "--targets must be host:port words, space separated (got '$TARGETS')"
+  host_port_list_ok "$EXPECT" || die "--expect-open must be host:port words, space separated (got '$EXPECT')"
+  read -r -a expect_words <<<"$EXPECT" || true
+  for w in "${expect_words[@]}"; do [[ " $TARGETS " == *" $w "* ]] || die "--expect-open names $w, which is not in --targets"; done
+else
+  if [ "$HAVE_TARGETS" = 1 ] || [ "$HAVE_EXPECT" = 1 ]; then die "--targets / --expect-open are for reach only"; fi
+fi
+
+GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/gkoi-db-split.XXXXXX")"
+trap 'rm -rf "$GKOI_WORK"' EXIT
+
+if [ "$PRODUCT" = stats ]; then
+  PARAM=/gkoi/prod2/stats/db-prune-run-config
+  cfg="$(awsc ssm get-parameter --name "$PARAM" --query Parameter.Value --output text)" \
+    || die "cannot read SSM $PARAM (is the stats stack applied with product_db.stats?)"
+  FAMILY="$(jq -r '.family // empty' <<<"$cfg")"
+  NETKEY="${NETWORK:-bootstrap}"
+  NET="$(jq -c --arg n "$NETKEY" '.networks[$n] // empty' <<<"$cfg")"
+  STREAM_PREFIX=prune
+else
+  PARAM=/gkoi/prod2/db-restore/run-config
+  cfg="$(awsc ssm get-parameter --name "$PARAM" --query Parameter.Value --output text)" \
+    || die "cannot read SSM $PARAM (is the db-restore stack applied?)"
+  FAMILY="$(jq -r --arg k "${KIND}_families" --arg p "$PRODUCT" '.[$k][$p] // empty' <<<"$cfg")"
+  NETKEY="$FAMILY"
+  NET=""; [ -z "$FAMILY" ] || NET="$(jq -c --arg f "$FAMILY" '.networks[$f] // empty' <<<"$cfg")"
+  STREAM_PREFIX="$KIND-$PRODUCT"
+fi
+[ -n "$FAMILY" ] || die "the run config $PARAM has no $KIND task for $PRODUCT (does the data stack hold its store yet?)"
+[ -n "$NET" ] || die "the run config $PARAM has no network '$NETKEY'"
+jq -e '(.subnets | type == "array" and length > 0) and (.securityGroups | type == "array" and length > 0)' <<<"$NET" >/dev/null \
+  || die "the run config's network '$NETKEY' lacks its subnets / securityGroups"
+CLUSTER="$(jq -r '.cluster // empty' <<<"$cfg")" GROUP="$(jq -r '.log_group // empty' <<<"$cfg")"
+if [ -z "$CLUSTER" ] || [ -z "$GROUP" ]; then die "the run config $PARAM lacks its cluster / log_group"; fi
+
+# The only override: MODE (+ the reach inputs). Built from a fixed name list, so no other variable can be sent.
+jq -n --arg cluster "$CLUSTER" --argjson net "$NET" --arg fam "$FAMILY" --arg c "$KIND" --arg mode "$MODE" \
+      --arg reach "$([ "$MODE" = reach ] && echo 1 || echo 0)" --arg targets "$TARGETS" --arg expect "$EXPECT" '
+  def e($n; $v): {name: $n, value: $v};
+  { cluster: $cluster, taskDefinition: $fam, launchType: "FARGATE", platformVersion: "LATEST", count: 1,
+    startedBy: "gkoi-db-split",
+    networkConfiguration: { awsvpcConfiguration: { subnets: $net.subnets, securityGroups: $net.securityGroups, assignPublicIp: "DISABLED" } },
+    overrides: { containerOverrides: [
+      { name: $c, environment: ([e("MODE"; $mode)] + (if $reach == "1" then [e("REACH_TARGETS"; $targets), e("EXPECT_OPEN"; $expect)] else [] end)) } ] } }' \
+  > "$GKOI_WORK/run-task.json"
+
+say "$PRODUCT: $MODE with $FAMILY on $CLUSTER (network $NETKEY)$([ "$MODE" = reach ] && printf ', targets {%s}, expect open {%s}' "$TARGETS" "$EXPECT")"
+out="$(awsc ecs run-task --cli-input-json file://run-task.json --output json)" || die "run-task failed"
+ARN="$(jq -r '.tasks[0].taskArn // empty' <<<"$out")"
+[ -n "$ARN" ] || die "run-task started nothing: $(jq -c .failures <<<"$out")"
+TASK_ID="${ARN##*/}"
+say "started $ARN"
+
+last=""
+while :; do
+  d="$(awsc ecs describe-tasks --cluster "$CLUSTER" --tasks "$ARN" --output json)" || { say "(poll failed, retrying)"; sleep "$GKOI_POLL_SECONDS"; continue; }
+  st="$(jq -r '.tasks[0].lastStatus' <<<"$d")"
+  [ "$st" = "$last" ] || { say "task $st ($(date -u +%H:%M:%S)Z)"; last="$st"; }
+  [ "$st" = STOPPED ] && break
+  sleep "$GKOI_POLL_SECONDS"
+done
+
+say "stopped: $(jq -r '.tasks[0].stoppedReason // "-"' <<<"$d")"
+jq -r '.tasks[0].containers[] | "  \(.name): exit \(.exitCode // "none") \(.reason // "")"' <<<"$d"
+STREAM="$STREAM_PREFIX/$KIND/$TASK_ID"
+say "--- log $GROUP $STREAM"
+awsc logs get-log-events --log-group-name "$GROUP" --log-stream-name "$STREAM" --start-from-head --limit 200 --output json 2>/dev/null \
+  | jq -r '.events[].message' || say "(no log stream: the container did not start)"
+rc="$(jq -r --arg c "$KIND" '.tasks[0].containers[] | select(.name == $c) | .exitCode // empty' <<<"$d")"
+if [ "$rc" = 0 ]; then say "OK: $MODE ($PRODUCT) exit 0"; exit 0; fi
+say "ERROR: $MODE ($PRODUCT) did not succeed ($KIND exit ${rc:-none})" >&2
+[[ "$rc" =~ ^[0-9]+$ ]] && [ "$rc" != 0 ] && exit "$rc"
+exit 1
