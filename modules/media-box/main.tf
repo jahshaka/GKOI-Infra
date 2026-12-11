@@ -6,6 +6,9 @@
 # Ports — copied from the Lightsail media box (2026-11-11: `docker ps` + its firewall; that box was retired 2026-11-17), pool i = 0..pool_count-1:
 #   public   tcp (i+1)1936  RTMPS ingest (MediaMTX terminates TLS)       11936, 21936
 #            udp 8189+100·i WebRTC ICE (WHIP publish, WHEP preview)      8189, 8289
+#            tcp 8189+100·i WebRTC ICE-TCP, the same numbers (SPEC-PLATFORM-STREAM-QUICK-WINS-V1 Q13: browsers on
+#                           UDP-blocking networks; a list of its OWN, public_ice_tcp — never public_tcp, whose first
+#                           element is the Route 53 health check's port)                          8189, 8289
 #            udp (i+1)8890  SRT ingest — ONLY with srt_enabled (1.1.8)    18890, 28890
 #            tcp 443       media origin (CloudFront → /r/<slug>/…)      SG `-origin`: CloudFront's prefix list
 #   private  tcp (i+1)8888  LL-HLS, (i+1)8889 WHIP/WHEP signalling, (i+1)9997 control API — for the engine api/worker
@@ -32,6 +35,10 @@ locals {
   public_udp  = [for i in local.pools : 8189 + 100 * i]
   public_srt  = var.srt_enabled ? [for i in local.pools : (i + 1) * 10000 + 8890] : []
   private_tcp = flatten([for i in local.pools : [(i + 1) * 10000 + 8888, (i + 1) * 10000 + 8889, (i + 1) * 10000 + 9997]])
+
+  # Q13: ICE-TCP beside the UDP ICE port — the SAME numbers. A list of its own: public_tcp feeds the Route 53 health
+  # check's port (public_tcp[0], below) and must keep RTMPS first.
+  public_ice_tcp = [for i in local.pools : 8189 + 100 * i]
 
   tags = {
     Name         = local.name
@@ -104,6 +111,18 @@ resource "aws_vpc_security_group_ingress_rule" "ice" {
   security_group_id = aws_security_group.box.id
   description       = "WebRTC ICE/UDP (pool ${floor((tonumber(each.value) - 8189) / 100)})"
   ip_protocol       = "udp"
+  from_port         = tonumber(each.value)
+  to_port           = tonumber(each.value)
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
+# WebRTC ICE-TCP (SPEC-PLATFORM-STREAM-QUICK-WINS-V1 Q13): the pool's ICE port over TCP, the same number — the
+# fallback a browser on a UDP-blocking network connects through (the box has no host firewall: this SG is the gate).
+resource "aws_vpc_security_group_ingress_rule" "ice_tcp" {
+  for_each          = toset([for p in local.public_ice_tcp : tostring(p)])
+  security_group_id = aws_security_group.box.id
+  description       = "WebRTC ICE/TCP (pool ${floor((tonumber(each.value) - 8189) / 100)})"
+  ip_protocol       = "tcp"
   from_port         = tonumber(each.value)
   to_port           = tonumber(each.value)
   cidr_ipv4         = "0.0.0.0/0"
