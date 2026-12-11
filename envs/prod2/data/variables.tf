@@ -89,6 +89,9 @@ variable "valkey_peer_cidrs" {
     edge_cidrs (Frankfurt 10.20/16, Virginia 10.30/16; Tokyo once enabled): the media boxes there need REDIS_URL (the
     relay queues + the pool registry, P5). The usw2 media box gets an SG-referenced rule from the media stack instead.
     [] = none. The token (TLS + auth) still gates every connection.
+    Singapore (apse1, 10.50.0.0/16), 2026-12-11: left at null, so the OLD shared Valkey admits 10.50/16 like the other
+    edge regions — a TEMPORARY exception (orchestrator as engineering owner, operator told): prod has no engine Valkey
+    yet, and the apse1 media box needs REDIS_URL. Removed at the data split's B8 (SPEC-PROD-NO-CROSSOVER-V1).
   EOT
   type        = list(string)
   default     = null
