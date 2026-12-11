@@ -604,6 +604,25 @@ resource "aws_vpc_security_group_ingress_rule" "valkey_from_home_box" {
   referenced_security_group_id = module.box_usw2[0].security_group_id
 }
 
+# --- SPEC-PROD-NO-CROSSOVER-V1 B7: the same rule on the ENGINE's own Valkey (data stack product_valkey.engine, B2),
+# ADDITIVE: created only once the data stack holds that store, so with the defaults this plans nothing. The boxes keep
+# reading gkoi/prod2/engine/REDIS_URL (the name does not change); the window points its value at the new store and rolls
+# each box (roll.sh re-runs the env phase). The spokes come in through the engine store's peer CIDR rules (B2). The old
+# rule above stays until B8, which deletes it and the try() below.
+locals {
+  product_valkey = try(local.data.product_valkey, {})
+}
+
+resource "aws_vpc_security_group_ingress_rule" "valkey_from_home_box_own" {
+  count                        = contains(keys(local.product_valkey), "engine") ? length(module.box_usw2) : 0
+  security_group_id            = local.product_valkey.engine.security_group_id
+  description                  = "Engine own Valkey from the usw2 media box (the relay queues + the pool registry)"
+  ip_protocol                  = "tcp"
+  from_port                    = 6379
+  to_port                      = 6379
+  referenced_security_group_id = module.box_usw2[0].security_group_id
+}
+
 # --- the usw2 box → edge-alb's internal ALB (same VPC: an SG reference; the spokes are admitted by CIDR there) -------
 
 resource "aws_vpc_security_group_ingress_rule" "engine_internal_from_home_box" {
