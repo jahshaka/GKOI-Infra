@@ -335,3 +335,79 @@ resource "aws_efs_file_system_policy" "cms" {
   file_system_id = aws_efs_file_system.cms.id
   policy         = data.aws_iam_policy_document.efs.json
 }
+
+resource "aws_vpc_security_group_ingress_rule" "efs_from_cms_tasks" {
+  count                        = var.efs_admits_cms_sg ? 1 : 0
+  security_group_id            = aws_security_group.efs.id
+  description                  = "NFS from the cms product tasks"
+  ip_protocol                  = "tcp"
+  from_port                    = 2049
+  to_port                      = 2049
+  referenced_security_group_id = local.net.product_task_security_group_ids["cms"]
+}
+
+# =================================================================================================================
+# Per-product stores (SPEC-PROD-NO-CROSSOVER-V1 B2): each product's OWN Postgres (and Valkey for the three apps),
+# restored from the shared stores' final snapshots in the window (D6). Nothing exists until an entry of
+# var.products has create = true. The shared stores above are NOT touched here; B8 removes them after the soak.
+# =================================================================================================================
+
+locals {
+  # Fixed per product (D1 = A2, D3). trial is the rehearsal copy of fm (spec 6.2).
+  product_valkey_keys = toset(["cms", "engine", "fm", "trial"])
+  product_admit_default = {
+    cms    = "cms"
+    engine = "engine"
+    fm     = "fm"
+    stats  = "none" # its rules live in the stats stack (B6)
+    trial  = "fm"
+  }
+
+  products_on   = { for k, p in var.products : k => p if p.create }
+  product_admit = { for k, p in var.products : k => coalesce(p.admit, local.product_admit_default[k]) }
+
+  # Only these groups get the alerts topic read, so a plan with no store reads nothing new.
+  any_valkey_on = length(setintersection(keys(local.products_on), local.product_valkey_keys)) > 0
+}
+
+data "aws_sns_topic" "alerts" {
+  count = local.any_valkey_on ? 1 : 0
+  name  = var.alerts_topic_name
+}
+
+module "store" {
+  source   = "../../../modules/product-store"
+  for_each = local.products_on
+
+  name       = each.key
+  vpc_id     = local.net.home_vpc_id
+  subnet_ids = local.net.home_private_subnet_ids
+
+  admit_sg_ids = local.product_admit[each.key] == "none" ? [] : [local.net.product_task_security_group_ids[local.product_admit[each.key]]]
+
+  snapshot_identifier   = each.value.snapshot_identifier
+  managed_master        = each.value.managed_master
+  instance_class        = "db.t4g.small"
+  allocated_storage     = each.value.allocated_storage
+  max_allocated_storage = var.db_max_allocated_storage
+  multi_az              = true
+  engine_version        = var.db_engine_version
+  log_min_duration_ms   = var.db_log_min_duration_ms
+  backup_retention_days = var.db_backup_retention_days
+  backup_window         = var.db_backup_window
+  maintenance_window    = var.db_maintenance_window
+
+  valkey                  = contains(local.product_valkey_keys, each.key)
+  valkey_snapshot_name    = each.value.valkey_snapshot_name
+  valkey_node_type        = "cache.t4g.small"
+  valkey_replicas         = 1
+  valkey_engine_version   = var.valkey_engine_version
+  valkey_parameter_family = var.valkey_parameter_family
+  # The engine store ALWAYS takes every peered edge VPC (Singapore included once enabled); it never reads
+  # var.valkey_peer_cidrs, which only pins the OLD shared SG above. The usw2 media box comes from the media stack (B7).
+  valkey_peer_cidrs      = each.key == "engine" ? values(local.net.edge_cidrs) : []
+  valkey_peer_sg_ids     = []
+  notification_topic_arn = local.any_valkey_on ? data.aws_sns_topic.alerts[0].arn : null
+
+  secret_recovery_days = var.secret_recovery_days
+}

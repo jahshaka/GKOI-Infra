@@ -50,3 +50,15 @@ output "efs_cms_content_access_point_id" {
 output "efs_cms_content_access_point_arn" {
   value = aws_efs_access_point.cms_content.arn
 }
+
+# --- Per-product stores (SPEC-PROD-NO-CROSSOVER-V1 B2): empty maps until a products entry has create = true -------
+
+output "product_db" {
+  description = "Per created product: { instance_id, endpoint, port, security_group_id, master_secret_arn (null until RDS-managed) }."
+  value       = { for k, m in module.store : k => m.db }
+}
+
+output "product_valkey" {
+  description = "Per created product with a Valkey (not stats): { id, secret_arn, security_group_id, member_clusters }."
+  value       = { for k, m in module.store : k => m.valkey if m.valkey != null }
+}
