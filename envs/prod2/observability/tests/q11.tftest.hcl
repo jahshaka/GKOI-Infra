@@ -60,7 +60,7 @@ run "q11_totals" {
   command = apply
 
   assert {
-    condition     = length(module.stream_events_usw2.metrics) == 10 && length(module.stream_events_euc1[0].metrics) == 9 && length(module.stream_events_use1[0].metrics) == 9 && length(module.stream_events_apne1[0].metrics) == 9
+    condition     = length(module.stream_events_usw2.metrics) == 10 && length(module.stream_events_euc1[0].metrics) == 9 && length(module.stream_events_use1[0].metrics) == 9 && length(module.stream_events_apne1[0].metrics) == 9 && length(module.stream_events_apse1[0].metrics) == 9
     error_message = "9 media filters per enabled region; the home region adds the api's IngestNoFreshReport"
   }
   assert {
@@ -96,7 +96,7 @@ run "q11_totals" {
     error_message = "one dashboard"
   }
   assert {
-    condition     = length(jsondecode(aws_cloudwatch_dashboard.streaming_event.dashboard_body).widgets) == 1 + 2 + 9 + 1 + 4
+    condition     = length(jsondecode(aws_cloudwatch_dashboard.streaming_event.dashboard_body).widgets) == 1 + 2 + 9 + 1 + 5
     error_message = "header + 2 engine gauges + 9 event widgets + the api widget + one ENA widget per media region"
   }
   assert {

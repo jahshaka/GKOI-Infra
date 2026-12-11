@@ -463,9 +463,19 @@ run "singapore_off_by_default" {
   }
 }
 
-# Turned on here while the catalogue (modules/regions) still has it paused: no box, and the preflight stops the plan.
+# Turned on here while the catalogue (modules/regions, overridden: apse1 paused) has it paused: no box, and the preflight stops the plan.
 run "singapore_needs_the_catalogue" {
   command = plan
+  override_module {
+    target = module.regions
+    outputs = {
+      home_key     = "usw2"
+      home         = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }
+      all          = { usw2 = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }, apse1 = { region = "ap-southeast-1", cidr = "10.50.0.0/16", role = "edge", enabled = false, azs = null } }
+      enabled      = { usw2 = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null } }
+      edge_enabled = {}
+    }
+  }
   variables {
     game_regions                  = { apse1 = { enabled = true, serve_live_names = true, manage_live_records = true } }
     warroom_tool_override_regions = []

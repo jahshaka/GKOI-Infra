@@ -154,6 +154,7 @@ override_data {
         euc1  = { cidr = "10.20.0.0/16", vpc_id = "vpc-euc1", public_subnet_ids = ["subnet-c", "subnet-d"] }
         use1  = { cidr = "10.30.0.0/16", vpc_id = "vpc-use1", public_subnet_ids = ["subnet-e", "subnet-f"] }
         apne1 = { cidr = "10.40.0.0/16", vpc_id = "vpc-apne1", public_subnet_ids = ["subnet-g", "subnet-h"] }
+        apse1 = { cidr = "10.50.0.0/16", vpc_id = "vpc-apse1", public_subnet_ids = ["subnet-i", "subnet-j"] }
       }
     }
   }
@@ -302,6 +303,16 @@ run "tokyo_live_names" {
 # still has it paused = no VPC: the preflight stops the plan, naming apse1.
 run "singapore_needs_the_catalogue" {
   command = plan
+  override_module {
+    target = module.regions
+    outputs = {
+      home_key     = "usw2"
+      home         = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }
+      all          = { usw2 = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null }, apse1 = { region = "ap-southeast-1", cidr = "10.50.0.0/16", role = "edge", enabled = false, azs = null } }
+      enabled      = { usw2 = { region = "us-west-2", cidr = "10.10.0.0/16", role = "home", enabled = true, azs = null } }
+      edge_enabled = {}
+    }
+  }
   variables {
     media_regions = {
       apse1 = { enabled = true, label = "Singapore", rehearsal_stream_host = "stream-apse1-p2.gkoi.com", rehearsal_origin_host = "origin-live-apse1-p2.gkoi.com", live_stream_host = "stream-apse1.gkoi.com", live_origin_host = "origin-live-apse1.gkoi.com", origin_verify_secret = "gkoi/media/apse1/origin-verify", serve_live_names = true, manage_live_records = true }
@@ -411,6 +422,7 @@ run "rehearsal_on" {
           euc1  = { cidr = "10.20.0.0/16", vpc_id = "vpc-euc1", public_subnet_ids = ["subnet-c", "subnet-d"] }
           use1  = { cidr = "10.30.0.0/16", vpc_id = "vpc-use1", public_subnet_ids = ["subnet-e", "subnet-f"] }
           apne1 = { cidr = "10.40.0.0/16", vpc_id = "vpc-apne1", public_subnet_ids = ["subnet-g", "subnet-h"] }
+          apse1 = { cidr = "10.50.0.0/16", vpc_id = "vpc-apse1", public_subnet_ids = ["subnet-i", "subnet-j"] }
         }
       }
     }
@@ -460,24 +472,24 @@ run "rehearsal_refused_without_bucket" {
   expect_failures = [terraform_data.preflight]
 }
 
-run "default_four_regions" {
+run "default_five_regions" {
   command = plan
   assert {
-    condition     = length(module.box_usw2) == 1 && length(module.box_euc1) == 1 && length(module.box_use1) == 1 && length(module.box_apne1) == 1
-    error_message = "default = four regions"
+    condition     = length(module.box_usw2) == 1 && length(module.box_euc1) == 1 && length(module.box_use1) == 1 && length(module.box_apne1) == 1 && length(module.box_apse1) == 1
+    error_message = "default = five regions (Singapore on, 2026-12-11)"
   }
   assert {
-    condition     = jsonencode(sort(output.valkey_peer_cidrs)) == jsonencode(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"])
+    condition     = jsonencode(sort(output.valkey_peer_cidrs)) == jsonencode(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16", "10.50.0.0/16"])
     error_message = "spokes"
   }
 }
 
-# Singapore is defined but OFF at the defaults: no box, no ECR read, today's plan unchanged.
-run "singapore_off_by_default" {
+# Singapore is ON at the defaults (2026-12-11, README "Adding Singapore (apse1)" step 0): its box + its ECR read.
+run "singapore_on_by_default" {
   command = plan
   assert {
-    condition     = length(module.box_apse1) == 0 && length(data.aws_ecr_image.origin_apse1) == 0 && !contains(keys(local.enabled), "apse1") && !var.media_regions.apse1.enabled
-    error_message = "apse1 defined, off"
+    condition     = length(module.box_apse1) == 1 && length(data.aws_ecr_image.origin_apse1) == 1 && contains(keys(local.enabled), "apse1") && var.media_regions.apse1.enabled
+    error_message = "apse1 on"
   }
 }
 

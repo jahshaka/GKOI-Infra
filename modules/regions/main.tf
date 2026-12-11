@@ -47,7 +47,7 @@ locals {
       region  = "ap-southeast-1"
       cidr    = "10.50.0.0/16"
       role    = "edge"
-      enabled = false
+      enabled = true
       azs     = null
     }
   }

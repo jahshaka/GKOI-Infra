@@ -112,7 +112,7 @@ variable "media_regions" {
     # so the CloudFront behaviour is /r/aps1/*. Orchestrator ruling 2026-12-07: Singapore keeps aps1; Mumbai
     # (ap-south-1, also aps1) would get an explicit exception in the engine's liveOrigin.ts + media-bootstrap.sh.
     apse1 = {
-      enabled               = false
+      enabled               = true
       label                 = "Singapore"
       rehearsal_stream_host = "stream-apse1-p2.gkoi.com"
       rehearsal_origin_host = "origin-live-apse1-p2.gkoi.com"
