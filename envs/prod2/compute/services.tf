@@ -207,7 +207,7 @@ module "cms" {
   execution_role_arn = aws_iam_role.exec["cms"].arn
   task_role_arn      = aws_iam_role.task["cms"].arn
   subnet_ids         = local.subnets
-  security_group_ids = local.tasks_sg
+  security_group_ids = local.app_sgs["cms"]
 
   load_balancer = {
     target_group_arn = local.tg["cms"].arn
@@ -238,7 +238,7 @@ module "engine_api" {
   execution_role_arn = aws_iam_role.exec["engine"].arn
   task_role_arn      = aws_iam_role.task["engine-api"].arn
   subnet_ids         = local.subnets
-  security_group_ids = local.tasks_sg
+  security_group_ids = local.app_sgs["engine"]
 
   load_balancer = {
     target_group_arn = local.tg["engine-api"].arn
@@ -278,7 +278,7 @@ module "engine_worker" {
   execution_role_arn = aws_iam_role.exec["engine"].arn
   task_role_arn      = aws_iam_role.task["engine-worker"].arn
   subnet_ids         = local.subnets
-  security_group_ids = local.tasks_sg
+  security_group_ids = local.app_sgs["engine"]
 
   min_capacity          = local.is_parked["engine-worker"] ? 0 : (var.worker_capacity["engine-worker"].min)
   max_capacity          = local.is_parked["engine-worker"] ? 0 : (var.worker_capacity["engine-worker"].max)
@@ -302,7 +302,7 @@ module "fm_api" {
   execution_role_arn = aws_iam_role.exec["fm"].arn
   task_role_arn      = aws_iam_role.task["fm-api"].arn
   subnet_ids         = local.subnets
-  security_group_ids = local.tasks_sg
+  security_group_ids = local.app_sgs["fm"]
 
   load_balancer = {
     target_group_arn = local.tg["fm-api"].arn
@@ -336,7 +336,7 @@ module "fm_worker" {
   execution_role_arn = aws_iam_role.exec["fm"].arn
   task_role_arn      = aws_iam_role.task["fm-worker"].arn
   subnet_ids         = local.subnets
-  security_group_ids = local.tasks_sg
+  security_group_ids = local.app_sgs["fm"]
 
   min_capacity          = local.is_parked["fm-worker"] ? 0 : (var.worker_capacity["fm-worker"].min)
   max_capacity          = local.is_parked["fm-worker"] ? 0 : (var.worker_capacity["fm-worker"].max)
@@ -361,7 +361,7 @@ module "fm_web" {
   execution_role_arn = aws_iam_role.exec["fm"].arn
   task_role_arn      = aws_iam_role.task["fm-web"].arn
   subnet_ids         = local.subnets
-  security_group_ids = local.tasks_sg
+  security_group_ids = local.app_sgs["fm"]
 
   # Its target group has no listener rule (edge-alb: no host), and ECS refuses a target group no load balancer uses.
   load_balancer = var.fm_web_attach_lb ? {

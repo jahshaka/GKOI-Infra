@@ -466,3 +466,25 @@ variable "private_engine_calls" {
   type        = bool
   default     = false
 }
+
+# --- SPEC-PROD-NO-CROSSOVER-V1 B3: each product's own Postgres -------------------------------------------------------
+
+variable "db_home" {
+  description = <<-EOT
+    MIGRATION SWITCH (SPEC-PROD-NO-CROSSOVER-V1 B3), deleted by B8 together with the shared instance (rule 10: a switch
+    exists only to migrate). Per app (cms, engine, fm): "shared" = DB_HOST / POSTGRES_HOST is the shared instance
+    (data output db_endpoint), as before; "own" = that product's own instance (data output product_db[<app>], created
+    by the data stack's products.<app>.create). "own" needs both that product_db entry and network's
+    product_task_security_group_ids (the plan refuses otherwise), and var.cms_server_env / engine_env / fm_env must
+    not carry the DB host or port for that app (they are merged last and would point it back).
+  EOT
+  type        = map(string)
+  default     = { cms = "shared", engine = "shared", fm = "shared" }
+  validation {
+    condition = (
+      jsonencode(sort(keys(var.db_home))) == jsonencode(["cms", "engine", "fm"]) &&
+      alltrue([for v in values(var.db_home) : contains(["shared", "own"], v)])
+    )
+    error_message = "db_home: exactly the keys cms, engine, fm; each \"shared\" or \"own\"."
+  }
+}

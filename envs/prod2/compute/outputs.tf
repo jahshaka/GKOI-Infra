@@ -21,7 +21,7 @@ output "services" {
 }
 
 output "migrate_task_families" {
-  description = "Run ONE before the matching service update: ecs run-task --cluster gkoi-prod2 --launch-type FARGATE --task-definition <family> --network-configuration (run_task_network)."
+  description = "Run ONE before the matching service update: ecs run-task --cluster gkoi-prod2 --launch-type FARGATE --task-definition <family> --network-configuration (run_task_network_by_app.<app>: cms-migrate → cms, engine-migrate → engine, fm-migrate → fm)."
   value       = { for k, t in aws_ecs_task_definition.migrate : k => t.family }
 }
 
@@ -32,6 +32,22 @@ output "run_task_network" {
     securityGroups = local.tasks_sg
     assignPublicIp = "DISABLED"
   }
+}
+
+# SPEC-PROD-NO-CROSSOVER-V1 B3. A one-off task's SGs are given at run-task, not in its task definition: each app's
+# migrator (and the ops psql task, B5a) is RUN with its own entry, so it reaches that app's own instance after the switch.
+output "run_task_network_by_app" {
+  description = "Per app (cms, engine, fm): the awsvpcConfiguration for its one-off run-task — the services' subnets, [shared tasks SG, the app's product SG], no public IP."
+  value = { for p, sgs in local.app_sgs : p => {
+    subnets        = local.subnets
+    securityGroups = sgs
+    assignPublicIp = "DISABLED"
+  } }
+}
+
+output "app_db" {
+  description = "Per app (cms, engine, fm): the Postgres it uses as applied ({ host, port }; db_home picks shared or own). No secret."
+  value       = local.app_db
 }
 
 output "secrets_to_fill" {

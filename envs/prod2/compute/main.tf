@@ -55,6 +55,30 @@ locals {
   tasks_sg = [local.net.ecs_tasks_security_group_id]
   vpc_cidr = local.net.home_cidr
   tg       = local.edge.target_groups
+
+  # --- each product's own task SG and Postgres (SPEC-PROD-NO-CROSSOVER-V1 B3) ---------------------------------
+  # network's per-product task SGs (B1) and data's per-product stores (B2). Read with try: {} until those stacks are
+  # applied with them (product_db holds only the products created there). db_home = "own" needs both (preflight).
+  products       = ["cms", "engine", "fm"]
+  product_sg_ids = try(local.net.product_task_security_group_ids, {})
+  product_db     = try(local.data.product_db, {})
+  # Every task of an app (services, migrator, one-off run-task) carries [shared, its own product SG]. The shared SG
+  # stays until B8 (the old instance, Valkey and EFS admit it). Before network has B1's output: [shared], as before.
+  app_sgs = { for p in local.products : p => concat(local.tasks_sg, contains(keys(local.product_sg_ids), p) ? [local.product_sg_ids[p]] : []) }
+  # The Postgres each app talks to. "own" without its store resolves to UNRESOLVED-… and the preflight stops the plan.
+  app_db = { for p in local.products : p => (
+    var.db_home[p] == "own"
+    ? (contains(keys(local.product_db), p) ? { host = local.product_db[p].endpoint, port = local.product_db[p].port } : { host = "UNRESOLVED-product-db-${p}", port = 5432 })
+    : { host = local.data.db_endpoint, port = local.data.db_port }
+  ) }
+  db_home_missing_store = sort([for p in local.products : p if var.db_home[p] == "own" && !contains(keys(local.product_db), p)])
+  db_home_missing_sg    = sort([for p in local.products : p if var.db_home[p] == "own" && !contains(keys(local.product_sg_ids), p)])
+  # The *_env variables are merged LAST: for an "own" app they must not carry its DB host or port (they would win).
+  db_env_conflicts = sort(concat(
+    var.db_home["cms"] == "own" ? [for k in ["DB_HOST", "DB_PORT"] : "cms_server_env.${k}" if contains(keys(var.cms_server_env), k)] : [],
+    var.db_home["engine"] == "own" ? [for k in ["POSTGRES_HOST", "POSTGRES_PORT"] : "engine_env.${k}" if contains(keys(var.engine_env), k)] : [],
+    var.db_home["fm"] == "own" ? [for k in ["POSTGRES_HOST", "POSTGRES_PORT"] : "fm_env.${k}" if contains(keys(var.fm_env), k)] : [],
+  ))
   # edge-alb's internal ALB target group for the media boxes (P5); null while edge-alb has no such output yet, or off.
   engine_internal_tg = var.engine_internal_lb ? try(local.edge.engine_internal.target_group_arn, null) : null
 
@@ -143,8 +167,8 @@ locals {
   # --- plain environment (computed base, then the variable maps on top) -------------------------------------
   cms_server_env = merge(
     {
-      DB_HOST = local.data.db_endpoint
-      DB_PORT = tostring(local.data.db_port)
+      DB_HOST = local.app_db["cms"].host
+      DB_PORT = tostring(local.app_db["cms"].port)
     },
     local.default_cms_server_env,
     local.private_cms_urls,
@@ -159,8 +183,8 @@ locals {
 
   engine_env = merge(
     {
-      POSTGRES_HOST       = local.data.db_endpoint
-      POSTGRES_PORT       = tostring(local.data.db_port)
+      POSTGRES_HOST       = local.app_db["engine"].host
+      POSTGRES_PORT       = tostring(local.app_db["engine"].port)
       POSTGRES_USER       = lookup(merge(local.default_engine_env, var.engine_env), "POSTGRES_APP_USER", "mikaido_app")
       S3_BUCKET           = local.engine_bucket
       CDN_DISTRIBUTION_ID = length(var.engine_cloudfront_distribution_ids) > 0 ? var.engine_cloudfront_distribution_ids[0] : ""
@@ -205,8 +229,8 @@ locals {
 
   fm_env = merge(
     {
-      POSTGRES_HOST    = local.data.db_endpoint
-      POSTGRES_PORT    = tostring(local.data.db_port)
+      POSTGRES_HOST    = local.app_db["fm"].host
+      POSTGRES_PORT    = tostring(local.app_db["fm"].port)
       POSTGRES_USER    = lookup(merge(local.default_fm_env, var.fm_env), "POSTGRES_APP_USER", "filemanager_app")
       S3_ASSETS_BUCKET = var.fm_assets_bucket
       S3_CREATE_BUCKET = "0" # the bucket exists; its CORS is configured outside the app (S3_MANAGE_CORS=0)
@@ -284,6 +308,19 @@ resource "terraform_data" "preflight" {
     precondition {
       condition     = !var.engine_trust_private_callers || length(local.home_private_cidrs) > 0
       error_message = "engine_trust_private_callers needs network's output home_private_cidrs: apply network first."
+    }
+    # SPEC-PROD-NO-CROSSOVER-V1 B3: an app moves to its own Postgres only once its store and its task SG exist.
+    precondition {
+      condition     = length(local.db_home_missing_store) == 0
+      error_message = "db_home = \"own\" needs the data stack's product_db entry for: ${join(", ", local.db_home_missing_store)} (apply data with products.<app>.create = true first)."
+    }
+    precondition {
+      condition     = length(local.db_home_missing_sg) == 0
+      error_message = "db_home = \"own\" needs network's product_task_security_group_ids entry for: ${join(", ", local.db_home_missing_sg)} (apply network first): without it the task cannot reach its own instance."
+    }
+    precondition {
+      condition     = length(local.db_env_conflicts) == 0
+      error_message = "db_home = \"own\" sets the DB host and port itself; remove from the env variables: ${join(", ", local.db_env_conflicts)}."
     }
   }
 }
