@@ -48,6 +48,28 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
   --policy-document file://iam/gkoi-orchestrator-upgrade-page.json
 ```
 
+- `gkoi-orchestrator-db-split.json` — what the orchestrator needs to run the no-crossover split's one-off tasks
+  (SPEC-PROD-NO-CROSSOVER-V1 B5b, stack `envs/prod2/db-restore`): `ssm:GetParameter` on
+  `/gkoi/prod2/db-restore/run-config` (its `prune_families` / `flush_families` and `networks.<family>`); `ecs:RunTask` on
+  `gkoi-prod2-db-prune-{cms,engine,fm,trial}` and `gkoi-prod2-valkey-flush-{cms,engine,fm,trial}` only, only in cluster
+  `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-db-split-*` only (one execution role per product; the tasks have
+  NO task role), only to ECS tasks; `ecs:DescribeTasks` in that cluster (the exit code); `logs:GetLogEvents` on
+  `/gkoi/prod2/ecs/db-restore`. **The same risk as the stats bootstrap below, and larger:** a RunTask caller may override a
+  container's command, and these execution roles inject the OLD RDS master, each product's NEW master, the app
+  passwords and both Valkey URLs (with their auth tokens); with the log read, the holder of this policy can read all of
+  them. The spec (section 6.1) has the operator attach it before the rehearsal; whether it stays attached after the
+  window (section 6.3) is the operator's call, not decided in the spec. Not validated with Access Analyzer (no AWS
+  call when written). Attach it AFTER `envs/prod2/db-restore` is applied:
+
+```bash
+aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-db-split \
+  --policy-document file://iam/gkoi-orchestrator-db-split.json
+# check from the dev box (prints the run config JSON, no AccessDenied):
+gkoi-aws ssm get-parameter --name /gkoi/prod2/db-restore/run-config --query Parameter.Value --output text
+# to detach it, if that is decided:
+aws iam delete-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-db-split
+```
+
 - `gkoi-orchestrator-stats-bootstrap.json` — **not attached; attaching it would let its holder read the RDS master
   password via RunTask overrides plus the log; only for a future orchestrator-run bootstrap, after that risk is
   accepted.** (A RunTask caller may override the container's command — e.g. to print `PGPASSWORD`, which the task's

@@ -13,7 +13,7 @@
 #   --no-wait            start and print the task ARN only
 #   --dry-run            print the RunTask request; start nothing
 #
-# Reads the run config (cluster, subnets, SG, family, log group) from SSM /gkoi/prod2/db-restore/run-config.
+# Reads the run config (cluster, family, its network, log group) from SSM /gkoi/prod2/db-restore/run-config.
 # Exit: the restore container's exit code (0 = RESTORE_OK; restore.sh/fetch.sh list the others), 1 on a tool error.
 # The task's log carries no secret; it is printed as is.
 set -euo pipefail
@@ -47,13 +47,20 @@ cfg="$(awsc ssm get-parameter --name /gkoi/prod2/db-restore/run-config --query P
   || die "cannot read SSM /gkoi/prod2/db-restore/run-config (is the db-restore stack applied?)"
 CLUSTER="$(jq -r .cluster <<<"$cfg")" GROUP="$(jq -r .log_group <<<"$cfg")" FAMILY="$(jq -r --arg a "$APP" '.families[$a] // empty' <<<"$cfg")"
 [ -n "$FAMILY" ] || die "the run config has no task family for $APP"
+# The family's OWN network (SPEC-PROD-NO-CROSSOVER-V1 B5b): networks.<family> = its subnets + SG list. A config with
+# NO `networks` key is the pre-B5b shape (one top-level subnets / securityGroups pair): still accepted until B8 deletes
+# that branch.
+NET="$(jq -c --arg f "$FAMILY" 'if has("networks") then (.networks[$f] // empty) else {subnets, securityGroups} end' <<<"$cfg")"
+[ -n "$NET" ] || die "the run config has no network for $FAMILY (is envs/prod2/db-restore applied with B5b?)"
+jq -e '(.subnets | type == "array" and length > 0) and (.securityGroups | type == "array" and length > 0)' <<<"$NET" >/dev/null \
+  || die "the run config's network for $FAMILY lacks its subnets / securityGroups"
 
 drop_value=""; [ "$DROP" = 0 ] || drop_value="$DB"   # restore.sh drops only when DROP_FIRST names the database
-jq -n --argjson c "$cfg" --arg fam "$FAMILY" --arg key "$KEY" --arg sha "$SHA" --arg gen "$GEN" --arg drop "$drop_value" '
+jq -n --argjson c "$cfg" --argjson net "$NET" --arg fam "$FAMILY" --arg key "$KEY" --arg sha "$SHA" --arg gen "$GEN" --arg drop "$drop_value" '
   def e($n; $v): {name: $n, value: $v};
   { cluster: $c.cluster, taskDefinition: $fam, launchType: "FARGATE", platformVersion: "LATEST", count: 1,
     startedBy: "gkoi-db-restore",
-    networkConfiguration: { awsvpcConfiguration: { subnets: $c.subnets, securityGroups: $c.securityGroups, assignPublicIp: "DISABLED" } },
+    networkConfiguration: { awsvpcConfiguration: { subnets: $net.subnets, securityGroups: $net.securityGroups, assignPublicIp: "DISABLED" } },
     overrides: { containerOverrides: [
       { name: "fetch",   environment: [e("DUMP_KEY"; $key), e("DUMP_SHA256"; $sha), e("GENERATE_PASSWORD"; $gen)] },
       { name: "restore", environment: [e("DROP_FIRST"; $drop)] } ] } }' > "$GKOI_WORK/run-task.json"
