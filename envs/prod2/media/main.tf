@@ -1,4 +1,4 @@
-# Stage P5 — media: the GKOI media boxes on EC2, one ASG (min/max 1) per enabled region of var.media_regions, each
+# Stage P5 — media: the GKOI media boxes on EC2, one ASG (min/max 1; up to max_boxes) per enabled region of var.media_regions, each
 # REGISTERING its pools with the engine (SPEC-ENGINE-DYNAMIC-REGIONS-V1 C1: MEDIA_BOX_INSTANCES, no static list), plus
 # the private path to the engine api (internal-alb.tf) and the box's Valkey rule. README.md has the order, the
 # rehearsal, the window and the rollback.
@@ -188,6 +188,9 @@ locals {
       # srt: the pools publish :8890/udp at (i+1)8890 and register publicSrtPort.
       local.ingest_auto_on ? { cert_sans = { (v.serve_live_names ? local.stream_host_live[k] : v.rehearsal_stream_host) = [var.ingest_auto_host] } } : {},
       var.ingest_srt ? { srt = true } : {},
+      # the optional per-flow fq maxrate (variables.tf) — absent at the default 0 (fq + BBR pacing only)
+      var.fq_flow_maxrate_mbit > 0 ? { fq_flow_maxrate_mbit = var.fq_flow_maxrate_mbit } : {},
+      # (max_boxes > 1: the module adds `slots` + `cert_cache`; media_probe_port: `probe_port` — absent at the defaults)
     )
   }
 
@@ -198,11 +201,19 @@ locals {
     })
   }
 
+  # ---- SPEC-MEDIA-MULTI-SERVER-V1 (media_regions.*.max_boxes / weighted_dns) — EMPTY at max_boxes = 1 ------------------
+  # Slot k's static name: stream-<key>-<k>.gkoi.com (a DNS-01 name too: it is on the slot's certificate lineage).
+  slot_hosts = { for k, v in local.enabled : k => v.max_boxes > 1 ? [for i in range(1, v.max_boxes + 1) : "stream-${k}-${i}.gkoi.com"] : [] }
+  # weighted_dns: the region's live stream + origin names leave the plain live records and become weighted per slot.
+  weighted_records = { for k, v in local.enabled : k => v.max_boxes > 1 && v.weighted_dns ? distinct([local.stream_host_live[k], v.live_origin_host]) : [] }
+
   rehearsal_records = { for k, v in local.enabled : k => [v.rehearsal_stream_host, v.rehearsal_origin_host] }
-  live_records      = { for k, v in local.enabled : k => v.manage_live_records ? distinct(concat([local.stream_host_live[k], v.live_origin_host], local.old_live_record[k])) : [] }
+  live_records = { for k, v in local.enabled : k => v.manage_live_records ? [
+    for n in distinct(concat([local.stream_host_live[k], v.live_origin_host], local.old_live_record[k])) : n if !contains(local.weighted_records[k], n)
+  ] : [] }
   # The DNS-01 scope (IAM) = every certificate name: the cert hosts, the old live stream name of a renamed region (its
   # lineage still renews on the box) and the automatic name (a SAN of the stream lineage). At the defaults = cert_hosts.
-  acme_names = { for k, v in local.enabled : k => distinct(concat(local.config[k].cert_hosts, [v.live_stream_host], local.ingest_auto_on ? [var.ingest_auto_host] : [])) }
+  acme_names = { for k, v in local.enabled : k => distinct(concat(local.config[k].cert_hosts, [v.live_stream_host], local.ingest_auto_on ? [var.ingest_auto_host] : [], local.slot_hosts[k])) }
 
   secret_arns = {
     for k, v in local.enabled : k => concat(
@@ -361,6 +372,12 @@ module "box_usw2" {
   auto_latency_record         = var.ingest_auto_latency_records
   log_prefix                  = local.config.usw2.cw.log_prefix
   cert_renewal_alarm          = var.cert_renewal_alarms
+  max_boxes                   = local.enabled.usw2.max_boxes
+  slot_hosts                  = local.slot_hosts.usw2
+  weighted_dns                = local.enabled.usw2.weighted_dns
+  weighted_records            = local.weighted_records.usw2
+  auto_alias_name             = local.stream_host_live.usw2
+  probe_port                  = var.media_probe_port
 }
 
 module "box_euc1" {
@@ -401,6 +418,12 @@ module "box_euc1" {
   auto_latency_record         = var.ingest_auto_latency_records
   log_prefix                  = local.config.euc1.cw.log_prefix
   cert_renewal_alarm          = var.cert_renewal_alarms
+  max_boxes                   = local.enabled.euc1.max_boxes
+  slot_hosts                  = local.slot_hosts.euc1
+  weighted_dns                = local.enabled.euc1.weighted_dns
+  weighted_records            = local.weighted_records.euc1
+  auto_alias_name             = local.stream_host_live.euc1
+  probe_port                  = var.media_probe_port
 }
 
 module "box_use1" {
@@ -441,6 +464,12 @@ module "box_use1" {
   auto_latency_record         = var.ingest_auto_latency_records
   log_prefix                  = local.config.use1.cw.log_prefix
   cert_renewal_alarm          = var.cert_renewal_alarms
+  max_boxes                   = local.enabled.use1.max_boxes
+  slot_hosts                  = local.slot_hosts.use1
+  weighted_dns                = local.enabled.use1.weighted_dns
+  weighted_records            = local.weighted_records.use1
+  auto_alias_name             = local.stream_host_live.use1
+  probe_port                  = var.media_probe_port
 }
 
 module "box_apne1" {
@@ -481,6 +510,12 @@ module "box_apne1" {
   auto_latency_record         = var.ingest_auto_latency_records
   log_prefix                  = local.config.apne1.cw.log_prefix
   cert_renewal_alarm          = var.cert_renewal_alarms
+  max_boxes                   = local.enabled.apne1.max_boxes
+  slot_hosts                  = local.slot_hosts.apne1
+  weighted_dns                = local.enabled.apne1.weighted_dns
+  weighted_records            = local.weighted_records.apne1
+  auto_alias_name             = local.stream_host_live.apne1
+  probe_port                  = var.media_probe_port
 }
 
 # Singapore (SPEC-MEDIA-SCALING-V1 §9) — defined, OFF (media_regions.apse1.enabled + modules/regions apse1.enabled).
@@ -523,6 +558,12 @@ module "box_apse1" {
   auto_latency_record         = var.ingest_auto_latency_records
   log_prefix                  = local.config.apse1.cw.log_prefix
   cert_renewal_alarm          = var.cert_renewal_alarms
+  max_boxes                   = local.enabled.apse1.max_boxes
+  slot_hosts                  = local.slot_hosts.apse1
+  weighted_dns                = local.enabled.apse1.weighted_dns
+  weighted_records            = local.weighted_records.apse1
+  auto_alias_name             = local.stream_host_live.apse1
+  probe_port                  = var.media_probe_port
 }
 
 # --- Valkey (data stack) from the home box: a same-VPC SG reference. The spoke boxes come in through the data

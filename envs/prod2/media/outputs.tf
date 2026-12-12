@@ -46,6 +46,22 @@ output "ingest" {
   }
 }
 
+output "multi" {
+  description = <<-EOT
+    SPEC-MEDIA-MULTI-SERVER-V1: per region with max_boxes > 1 — its slots (EIP, allocation, static name, calculated health
+    check), the certificate cache bucket and the names that are (or become, with weighted_dns) weighted. The window's
+    change batch reads it (README "More than one box per region"). {} while every region has max_boxes = 1.
+  EOT
+  value = {
+    for k, b in local.boxes : k => {
+      slots             = b.slots
+      cert_cache_bucket = b.cert_cache_bucket
+      weighted_names    = distinct([local.stream_host_live[k], local.enabled[k].live_origin_host])
+      weighted_dns      = local.enabled[k].weighted_dns
+    } if local.enabled[k].max_boxes > 1
+  }
+}
+
 output "portal_internal_url" {
   description = "PORTAL_INTERNAL_URL the boxes use (the engine api's /internal/** through the internal ALB)."
   value       = local.portal_internal_url

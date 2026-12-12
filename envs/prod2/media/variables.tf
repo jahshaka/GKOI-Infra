@@ -37,6 +37,12 @@ variable "media_regions" {
       origin_ingress_cidrs  extra CIDRs to 443 besides CloudFront's origin-facing list (a rehearsal tester)
       origin_open_to_world  443 from anywhere (the retired Lightsail box's rule); default false = CloudFront only
       instance_type, pool_count (1–5), root_volume_gib, min_size / max_size / desired_capacity — see the defaults
+      max_boxes             SPEC-MEDIA-MULTI-SERVER-V1: the region's address slots (1–3, default 1 = today, nothing new).
+                            >1: slots 2..n (EIPs tagged gkoi-media-slot), the slot names stream-<key>-<k>.gkoi.com, per-slot
+                            health checks + IngestAccepting(Slot) alarms, the certificate cache, the SG self-rule (A5), the
+                            per-box CPU alarm. max_size may then go up to it (README "More than one box per region")
+      weighted_dns          max_boxes > 1 only, the WINDOW step after the manual change batch: the live stream + origin
+                            names become weighted per slot and the stream.gkoi.com member an alias to them (default false)
   EOT
   type = map(object({
     enabled               = bool
@@ -56,6 +62,8 @@ variable "media_regions" {
     min_size              = optional(number, 1)
     max_size              = optional(number, 1)
     desired_capacity      = optional(number, 1)
+    max_boxes             = optional(number, 1)
+    weighted_dns          = optional(bool, false)
   }))
   default = {
     usw2 = {
@@ -139,15 +147,28 @@ variable "media_regions" {
     error_message = "Every host must be a single label under gkoi.com (the zone; certbot DNS-01 writes _acme-challenge.<host>)."
   }
   validation {
-    condition     = alltrue([for v in values(var.media_regions) : v.min_size <= v.desired_capacity && v.desired_capacity <= v.max_size && v.max_size <= 1])
-    error_message = "min <= desired <= max <= 1: ONE Elastic IP per region (README 'More than one box per region')."
+    condition     = alltrue([for v in values(var.media_regions) : v.max_boxes >= 1 && v.max_boxes <= 3 && floor(v.max_boxes) == v.max_boxes])
+    error_message = "max_boxes must be 1, 2 or 3 (address slots per region; the EIP quota is 5 per region — README)."
+  }
+  validation {
+    condition     = alltrue([for v in values(var.media_regions) : v.min_size <= v.desired_capacity && v.desired_capacity <= v.max_size && v.max_size <= v.max_boxes])
+    error_message = "min <= desired <= max <= max_boxes: one address slot per box (README 'More than one box per region')."
+  }
+  validation {
+    condition     = alltrue([for v in values(var.media_regions) : !v.weighted_dns || (v.max_boxes > 1 && v.serve_live_names && v.manage_live_records)])
+    error_message = "weighted_dns needs max_boxes > 1 and the region serving + managing its live names."
   }
 }
 
 variable "default_instance_type" {
-  description = "Plan §1: m7i/m7a.xlarge (4 vCPU / 16 GiB, x86 — ffmpeg + MediaMTX images are amd64). m7i is the cheaper of the two."
+  description = <<-EOT
+    Every media box in every region (the scale-out slots too: one launch template per region). Operator ruling
+    2026-12-07: m6in.xlarge (4 vCPU / 16 GiB, x86 — the images are amd64; 6.25 Gb/s network baseline vs m7i.xlarge's
+    1.5625 — bandwidth binds before CPU). Was m7i.xlarge. A per-region media_regions.<key>.instance_type overrides it.
+    PRECONDITION (README "Instance type"): the type must be offered in BOTH of the region's network AZs.
+  EOT
   type        = string
-  default     = "m7i.xlarge"
+  default     = "m6in.xlarge"
 }
 
 variable "ami_ssm_parameter" {
@@ -312,6 +333,21 @@ variable "udp_buffer_bytes" {
   default     = 4194304
 }
 
+variable "fq_flow_maxrate_mbit" {
+  description = <<-EOT
+    Optional per-FLOW cap (Mbit/s) on every media box's primary NIC: one `fq maxrate` root qdisc instead of fq per queue
+    (box/media-bootstrap.sh, phase sysctl; MEDIA-BANDWIDTH-OPTIONS-2026-12-07 §4 suggests 300). It caps EVERY outbound flow
+    — a recording PUT to S3, an origin fetch, a WebRTC/UDP flow — never the box's total. 0 = OFF (default): fq + BBR pacing
+    only (always on). Turn on only after the load test's bw_out_allowance_exceeded before/after says fq + BBR is not enough.
+  EOT
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.fq_flow_maxrate_mbit == 0 || (var.fq_flow_maxrate_mbit >= 50 && var.fq_flow_maxrate_mbit <= 5000 && floor(var.fq_flow_maxrate_mbit) == var.fq_flow_maxrate_mbit)
+    error_message = "fq_flow_maxrate_mbit: 0 (off) or a whole number 50–5000 (a stream is ~6–12 Mb/s; the box ~5 Gb/s to the internet)."
+  }
+}
+
 variable "origin_max_conns_per_viewer" {
   type    = number
   default = 100
@@ -391,4 +427,14 @@ variable "cert_renewal_alarms" {
   description = "true = per box a metric filter on its bootstrap log group (certbot's log) + an alarm on any certificate renewal / issue failure."
   type        = bool
   default     = true
+}
+
+variable "media_probe_port" {
+  description = <<-EOT
+    true = every box: tcp/8443 open to the world (box SG) + the compose publishes the origin's /probe listener 8443:8444
+    (SPEC-MEDIA-SCALING-V1 §5.3). RELEASE GATE (§9 addendum): the probe must move into its OWN container first — an idle
+    flood on this port would otherwise fill the playback origin's worker_connections. Default false = today.
+  EOT
+  type        = bool
+  default     = false
 }

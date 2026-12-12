@@ -162,3 +162,68 @@ box_idle() {
 }
 
 box_report() { agent_call GET /drain 2>/dev/null || printf '{"agent":"not running"}'; }
+
+# ---- address slots (SPEC-MEDIA-MULTI-SERVER-V1; config .slots, present only when the region has max_boxes > 1) ---------
+SLOT_FILE="$STATE/slot"
+slot_mode() { jq -e '(.slots // []) | length > 0' "$CFG" >/dev/null 2>&1; }
+
+own_slot() { # → this box's slot number: the slot whose EIP IMDS shows, else the one phase eip recorded
+  local ip k
+  ip="$(public_ip)"
+  if [ -n "$ip" ] && k="$(jq -er --arg ip "$ip" '.slots[] | select(.public_ip == $ip) | .slot' "$CFG" 2>/dev/null)"; then
+    printf '%s\n' "$k"; return 0
+  fi
+  [ -s "$SLOT_FILE" ] || return 1
+  k="$(cat "$SLOT_FILE")"
+  jq -e --argjson k "$k" 'any(.slots[]; .slot == $k)' "$CFG" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$k"
+}
+
+slot_host() { jq -er --argjson k "$1" '.slots[] | select(.slot == $k) | .host' "$CFG"; } # SLOT → its static name
+
+# The host's primary interface (the default route's): its sysfs statistics feed the agent's txMbps / rxMbps.
+primary_if() { ip -o route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }'; }
+
+# ---- the certificate cache (config .cert_cache: the region's bucket; one object per slot lineage) ------------------
+LE=/etc/letsencrypt
+cert_cache_uri() { printf 's3://%s/%s%s.tgz' "$(cfg .cert_cache.bucket)" "$(cfg .cert_cache.prefix)" "$1"; }
+
+cert_cache_save() { # LINEAGE → its live/archive/renewal files + the ACME account its renewal uses, to the cache (SSE)
+  local lin="$1" acct paths=() a tmp rc=0
+  [ -s "$LE/renewal/$lin.conf" ] || { warn "cert cache: no renewal config for $lin — not saved"; return 1; }
+  acct="$(sed -n 's/^account *= *//p' "$LE/renewal/$lin.conf" | head -1)"
+  paths=("live/$lin" "archive/$lin" "renewal/$lin.conf")
+  if [ -n "$acct" ]; then
+    while IFS= read -r a; do paths+=("$a"); done < <(cd "$LE" && find accounts -mindepth 3 -maxdepth 4 -type d -name "$acct" 2>/dev/null)
+  fi
+  tmp="$(mktemp --suffix .tgz)"
+  tar -C "$LE" -czf "$tmp" "${paths[@]}" || { rm -f "$tmp"; warn "cert cache: cannot pack $lin"; return 1; }
+  aws s3 cp --only-show-errors --region "$(cfg .cert_cache.region)" --sse AES256 "$tmp" "$(cert_cache_uri "$lin")" || rc=1
+  rm -f "$tmp"
+  if [ $rc -eq 0 ]; then say "cert cache: $lin saved"; else warn "cert cache: upload of $lin failed (the next box of this slot issues anew)"; fi
+  return $rc
+}
+
+cert_cache_restore() { # LINEAGE → 0 = restored from the cache (unexpired); 1 = no usable cached copy (the caller issues)
+  local lin="$1" tmp m bad=""
+  tmp="$(mktemp --suffix .tgz)"
+  if ! aws s3 cp --only-show-errors --region "$(cfg .cert_cache.region)" "$(cert_cache_uri "$lin")" "$tmp" 2>/dev/null; then
+    rm -f "$tmp"; say "cert cache: no cached lineage $lin"; return 1
+  fi
+  # Only this lineage's own paths and an ACME account — never anything else under /etc/letsencrypt (or outside it).
+  while IFS= read -r m; do
+    case "$m" in
+      live/|archive/|renewal/|live/"$lin"|live/"$lin"/*|archive/"$lin"|archive/"$lin"/*|renewal/"$lin".conf|accounts|accounts/*) ;;
+      *) bad+=" $m" ;;
+    esac
+    case "$m" in *..*|/*) bad+=" $m" ;; esac
+  done < <(tar -tzf "$tmp" 2>/dev/null || echo "<unreadable>")
+  if [ -n "$bad" ]; then rm -f "$tmp"; warn "cert cache: $lin holds unexpected paths:$bad — ignored"; return 1; fi
+  install -d -m 0755 "$LE"
+  tar -C "$LE" -xzf "$tmp" --skip-old-files || { rm -f "$tmp"; warn "cert cache: cannot unpack $lin"; return 1; }
+  rm -f "$tmp"
+  if ! openssl x509 -checkend 0 -noout -in "$LE/live/$lin/cert.pem" >/dev/null 2>&1; then
+    warn "cert cache: the cached $lin is expired or unreadable"; return 1
+  fi
+  say "cert cache: $lin restored"
+}

@@ -45,6 +45,24 @@ locals {
     "gkoi-media" = var.key
     role         = "media"
   }
+
+  # ---- SPEC-MEDIA-MULTI-SERVER-V1: address slots (every map/list below is EMPTY at max_boxes = 1) ----------------
+  multi           = var.max_boxes > 1
+  slot_keys       = local.multi ? [for k in range(1, var.max_boxes + 1) : tostring(k)] : []
+  extra_slot_keys = local.multi ? [for k in range(2, var.max_boxes + 1) : tostring(k)] : []
+  # slot k → its EIP (slot 1 = aws_eip.this, the address the region has today)
+  slots = local.multi ? merge(
+    { "1" = { allocation_id = aws_eip.this.allocation_id, public_ip = aws_eip.this.public_ip } },
+    { for k, e in aws_eip.slot : k => { allocation_id = e.allocation_id, public_ip = e.public_ip } },
+  ) : {}
+  slot_host = local.multi ? { for i, h in var.slot_hosts : tostring(i + 1) => h } : {}
+  # The allocations the box may associate to itself (IAM OwnEip): today's one, or every slot.
+  eip_allocation_ids = local.multi ? [for k in local.slot_keys : local.slots[k].allocation_id] : [aws_eip.this.allocation_id]
+  weighted_on        = local.multi && var.weighted_dns
+  weighted = local.weighted_on ? {
+    for p in setproduct(var.weighted_records, local.slot_keys) : "${p[0]}#${p[1]}" => { name = p[0], slot = p[1] }
+  } : {}
+  pool_hls = [for i in local.pools : (i + 1) * 10000 + 8888]
 }
 
 data "aws_ssm_parameter" "ami" {
@@ -128,6 +146,29 @@ resource "aws_vpc_security_group_ingress_rule" "engine_cidr" {
   cidr_ipv4         = var.home_cidr
 }
 
+# A5 between the boxes of one region (max_boxes > 1): a box's origin proxies a sibling's session to its private HLS port.
+resource "aws_vpc_security_group_ingress_rule" "pool_hls_self" {
+  for_each                     = local.multi ? toset([for p in local.pool_hls : tostring(p)]) : toset([])
+  security_group_id            = aws_security_group.box.id
+  description                  = "Sibling media box (same region, A5 cross-box origin) to pool HLS ${each.value}"
+  ip_protocol                  = "tcp"
+  from_port                    = tonumber(each.value)
+  to_port                      = tonumber(each.value)
+  referenced_security_group_id = aws_security_group.box.id
+}
+
+# The origin's /probe listener (container 8444 → host 8443), world-open. OFF: release gate (SPEC-MEDIA-SCALING-V1 §9
+# addendum — the probe moves into its own container before this opens).
+resource "aws_vpc_security_group_ingress_rule" "probe" {
+  count             = var.probe_port ? 1 : 0
+  security_group_id = aws_security_group.box.id
+  description       = "Browser region probe (media origin /probe, tcp 8443)"
+  ip_protocol       = "tcp"
+  from_port         = 8443
+  to_port           = 8443
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
 resource "aws_vpc_security_group_egress_rule" "box_all" {
   security_group_id = aws_security_group.box.id
   description       = "All egress (Valkey + the engine over peering, ECR, S3, Secrets Manager, SSM, LetsEncrypt, the platforms)"
@@ -175,9 +216,17 @@ resource "aws_vpc_security_group_ingress_rule" "origin_extra" {
 
 # --- the Elastic IP (the box associates it to itself: phase eip of media-bootstrap.sh) ------------------------
 
+# Slot 1 (max_boxes > 1) is THIS resource: same address, never replaced — only the slot tag is added.
 resource "aws_eip" "this" {
   domain = "vpc"
-  tags   = merge(local.tags, { Name = local.name })
+  tags   = merge(local.tags, { Name = local.name }, local.multi ? { "gkoi-media-slot" = "1" } : {})
+}
+
+# Slots 2..max_boxes (phase eip claims the first free slot at boot, without --allow-reassociation).
+resource "aws_eip" "slot" {
+  for_each = toset(local.extra_slot_keys)
+  domain   = "vpc"
+  tags     = merge(local.tags, { Name = "${local.name}-s${each.key}", "gkoi-media-slot" = each.key })
 }
 
 # --- IAM ---------------------------------------------------------------------------------------------------------
@@ -249,7 +298,7 @@ data "aws_iam_policy_document" "box" {
   statement {
     sid       = "OwnEip"
     actions   = ["ec2:AssociateAddress"]
-    resources = ["arn:aws:ec2:${var.region}:${var.account_id}:instance/*", "arn:aws:ec2:${var.region}:${var.account_id}:elastic-ip/${aws_eip.this.allocation_id}"]
+    resources = concat(["arn:aws:ec2:${var.region}:${var.account_id}:instance/*"], [for a in local.eip_allocation_ids : "arn:aws:ec2:${var.region}:${var.account_id}:elastic-ip/${a}"])
     condition {
       test     = "StringEquals"
       variable = "aws:ResourceTag/gkoi-media"
@@ -287,6 +336,28 @@ data "aws_iam_policy_document" "box" {
       values   = ["TXT"]
     }
   }
+  # max_boxes > 1: the region's certificate cache (one lineage per slot, restored at boot — README).
+  dynamic "statement" {
+    for_each = local.multi ? [1] : []
+    content {
+      sid       = "CertCacheList"
+      actions   = ["s3:ListBucket"]
+      resources = [aws_s3_bucket.certs[0].arn]
+      condition {
+        test     = "StringLike"
+        variable = "s3:prefix"
+        values   = ["slots/*"]
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = local.multi ? [1] : []
+    content {
+      sid       = "CertCacheObjects"
+      actions   = ["s3:GetObject", "s3:PutObject"]
+      resources = ["${aws_s3_bucket.certs[0].arn}/slots/*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "box" {
@@ -313,7 +384,75 @@ resource "aws_ssm_parameter" "config" {
     eip_public_ip     = aws_eip.this.public_ip
     asg_name          = local.name
     lifecycle_hook    = "drain"
-  }))
+    },
+    # ABSENT at max_boxes = 1 / probe_port false (the box then behaves exactly as before; the bootstrap reads them with //)
+    local.multi ? { slots = [for k in local.slot_keys : { slot = tonumber(k), allocation_id = local.slots[k].allocation_id, public_ip = local.slots[k].public_ip, host = lookup(local.slot_host, k, "") }] } : {},
+    local.multi ? { cert_cache = { bucket = one(aws_s3_bucket.certs[*].id), region = var.region, prefix = "slots/" } } : {},
+    var.probe_port ? { probe_port = true } : {},
+  ))
+}
+
+# --- the certificate cache (max_boxes > 1): one lineage per slot, so a scale-up issues nothing ---------------------
+# A box restores its slot's lineage at boot (phase certs), renews only near expiry, and writes the lineage back after an
+# issue / renewal (cert-hook.sh). Private keys: SSE, no public access, TLS only, no versions kept.
+
+resource "aws_s3_bucket" "certs" {
+  count  = local.multi ? 1 : 0
+  bucket = "${local.name}-certs-${var.account_id}"
+  tags   = { Name = "${local.name}-certs" }
+}
+
+resource "aws_s3_bucket_public_access_block" "certs" {
+  count                   = local.multi ? 1 : 0
+  bucket                  = aws_s3_bucket.certs[0].id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "certs" {
+  count  = local.multi ? 1 : 0
+  bucket = aws_s3_bucket.certs[0].id
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "certs" {
+  count  = local.multi ? 1 : 0
+  bucket = aws_s3_bucket.certs[0].id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+data "aws_iam_policy_document" "certs_bucket" {
+  count = local.multi ? 1 : 0
+  statement {
+    sid       = "TlsOnly"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.certs[0].arn, "${aws_s3_bucket.certs[0].arn}/*"]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "certs" {
+  count      = local.multi ? 1 : 0
+  bucket     = aws_s3_bucket.certs[0].id
+  policy     = data.aws_iam_policy_document.certs_bucket[0].json
+  depends_on = [aws_s3_bucket_public_access_block.certs]
 }
 
 # --- launch template + ASG ---------------------------------------------------------------------------------------
@@ -405,8 +544,28 @@ resource "aws_autoscaling_group" "box" {
 
   depends_on = [aws_ssm_parameter.config] # the box reads it at boot (and, through it, the uploaded bundle)
 
-  # No instance_refresh block: ONE EIP per region means a new box would take the address from a live one. Replacing the
-  # box is a window step (README "Replacing the box"); an image release never replaces it (box/roll.sh, in place).
+  lifecycle {
+    precondition {
+      condition     = var.max_size <= var.max_boxes
+      error_message = "${var.key}: max_size ${var.max_size} > max_boxes ${var.max_boxes} — a box beyond the address slots would fail its boot (phase eip: no free slot)."
+    }
+    precondition {
+      condition     = !local.multi || length(var.slot_hosts) == var.max_boxes
+      error_message = "${var.key}: max_boxes ${var.max_boxes} needs one slot host per slot (slot_hosts has ${length(var.slot_hosts)})."
+    }
+    precondition {
+      condition     = !local.multi || local.auto_on
+      error_message = "${var.key}: max_boxes > 1 needs auto_host (each slot's health check reads its IngestAccepting alarm)."
+    }
+    precondition {
+      condition     = !var.weighted_dns || (local.multi && length(var.weighted_records) > 0)
+      error_message = "${var.key}: weighted_dns needs max_boxes > 1 and the names to weight (weighted_records)."
+    }
+  }
+
+  # No instance_refresh block: with ONE EIP a new box would take the address from a live one. With slots (max_boxes > 1)
+  # it becomes possible (the terminate hook drains) — left for a later step (SPEC-MEDIA-MULTI-SERVER-V1 §2.6). An image
+  # release never replaces a box (box/roll.sh, in place, one box at a time: SSM --max-concurrency 1).
 }
 
 # --- DNS: the rehearsal names always; the live names only when the stack is told to take them over ------------
@@ -431,6 +590,36 @@ resource "aws_route53_record" "live" {
   ttl             = 60
   records         = [aws_eip.this.public_ip]
   allow_overwrite = true
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# max_boxes > 1: each slot's static name (stream-<key>-<k>) — the one exact box (the engine's boxHost, the ICE host).
+resource "aws_route53_record" "slot" {
+  for_each = local.slot_host
+  zone_id  = var.zone_id
+  name     = each.value
+  type     = "A"
+  ttl      = 60
+  records  = [local.slots[each.key].public_ip]
+}
+
+# weighted_dns (the window step after the manual change batch, README): the region's live stream + origin names as one
+# weighted record per slot, each on its slot's calculated health check — a draining / full / dead box leaves the name by
+# itself; the region stays while one box accepts. prevent_destroy like the live names.
+resource "aws_route53_record" "weighted" {
+  for_each        = local.weighted
+  zone_id         = var.zone_id
+  name            = each.value.name
+  type            = "A"
+  ttl             = 60
+  records         = [local.slots[each.value.slot].public_ip]
+  set_identifier  = "${var.key}-s${each.value.slot}"
+  health_check_id = aws_route53_health_check.slot[each.value.slot].id
+  weighted_routing_policy {
+    weight = 1
+  }
   lifecycle {
     prevent_destroy = true
   }
@@ -470,6 +659,27 @@ resource "aws_cloudwatch_metric_alarm" "cpu" {
   ok_actions          = var.alarm_topic_arn == null ? [] : [var.alarm_topic_arn]
 }
 
+# max_boxes > 1: the HOTTEST box, not the ASG average (one hot box no longer hides behind a cool one). A Metrics
+# Insights alarm, one contributor per instance, on the CloudWatch agent's per-instance cpu series (GKOI/Media,
+# dimensions AutoScalingGroupName + InstanceId + cpu — box/cloudwatch-agent.json.tmpl).
+resource "aws_cloudwatch_metric_alarm" "cpu_box" {
+  count               = local.multi ? 1 : 0
+  alarm_name          = "${local.name}-box-cpu-high"
+  alarm_description   = "Media ${var.key}: a box's CPU above 75 % for 15 minutes (per box: GROUP BY InstanceId)"
+  evaluation_periods  = 3
+  threshold           = 75
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = var.alarm_topic_arn == null ? [] : [var.alarm_topic_arn]
+  ok_actions          = var.alarm_topic_arn == null ? [] : [var.alarm_topic_arn]
+  metric_query {
+    id          = "q1"
+    expression  = "SELECT MAX(cpu_usage_active) FROM SCHEMA(\"GKOI/Media\", AutoScalingGroupName, InstanceId, cpu) WHERE AutoScalingGroupName = '${local.name}' GROUP BY InstanceId ORDER BY MAX() DESC"
+    period      = 300
+    return_data = true
+  }
+}
+
 resource "aws_cloudwatch_metric_alarm" "status" {
   alarm_name          = "${local.name}-status-check"
   alarm_description   = "Media ${var.key}: EC2 status check failing for 5 minutes"
@@ -507,7 +717,8 @@ resource "aws_cloudwatch_metric_alarm" "disk" {
 # =================================================================================================================
 
 locals {
-  auto_on = var.auto_host != ""
+  auto_on    = var.auto_host != ""
+  auto_alias = local.weighted_on && var.auto_alias_name != ""
   # The media agent LOGS (it has no CloudWatch client) one line a minute while INGEST_ACCEPTING_METRIC=1:
   #   {"svc":"media-agent","msg":"ingest accepting","metric":"IngestAccepting","value":1,"box":…,"region":…,"reasons":[],"at":…}
   # The CloudWatch agent ships Docker's json-file lines as they are, so each event is Docker's wrapper
@@ -555,6 +766,41 @@ resource "aws_cloudwatch_metric_alarm" "ingest_accepting" {
   depends_on          = [aws_cloudwatch_log_metric_filter.ingest_accepting]
 }
 
+# max_boxes > 1: the same metric PER SLOT. The box's compose gives the media agent GKOI_MEDIA_SLOT=<k> and Docker's
+# json-file driver writes it into every line ("attrs":{"GKOI_MEDIA_SLOT":"<k>"}); these filters publish IngestAccepting
+# with a Slot dimension from it. The region-wide filters above stay as they are (the latency member uses them until
+# weighted_dns).
+resource "aws_cloudwatch_log_metric_filter" "ingest_accepting_slot" {
+  for_each       = local.multi && local.auto_on ? local.accepting_filters : {}
+  name           = "${local.name}-ingest-accepting-slot-${each.key}"
+  log_group_name = "${var.log_prefix}/container"
+  pattern        = "${trimsuffix(each.value, " }")} && $.attrs.GKOI_MEDIA_SLOT = \"*\" }"
+  metric_transformation {
+    namespace  = "GKOI/Media"
+    name       = "IngestAccepting"
+    value      = each.key
+    unit       = "None"
+    dimensions = { Slot = "$.attrs.GKOI_MEDIA_SLOT" }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "ingest_accepting_slot" {
+  for_each            = local.multi && local.auto_on ? toset(local.slot_keys) : toset([])
+  alarm_name          = "${local.name}-s${each.key}-ingest-not-accepting"
+  alarm_description   = "Media ${var.key} slot ${each.key}: IngestAccepting < 1 in 2 of 3 minutes (the box draining / full / down, or no box in the slot) — Route 53 takes the slot out of the region's names"
+  namespace           = "GKOI/Media"
+  metric_name         = "IngestAccepting"
+  dimensions          = { Slot = each.key }
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  depends_on          = [aws_cloudwatch_log_metric_filter.ingest_accepting_slot]
+}
+
 # --- the Route 53 health checks (global; created through this region's provider) ---------------------------------
 
 resource "aws_route53_health_check" "auto_tcp" {
@@ -585,19 +831,58 @@ resource "aws_route53_health_check" "auto" {
   tags                   = { Name = "${local.name}-ingest" }
 }
 
+# max_boxes > 1: per slot — TCP on the slot's address AND its IngestAccepting(Slot) alarm.
+resource "aws_route53_health_check" "slot_tcp" {
+  for_each          = local.multi && local.auto_on ? local.slots : {}
+  type              = "TCP"
+  ip_address        = each.value.public_ip
+  port              = local.public_tcp[0]
+  request_interval  = 10
+  failure_threshold = 3
+  regions           = var.health_check_regions
+  tags              = { Name = "${local.name}-s${each.key}-ingest-tcp" }
+}
+
+resource "aws_route53_health_check" "slot_accepting" {
+  for_each                        = local.multi && local.auto_on ? local.slots : {}
+  type                            = "CLOUDWATCH_METRIC"
+  cloudwatch_alarm_name           = aws_cloudwatch_metric_alarm.ingest_accepting_slot[each.key].alarm_name
+  cloudwatch_alarm_region         = var.region
+  insufficient_data_health_status = "Unhealthy"
+  tags                            = { Name = "${local.name}-s${each.key}-ingest-accepting" }
+}
+
+resource "aws_route53_health_check" "slot" {
+  for_each               = local.multi && local.auto_on ? local.slots : {}
+  type                   = "CALCULATED"
+  child_health_threshold = 2
+  child_healthchecks     = [aws_route53_health_check.slot_tcp[each.key].id, aws_route53_health_check.slot_accepting[each.key].id]
+  tags                   = { Name = "${local.name}-s${each.key}-ingest" }
+}
+
 # --- this region's member of the latency set (IMPORTED after the manual change batch — README) ------------------
+# weighted_dns: the member becomes an ALIAS to the region's weighted name with evaluate-target-health (Route 53 answers
+# from the region while one weighted record is healthy) — an in-place update of the same record (same set identifier).
 
 resource "aws_route53_record" "auto" {
   count           = local.auto_on && var.auto_latency_record ? 1 : 0
   zone_id         = var.zone_id
   name            = var.auto_host
   type            = "A"
-  ttl             = 60
-  records         = [aws_eip.this.public_ip]
+  ttl             = local.auto_alias ? null : 60
+  records         = local.auto_alias ? null : [aws_eip.this.public_ip]
   set_identifier  = var.key
-  health_check_id = aws_route53_health_check.auto[0].id
+  health_check_id = local.auto_alias ? null : aws_route53_health_check.auto[0].id
   latency_routing_policy {
     region = var.region
+  }
+  dynamic "alias" {
+    for_each = local.auto_alias ? [1] : []
+    content {
+      name                   = var.auto_alias_name
+      zone_id                = var.zone_id
+      evaluate_target_health = true
+    }
   }
   lifecycle {
     prevent_destroy = true

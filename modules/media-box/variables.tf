@@ -180,3 +180,55 @@ variable "health_check_regions" {
   type        = list(string)
   default     = ["us-west-1", "us-east-1", "eu-west-1"]
 }
+
+# --- SPEC-MEDIA-MULTI-SERVER-V1 (several boxes per region): every default = today's one-box region (no resource, no
+# rule, no config key changes). README "More than one box per region". ------------------------------------------------
+
+variable "max_boxes" {
+  description = <<-EOT
+    The region's address SLOTS (1-3). 1 = today: one EIP, no slot tag, no slot names. >1 = slot 1 is today's EIP (same
+    resource, never replaced) + slots 2..n as new EIPs tagged gkoi-media-slot=<k>; each slot gets its static name
+    (slot_hosts), a TCP + IngestAccepting(Slot) health check, its certificate cache entry; the box SG reaches itself on
+    the pools' HLS ports (A5); the config carries the slot list and the certificate cache. The ASG max must stay <= it.
+  EOT
+  type        = number
+  default     = 1
+  validation {
+    condition     = var.max_boxes >= 1 && var.max_boxes <= 3 && floor(var.max_boxes) == var.max_boxes
+    error_message = "max_boxes must be 1, 2 or 3."
+  }
+}
+
+variable "slot_hosts" {
+  description = "max_boxes > 1: slot k's static name (stream-<key>-<k>.gkoi.com), index 0 = slot 1. Empty at max_boxes = 1."
+  type        = list(string)
+  default     = []
+}
+
+variable "weighted_dns" {
+  description = <<-EOT
+    max_boxes > 1 only: true = weighted_records are WEIGHTED A records, one per slot (set id <key>-s<k>, weight 1, the
+    slot's calculated health check), and this region's auto_host latency member becomes an ALIAS to auto_alias_name
+    (evaluate-target-health). The window step after the manual change batch (README) — false keeps today's records.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "weighted_records" {
+  description = "weighted_dns: the names that become weighted per slot (the region's live stream name + its origin-live name). The stack takes them OUT of live_records."
+  type        = list(string)
+  default     = []
+}
+
+variable "auto_alias_name" {
+  description = "weighted_dns: the weighted name the auto_host latency member aliases (the region's live stream name)."
+  type        = string
+  default     = ""
+}
+
+variable "probe_port" {
+  description = "true = tcp/8443 open to the world on the box SG (the origin's /probe listener; the box config publishes 8443:8444). RELEASE GATE: SPEC-MEDIA-SCALING-V1 §9 addendum — the probe moves to its own container first."
+  type        = bool
+  default     = false
+}
