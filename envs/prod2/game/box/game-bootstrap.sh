@@ -73,18 +73,18 @@ base_matchd() { printf '%s/config/matchd.%s.json' "$WR" "$(cfg .warroom_env)"; }
 phase_config() {
   local region key param val tmp
   local missing=() t
+  apt_net_conf # Acquire::Retries + timeouts for every apt run on this box, the War Room tool's included (game-lib.sh)
   for t in jq unzip rsync; do have "$t" || missing+=("$t"); done
   if [ ${#missing[@]} -gt 0 ]; then
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update -q || die "apt-get update failed"
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends "${missing[@]}" \
-      || die "apt-get install ${missing[*]} failed"
+    apt_install --no-install-recommends "${missing[@]}" || die "apt-get install ${missing[*]} failed"
   fi
   ensure_aws_cli # the snap with short retries, else the pinned zip (game-lib.sh) — unzip first
   region="$(own_region)" || die "no region from IMDS"
   key="$(cfg .key)" || die "no key in $CFG (the user-data writes the first copy)"
   param="/gkoi/prod2/game/$key/config"
   # Captured, not redirected: under SSM Run Command the snap aws CLI wrote NOTHING to a redirected file and exited 0.
-  val="$(aws ssm get-parameter --region "$region" --name "$param" --query Parameter.Value --output text)" || die "cannot read $param"
+  val="$(retry "read $param" aws ssm get-parameter --region "$region" --name "$param" --query Parameter.Value --output text)" \
+    || die "cannot read $param"
   tmp="$(mktemp)"; printf '%s\n' "$val" > "$tmp"
   jq -e '.v == 1 and (.key | type == "string") and (.image.tag | type == "string")' "$tmp" >/dev/null \
     || { rm -f "$tmp"; die "$param is not a v1 game box config"; }
@@ -97,7 +97,8 @@ phase_config() {
     [[ "$f" =~ ^[A-Za-z0-9._-]+$ ]] || die "bundle file name '$f' is not plain"
     have_sha="$( [ -f "$BOX/$f" ] && sha256sum "$BOX/$f" | cut -d' ' -f1 || true)"
     [ "$have_sha" = "$sha" ] && continue
-    aws s3 cp --only-show-errors --region "$bregion" "s3://$bucket/$prefix$f" "$BOX/$f.new" || die "cannot download $prefix$f"
+    retry "download $prefix$f" aws s3 cp --only-show-errors --region "$bregion" "s3://$bucket/$prefix$f" "$BOX/$f.new" \
+      || die "cannot download $prefix$f"
     echo "$sha  $BOX/$f.new" | sha256sum -c --quiet - || { rm -f "$BOX/$f.new"; die "$f: sha256 mismatch"; }
     case "$f" in *.sh) chmod 0755 "$BOX/$f.new" ;; *) chmod 0644 "$BOX/$f.new" ;; esac
     mv "$BOX/$f.new" "$BOX/$f"
@@ -119,7 +120,8 @@ phase_tool() {
     say "tool: $WR is ops/warroom-game@${commit:0:12} (sha256 ${want:0:12})"; return 0
   fi
   zip="$(mktemp --suffix .zip)"; stage="$(mktemp -d)"
-  aws s3 cp --only-show-errors --region "$region" "s3://$bucket/$key" "$zip" || { rm -rf "$zip" "$stage"; die "cannot download s3://$bucket/$key"; }
+  retry "download s3://$bucket/$key" aws s3 cp --only-show-errors --region "$region" "s3://$bucket/$key" "$zip" \
+    || { rm -rf "$zip" "$stage"; die "cannot download s3://$bucket/$key"; }
   got="$(sha256sum "$zip" | cut -d' ' -f1)"
   [ "$got" = "$want" ] || { rm -rf "$zip" "$stage"; die "tool zip sha256 is $got, the config says $want"; }
   # git archive writes the commit into the zip comment (tools/gkoi-release checks the same)
@@ -285,9 +287,9 @@ phase_cloudwatch() {
     r="$(own_region)" || die "no region from IMDS"; arch="$(dpkg --print-architecture)"
     d="$(mktemp -d)"; g="$d/gnupg"; install -d -m 0700 "$g"
     base="https://amazoncloudwatch-agent-$r.s3.$r.amazonaws.com/ubuntu/$arch/latest"
-    if ! { curl -fsSL -o "$d/key.gpg" https://amazoncloudwatch-agent.s3.amazonaws.com/assets/amazon-cloudwatch-agent.gpg \
-      && curl -fsSL -o "$d/agent.deb" "$base/amazon-cloudwatch-agent.deb" \
-      && curl -fsSL -o "$d/agent.deb.sig" "$base/amazon-cloudwatch-agent.deb.sig"; }; then
+    if ! { fetch https://amazoncloudwatch-agent.s3.amazonaws.com/assets/amazon-cloudwatch-agent.gpg "$d/key.gpg" \
+      && fetch "$base/amazon-cloudwatch-agent.deb" "$d/agent.deb" \
+      && fetch "$base/amazon-cloudwatch-agent.deb.sig" "$d/agent.deb.sig"; }; then
       rm -rf "$d"; die "cannot download the CloudWatch agent"
     fi
     gpg --homedir "$g" --batch --quiet --import "$d/key.gpg" 2>/dev/null
@@ -497,13 +499,11 @@ phase_secrets() {
 
 # =====================================================================================================================
 phase_image() {
-  local ref tag registry pw
+  local ref tag registry
   ref="$(cfg .image.ref)"; tag="$(cfg .image.tag)"; registry="$(cfg .image.registry)"
   if ! docker image inspect "$ref" >/dev/null 2>&1; then
-    pw="$(aws ecr get-login-password --region "$(own_region)")" || die "image: ECR login token failed"
-    printf '%s' "$pw" | docker login --username AWS --password-stdin "$registry" >/dev/null || die "image: docker login $registry failed"
-    pw=""
-    docker pull -q "$ref" >/dev/null || die "image: pull $ref failed"
+    ecr_login "$registry" "$(own_region)" || die "image: ECR login to $registry failed"
+    retry "pull $ref" docker pull -q "$ref" >/dev/null || die "image: pull $ref failed"
     say "image: pulled $ref"
   fi
   docker tag "$ref" "warroom-game:$tag" || die "image: cannot tag warroom-game:$tag"

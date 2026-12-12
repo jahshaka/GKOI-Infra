@@ -76,6 +76,12 @@ group `gkoi-prod2-engine-api-int`, its SG admitting every peered edge VPC on 300
   engine's own hook rule). The plan's "wildcard in Secrets Manager" was not needed: per-name DNS-01 works on EC2.
 - **The ASG** gives self-healing (a failed box is replaced) and the drain hook; with one EIP per region it is held at
   max 1 and has no instance refresh (a new box would take the address from the live one).
+- **First boot comes up by itself** (2026-12-12, after Singapore's mirror 503 and Oregon's connection reset): every
+  network step retries with backoff (`retry` / `fetch` / `apt_install` / `ecr_login` in media-lib.sh; AWS CLI + boto3
+  in standard retry mode), and the user-data re-runs the whole idempotent fetch + bootstrap 6 times (1 → 15 min apart).
+  Still failing: the metric `BootstrapFailed` → alarm `<asg>-bootstrap-failed`, then the box marks itself Unhealthy (the
+  ASG replaces it) — unless it holds a Let's Encrypt certificate it issued (no slot cache): then it stays for a human,
+  so a replacement loop cannot burn the 5-per-week duplicate-certificate limit. Test: `tools/tests/boot-retry/run.sh`.
 - **`roll.sh`** rolls a release IN PLACE over SSM (drain → wait idle → recreate → undrain); a release never replaces
   the instance.
 

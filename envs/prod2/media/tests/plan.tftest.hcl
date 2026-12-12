@@ -229,7 +229,8 @@ run "all_three" {
     error_message = "config size ${length(jsonencode(local.config.use1))}"
   }
   assert {
-    condition     = length(local.user_data.usw2) < 4000 && strcontains(local.user_data.usw2, "PARAM='/gkoi/prod2/media/usw2/config'")
+    # < 10000 (was 4000 until 2026-12-12: the boot re-runs + give-up path); EC2's hard cap is 16 KiB before base64
+    condition     = length(local.user_data.usw2) < 10000 && strcontains(local.user_data.usw2, "PARAM='/gkoi/prod2/media/usw2/config'")
     error_message = "user data"
   }
   assert {

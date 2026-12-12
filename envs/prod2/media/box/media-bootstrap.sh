@@ -79,16 +79,16 @@ write_file() { # MODE DST < content → 0 = written, 1 = unchanged
 # =====================================================================================================================
 phase_packages() {
   local missing=() p
+  apt_net_conf # Acquire::Retries + timeouts for every apt run on this box (media-lib.sh)
   for p in "${APT_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if [ ${#missing[@]} -gt 0 ]; then
     say "apt: installing ${missing[*]}"
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update -q || die "apt-get update failed"
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -yq --no-install-recommends "${missing[@]}" || die "apt-get install failed"
+    apt_install --no-install-recommends "${missing[@]}" || die "apt-get install ${missing[*]} failed"
   fi
 
   if ! docker compose version >/dev/null 2>&1; then
     local k=/etc/apt/keyrings/docker.asc tmp fpr codename
-    tmp="$(mktemp)"; curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$tmp" || die "cannot fetch Docker's apt key"
+    tmp="$(mktemp)"; fetch https://download.docker.com/linux/ubuntu/gpg "$tmp" || die "cannot fetch Docker's apt key"
     fpr="$(gpg --show-keys --with-colons "$tmp" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
     [ "$fpr" = "$DOCKER_KEY_FPR" ] || { rm -f "$tmp"; die "Docker's apt key fingerprint is '$fpr', not the pinned $DOCKER_KEY_FPR"; }
     install -D -m 0644 "$tmp" "$k" && rm -f "$tmp"
@@ -96,9 +96,7 @@ phase_packages() {
     codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
     printf 'deb [arch=%s signed-by=%s] https://download.docker.com/linux/ubuntu %s stable\n' \
       "$(dpkg --print-architecture)" "$k" "$codename" > /etc/apt/sources.list.d/docker.list
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update -q || die "apt-get update (docker) failed"
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -yq docker-ce docker-ce-cli containerd.io docker-compose-plugin \
-      || die "Docker install failed"
+    apt_install docker-ce docker-ce-cli containerd.io docker-compose-plugin || die "Docker install failed"
     systemctl enable --now docker.service || die "cannot start docker"
   fi
   say "docker: $(docker --version) + compose $(docker compose version --short)"
@@ -133,7 +131,7 @@ phase_config() {
   # Captured, not redirected: under SSM Run Command (no HOME, the agent's snap cwd) the snap aws CLI wrote NOTHING to
   # a redirected temp file and still exited 0 (2026-11-11); a pipe / capture is reliable.
   local val
-  val="$(aws ssm get-parameter --region "$region" --name "$param" --query Parameter.Value --output text)" \
+  val="$(retry "read $param" aws ssm get-parameter --region "$region" --name "$param" --query Parameter.Value --output text)" \
     || { rm -f "$tmp"; die "cannot read $param"; }
   printf '%s\n' "$val" > "$tmp"
   jq -e '.v == 1 and (.key | type == "string")' "$tmp" >/dev/null || { rm -f "$tmp"; die "$param is not a v1 media box config"; }
@@ -147,7 +145,8 @@ phase_config() {
     [[ "$f" =~ ^[A-Za-z0-9._-]+$ ]] || die "bundle file name '$f' is not plain"
     have_sha="$( [ -f "$TOOL/$f" ] && sha256sum "$TOOL/$f" | cut -d' ' -f1 || true)"
     [ "$have_sha" = "$sha" ] && continue
-    aws s3 cp --only-show-errors --region "$bregion" "s3://$bucket/$prefix$f" "$TOOL/$f.new" || die "cannot download $prefix$f"
+    retry "download $prefix$f" aws s3 cp --only-show-errors --region "$bregion" "s3://$bucket/$prefix$f" "$TOOL/$f.new" \
+      || die "cannot download $prefix$f"
     echo "$sha  $TOOL/$f.new" | sha256sum -c --quiet - || { rm -f "$TOOL/$f.new"; die "$f: sha256 mismatch"; }
     case "$f" in *.sh) chmod 0755 "$TOOL/$f.new" ;; *) chmod 0644 "$TOOL/$f.new" ;; esac
     mv "$TOOL/$f.new" "$TOOL/$f"
@@ -166,7 +165,7 @@ phase_config() {
   dir="$TOOL/engine/$tag"
   if [ ! -f "$dir/.ok" ]; then
     zip="$(mktemp --suffix .zip)"
-    aws s3 cp --only-show-errors --region us-west-2 "$uri" "$zip" || { rm -f "$zip"; die "cannot download $uri"; }
+    retry "download $uri" aws s3 cp --only-show-errors --region us-west-2 "$uri" "$zip" || { rm -f "$zip"; die "cannot download $uri"; }
     got="$(sha256sum "$zip" | cut -d' ' -f1)"
     [ "$got" = "$want" ] || { rm -f "$zip"; die "engine source.zip sha256 is $got, releases/mikaido.json says $want"; }
     rm -rf "$dir.tmp"; mkdir -p "$dir.tmp"
@@ -367,9 +366,9 @@ phase_cloudwatch() {
     r="$(own_region)" || die "no region from IMDS"; arch="$(dpkg --print-architecture)"
     d="$(mktemp -d)"; g="$d/gnupg"; install -d -m 0700 "$g"
     base="https://amazoncloudwatch-agent-$r.s3.$r.amazonaws.com/ubuntu/$arch/latest"
-    if ! { curl -fsSL -o "$d/key.gpg" https://amazoncloudwatch-agent.s3.amazonaws.com/assets/amazon-cloudwatch-agent.gpg \
-      && curl -fsSL -o "$d/agent.deb" "$base/amazon-cloudwatch-agent.deb" \
-      && curl -fsSL -o "$d/agent.deb.sig" "$base/amazon-cloudwatch-agent.deb.sig"; }; then
+    if ! { fetch https://amazoncloudwatch-agent.s3.amazonaws.com/assets/amazon-cloudwatch-agent.gpg "$d/key.gpg" \
+      && fetch "$base/amazon-cloudwatch-agent.deb" "$d/agent.deb" \
+      && fetch "$base/amazon-cloudwatch-agent.deb.sig" "$d/agent.deb.sig"; }; then
       rm -rf "$d"; die "cannot download the CloudWatch agent"
     fi
     gpg --homedir "$g" --batch --quiet --import "$d/key.gpg" 2>/dev/null
@@ -752,9 +751,8 @@ phase_compose() {
   install_if_changed "$tmp" "$COMPOSE_FILE" 0644 || true
   rm -f "$tmp"
   registry="$(cfg .ecr_registry)"; region="$(own_region)"
-  aws ecr get-login-password --region "$region" | docker login --username AWS --password-stdin "$registry" >/dev/null \
-    || die "compose: ECR login to $registry failed"
-  compose pull --quiet || die "compose: pull failed"
+  ecr_login "$registry" "$region" || die "compose: ECR login to $registry failed"
+  retry "compose pull" compose pull --quiet || die "compose: pull failed"
   compose up -d --remove-orphans || die "compose: up failed"
   local i unhealthy s c
   for i in $(seq 1 36); do

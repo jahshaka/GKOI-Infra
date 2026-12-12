@@ -161,9 +161,10 @@ data "aws_iam_policy_document" "box" {
     actions   = ["ec2:DescribeAddresses"]
     resources = ["*"]
   }
+  # + SetInstanceHealth: a box whose first boot failed after every re-run marks ITSELF Unhealthy (box/user-data.sh.tftpl)
   statement {
     sid       = "OwnLifecycle"
-    actions   = ["autoscaling:CompleteLifecycleAction", "autoscaling:RecordLifecycleActionHeartbeat"]
+    actions   = ["autoscaling:CompleteLifecycleAction", "autoscaling:RecordLifecycleActionHeartbeat", "autoscaling:SetInstanceHealth"]
     resources = ["arn:aws:autoscaling:${var.region}:${var.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.name}"]
   }
   # Let's Encrypt DNS-01 (certbot --dns-route53 with the instance role): TXT records _acme-challenge.<its names> only
@@ -367,6 +368,24 @@ resource "aws_cloudwatch_metric_alarm" "in_service" {
   threshold           = var.min_size
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
+}
+
+# A box whose first boot still failed after the user-data's re-runs (box/user-data.sh.tftpl) sends BootstrapFailed = 1
+# once, then is replaced (Unhealthy) or — holding a certificate it issued — stays for a human. Either way: tell someone.
+resource "aws_cloudwatch_metric_alarm" "bootstrap_failed" {
+  alarm_name          = "${local.name}-bootstrap-failed"
+  alarm_description   = "Game ${var.key}: a box's first-boot bootstrap failed after every re-run (/var/log/gkoi-game-bootstrap.log on the box)"
+  namespace           = var.cw_namespace
+  metric_name         = "BootstrapFailed"
+  dimensions          = { AutoScalingGroupName = local.name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
   alarm_actions       = local.alarm_actions
   ok_actions          = local.alarm_actions
 }

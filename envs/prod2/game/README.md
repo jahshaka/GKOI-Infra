@@ -291,7 +291,8 @@ credits drain or steal climbs: `cpu_credits = "unlimited"` (surplus ≤ ~$0.05 p
 
 `terraform fmt -check`, `validate` (`init -backend=false -lockfile=readonly`) and `terraform test` (tests/plan.tftest.hcl:
 mock providers, a fixture release record — 17 runs) in `hashicorp/terraform:1.9`; `shellcheck -x` over `box/*.sh` and the
-rendered user-data in `koalaman/shellcheck`.
+rendered user-data in `koalaman/shellcheck`. First-boot robustness (2026-12-12; the media README's "First boot comes up by
+itself" — the same retries, re-runs, `BootstrapFailed` alarm and Unhealthy rule here): `tools/tests/boot-retry/run.sh`.
 
 ## Cost (on-demand list prices from memory, per month — verify with the pricing data)
 
