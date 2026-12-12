@@ -304,7 +304,7 @@ run "full_parked" {
     condition = jsonencode(sort(keys(output.secrets_to_fill))) == jsonencode([
       "gkoi/prod2/stats/ADMIN_INITIAL_PASSWORD", "gkoi/prod2/stats/DB_PASSWORD", "gkoi/prod2/stats/FORWARD_KEY",
       "gkoi/prod2/stats/GKOI_LIVE_KEY_CURRENT", "gkoi/prod2/stats/GKOI_LIVE_KEY_NEXT",
-      "gkoi/prod2/stats/MATCHD_KEY_apne1", "gkoi/prod2/stats/MATCHD_KEY_euc1", "gkoi/prod2/stats/MATCHD_KEY_use1", "gkoi/prod2/stats/MATCHD_KEY_usw2",
+      "gkoi/prod2/stats/MATCHD_KEY_apne1", "gkoi/prod2/stats/MATCHD_KEY_apse1", "gkoi/prod2/stats/MATCHD_KEY_euc1", "gkoi/prod2/stats/MATCHD_KEY_use1", "gkoi/prod2/stats/MATCHD_KEY_usw2",
     ])
     error_message = "the secrets: ${jsonencode(sort(keys(output.secrets_to_fill)))}"
   }
@@ -372,14 +372,28 @@ run "unparked" {
   }
 }
 
-# Singapore (SPEC-MEDIA-SCALING-V1 §9): NOT in the default list (a new MATCHD key secret is created EMPTY, and statd's
-# task would then fail to start until it is filled — media README "Adding Singapore (apse1)"). The release adds it:
+# Singapore (SPEC-MEDIA-SCALING-V1 §9), step 1: STAGED (the default) — MATCHD_KEY_apse1 is created EMPTY, statd does not
+# read it (its task would not start on an empty secret): statd's secrets, key files and STATD_REGIONS stay the four.
+run "singapore_staged" {
+  command = apply
+  variables {
+    stage  = "full"
+    parked = false
+  }
+  assert {
+    condition     = contains(keys(output.secrets_to_fill), "gkoi/prod2/stats/MATCHD_KEY_apse1") && !contains(keys(module.stack[0].statd_config.regions), "apse1") && length(module.stack[0].exec_secrets["statd"]) == 7
+    error_message = "apse1 staged: its secret exists, statd neither reads nor maps it"
+  }
+}
+
+# Step 2 (after the value is put): apse1 moves into statd_regions, the staged list empties.
 run "singapore_statd_region" {
   command = apply # the secrets' names are only known after the apply (as in "unparked")
   variables {
-    stage         = "full"
-    parked        = false
-    statd_regions = ["apne1", "apse1", "euc1", "use1", "usw2"]
+    stage                = "full"
+    parked               = false
+    statd_regions        = ["apne1", "apse1", "euc1", "use1", "usw2"]
+    statd_regions_staged = []
   }
   assert {
     condition     = module.stack[0].statd_config.regions.apse1 == "/etc/statd/keys/apse1.key" && contains(keys(output.secrets_to_fill), "gkoi/prod2/stats/MATCHD_KEY_apse1")
@@ -392,6 +406,15 @@ run "singapore_statd_region" {
 }
 
 # --- refusals -----------------------------------------------------------------------------------------------------
+run "staged_region_already_read_refused" {
+  command = plan
+  variables {
+    statd_regions        = ["apne1", "apse1", "euc1", "use1", "usw2"]
+    statd_regions_staged = ["apse1"]
+  }
+  expect_failures = [var.statd_regions_staged]
+}
+
 run "bad_stage_refused" {
   command = plan
   variables {
