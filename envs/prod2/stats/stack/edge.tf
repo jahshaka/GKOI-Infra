@@ -82,7 +82,7 @@ resource "aws_cloudfront_distribution" "stats" {
       origin_protocol_policy   = "https-only"
       origin_ssl_protocols     = ["TLSv1.2"]
       origin_read_timeout      = 30
-      origin_keepalive_timeout = 5
+      origin_keepalive_timeout = 60 # the www / cdn value; below the public ALB's idle timeout (var.idle_timeout) — audit 2026-12-12 Q9
     }
 
     custom_header {
