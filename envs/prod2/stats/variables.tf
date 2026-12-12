@@ -94,6 +94,21 @@ variable "statd_regions" {
   }
 }
 
+variable "statd_regions_staged" {
+  description = <<-EOT
+    Region codes whose MATCHD_KEY_<region> secret is CREATED (empty) but NOT yet given to statd. A new game region goes
+    here first: apply (one secret, statd untouched), put the value, THEN move the code into statd_regions (statd's task
+    definition replaced; the deployment is min 0 % / max 100 %, so an EMPTY secret there would stop statd: ECS cannot
+    start a task whose secret has no value). The same key keeps the same secret resource across the move (no recreate).
+  EOT
+  type        = list(string)
+  default     = ["apse1"] # Singapore, War Room 2.0.3.0 (game README "Singapore (apse1)")
+  validation {
+    condition     = alltrue([for r in var.statd_regions_staged : can(regex("^[a-z0-9]{2,16}$", r))]) && length(setintersection(var.statd_regions_staged, var.statd_regions)) == 0
+    error_message = "statd_regions_staged: region codes of [a-z0-9]{2,16}, none of them already in statd_regions."
+  }
+}
+
 variable "statd_origins" {
   description = "The game page's exact origins (/v1/collect's CORS). Prod matchd's own list: labs + www."
   type        = list(string)
