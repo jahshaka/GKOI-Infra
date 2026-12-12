@@ -285,7 +285,7 @@ run "full_parked" {
     error_message = "statd trusts CloudFront's address header, from the ALB's subnets only"
   }
   assert {
-    condition     = jsonencode(module.stack[0].statd_config.regions) == jsonencode({ apne1 = "/etc/statd/keys/apne1.key", euc1 = "/etc/statd/keys/euc1.key", use1 = "/etc/statd/keys/use1.key", usw2 = "/etc/statd/keys/usw2.key" })
+    condition     = jsonencode(module.stack[0].statd_config.regions) == jsonencode({ apne1 = "/etc/statd/keys/apne1.key", apse1 = "/etc/statd/keys/apse1.key", euc1 = "/etc/statd/keys/euc1.key", use1 = "/etc/statd/keys/use1.key", usw2 = "/etc/statd/keys/usw2.key" })
     error_message = "one key file per region"
   }
 
@@ -309,7 +309,7 @@ run "full_parked" {
     error_message = "the secrets: ${jsonencode(sort(keys(output.secrets_to_fill)))}"
   }
   assert {
-    condition     = length(module.stack[0].exec_secrets["stats-db-bootstrap"]) == 2 && contains(module.stack[0].exec_secrets["stats-db-bootstrap"], "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf") && length(module.stack[0].exec_secrets["stats-app"]) == 3 && length(module.stack[0].exec_secrets["statd"]) == 7
+    condition     = length(module.stack[0].exec_secrets["stats-db-bootstrap"]) == 2 && contains(module.stack[0].exec_secrets["stats-db-bootstrap"], "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf") && length(module.stack[0].exec_secrets["stats-app"]) == 3 && length(module.stack[0].exec_secrets["statd"]) == 8
     error_message = "least privilege: the bootstrap reads the master + DB_PASSWORD only; the app 3; statd 3 + one per region"
   }
   assert {
@@ -372,13 +372,15 @@ run "unparked" {
   }
 }
 
-# Singapore (SPEC-MEDIA-SCALING-V1 §9), step 1: STAGED (the default) — MATCHD_KEY_apse1 is created EMPTY, statd does not
+# Singapore (SPEC-MEDIA-SCALING-V1 §9), step 1: STAGED (the 2.0.3.0 commit before this one) — MATCHD_KEY_apse1 is created EMPTY, statd does not
 # read it (its task would not start on an empty secret): statd's secrets, key files and STATD_REGIONS stay the four.
 run "singapore_staged" {
   command = apply
   variables {
-    stage  = "full"
-    parked = false
+    stage                = "full"
+    parked               = false
+    statd_regions        = ["apne1", "euc1", "use1", "usw2"]
+    statd_regions_staged = ["apse1"]
   }
   assert {
     condition     = contains(keys(output.secrets_to_fill), "gkoi/prod2/stats/MATCHD_KEY_apse1") && !contains(keys(module.stack[0].statd_config.regions), "apse1") && length(module.stack[0].exec_secrets["statd"]) == 7
@@ -386,7 +388,7 @@ run "singapore_staged" {
   }
 }
 
-# Step 2 (after the value is put): apse1 moves into statd_regions, the staged list empties.
+# Step 2 (after the value is put; now the default): apse1 moves into statd_regions, the staged list empties.
 run "singapore_statd_region" {
   command = apply # the secrets' names are only known after the apply (as in "unparked")
   variables {

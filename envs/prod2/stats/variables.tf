@@ -87,7 +87,7 @@ variable "admin_host" {
 variable "statd_regions" {
   description = "The matchd region codes statd accepts pushes from: ONE key secret each (gkoi/prod2/stats/MATCHD_KEY_<region>). The game stack's enabled regions."
   type        = list(string)
-  default     = ["apne1", "euc1", "use1", "usw2"]
+  default     = ["apne1", "apse1", "euc1", "use1", "usw2"] # apse1: Singapore (War Room 2.0.3.0), after its secret had a value
   validation {
     condition     = length(var.statd_regions) > 0 && alltrue([for r in var.statd_regions : can(regex("^[a-z0-9]{2,16}$", r))]) && length(distinct(var.statd_regions)) == length(var.statd_regions)
     error_message = "statd_regions: 1+ distinct region codes of [a-z0-9]{2,16}."
@@ -102,7 +102,7 @@ variable "statd_regions_staged" {
     start a task whose secret has no value). The same key keeps the same secret resource across the move (no recreate).
   EOT
   type        = list(string)
-  default     = ["apse1"] # Singapore, War Room 2.0.3.0 (game README "Singapore (apse1)")
+  default     = [] # empty: apse1 (Singapore) moved into statd_regions once MATCHD_KEY_apse1 had its value
   validation {
     condition     = alltrue([for r in var.statd_regions_staged : can(regex("^[a-z0-9]{2,16}$", r))]) && length(setintersection(var.statd_regions_staged, var.statd_regions)) == 0
     error_message = "statd_regions_staged: region codes of [a-z0-9]{2,16}, none of them already in statd_regions."
