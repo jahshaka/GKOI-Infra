@@ -1,5 +1,5 @@
 # Stage P6 — game: the War Room GAME servers on EC2, one ASG (min/max 1) per enabled region of var.game_regions
-# (usw2 / euc1 / use1 / apne1; apse1 defined, off), each box running the War Room's own hosting tool ops/warroom-game
+# (usw2 / euc1 / use1 / apne1 / apse1), each box running the War Room's own hosting tool ops/warroom-game
 # (GKOIBuilder_AI) — the same source.zip CodeBuild built the image from — wrapped by box/game-bootstrap.sh.
 # README.md has the order, the use1 bring-up, the one-at-a-time replacement of usw2 + euc1 and the rollback.
 
@@ -402,7 +402,7 @@ module "box_apne1" {
   user_data                   = local.user_data.apne1
 }
 
-# Singapore (SPEC-MEDIA-SCALING-V1 §9): defined, OFF (game_regions.apse1 + modules/regions apse1). Its snap-store reach
+# Singapore (SPEC-MEDIA-SCALING-V1 §9; ON with War Room 2.0.3.0 — README "Singapore (apse1)"). Its snap-store reach
 # is unknown; the release's own tool is snap-free (release_tool_snap_free), so it needs no override.
 module "box_apse1" {
   source    = "../../../modules/game-box"
