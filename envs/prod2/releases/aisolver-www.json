@@ -1,18 +1,18 @@
 {
-  "built_at": "2026-12-12T00:29:44Z",
-  "codebuild_build_id": "gkoi-build-aisolver-www:c57ce7a7-9d6b-448d-a153-4d1ec52c7ac7",
-  "commit": "98373427a7b4e719c49cbbcbfc52498a6dfe4806",
+  "built_at": "2026-12-12T10:07:36Z",
+  "codebuild_build_id": "gkoi-build-aisolver-www:77695100-b180-43ca-a77b-35a3b66c1d53",
+  "commit": "ec9b632b412d2a6c0afb8912025b7101425d12b4",
   "images": {
     "cms-nginx": {
-      "digest": "sha256:e6ab8af58ab3ac76178a67d3d672800cfe205e6e92bf2c0fbb662bc0a7af2aa3",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/cms-nginx@sha256:e6ab8af58ab3ac76178a67d3d672800cfe205e6e92bf2c0fbb662bc0a7af2aa3"
+      "digest": "sha256:2adfd9af10bf0705b59fcebb70419178fe7f69d7476272c134d230d4adeffd0e",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/cms-nginx@sha256:2adfd9af10bf0705b59fcebb70419178fe7f69d7476272c134d230d4adeffd0e"
     },
     "cms-server": {
-      "digest": "sha256:a3e8500118ef976fd6f6f7119f0ee4b3738e68722c93fe513074c370564b4132",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/cms-server@sha256:a3e8500118ef976fd6f6f7119f0ee4b3738e68722c93fe513074c370564b4132"
+      "digest": "sha256:55f62689b9655d3d3d1d68bd1323b813abac3a0252ca531e812de4a49c4f3b07",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/cms-server@sha256:55f62689b9655d3d3d1d68bd1323b813abac3a0252ca531e812de4a49c4f3b07"
     }
   },
   "repo": "aisolver-www",
-  "source_sha256": "d744546dad0867687c9ab655a5a2071352c3668c13c897bd5538abad8205f18e",
-  "tag": "gkoi-2026.12.12-1"
+  "source_sha256": "1a63bbedab6121dd7ea89b469ab8639887af12fcfbbca73406b76ae31aa24b4e",
+  "tag": "gkoi-2026.12.12-2"
 }
