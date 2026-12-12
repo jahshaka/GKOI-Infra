@@ -20,7 +20,7 @@ variable "zone_id" {
 
 variable "game_regions" {
   description = <<-EOT
-    Per game region (usw2 / euc1 / use1 / apne1 — the codes of the CMS's labs.game_regions and matchd's `region`):
+    Per game region (usw2 / euc1 / use1 / apne1 / apse1 — the codes of the CMS's labs.game_regions and matchd's `region`):
       enabled              create the region's box (ASG, launch template, EIP, SG, role, config, rehearsal records, alarms)
       serve_live_names     false = the box serves (cert, matchd.json, env file) the REHEARSAL names game-<key>-p2 /
                            gw-<key>-p2.gkoi.com; true = the LIVE names game-<key> / gw-<key>.gkoi.com. A running box
@@ -59,10 +59,12 @@ variable "game_regions" {
     # Tokyo (operator 2026-11-11): both names are NEW, so the box serves + owns them from its first boot (like the media
     # box's path B). Its VPC cannot reach the snap store: the preflight needs it covered by warroom_tool_override.
     apne1 = { enabled = true, serve_live_names = true, manage_live_records = true }
-    # Singapore (SPEC-MEDIA-SCALING-V1 §9, built 2026-12-07): defined, OFF until the next prod release — enabled here AND
-    # in modules/regions; both names new, so live names from the first boot (as Tokyo). The CMS's GAME_REGION_CODES and
-    # the stats stack's statd_regions + MATCHD_KEY_apse1 must carry apse1 first (README "Singapore").
-    apse1 = { enabled = false, serve_live_names = true, manage_live_records = true }
+    # Singapore (SPEC-MEDIA-SCALING-V1 §9; ON with War Room 2.0.3.0, README "Singapore (apse1)"): both names new, so
+    # live names from the first boot (as Tokyo). APPLY ONLY AFTER (1) releases/warroom-game.json pins the 2.0.3.0 tag whose
+    # tool zip carries ops.beta-apse1.env + config/matchd.beta-apse1.json (an older tool = the box stops at phase tool) and
+    # (2) the stats stack holds gkoi/prod2/stats/MATCHD_KEY_apse1 (this plan looks it up). Unlisted on the site until the
+    # 2.0.3.0 page is published (labs.game_regions).
+    apse1 = { enabled = true, serve_live_names = true, manage_live_records = true }
   }
   validation {
     condition     = alltrue([for k, v in var.game_regions : contains(["usw2", "euc1", "use1", "apne1", "apse1"], k)])

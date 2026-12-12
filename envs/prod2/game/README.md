@@ -1,7 +1,7 @@
 # `envs/prod2/game` — the War Room GAME servers on EC2 ASGs (P6)
 
 PLAN-AWS-MIGRATION-PROD2-V1 §P6 (+ R2). One ASG of ONE EC2 instance per enabled region (`var.game_regions`: usw2 /
-euc1 / use1 / apne1 — Tokyo added 2026-11-11, "Tokyo" below), each running the War Room game
+euc1 / use1 / apne1 — Tokyo added 2026-11-11, "Tokyo" below — / apse1, "Singapore (apse1)" below), each running the War Room game
 stack (matchd + wasm-gateway + one UnrealServer per match) through the War Room's OWN hosting tool `ops/warroom-game`
 (GKOIBuilder_AI). The two live game boxes (usw2 `i-08b3f695d885fe5bb`, euc1 `i-0d024ca1ecbc63523`, default VPC, hand-made
 on 2026-11-07) are NOT touched by this stack: the new boxes come up beside them on rehearsal names, then take the live
@@ -278,6 +278,37 @@ cd /tmp && gkoi-aws s3 cp wr-tool-$C.zip s3://gkoi-build-sources-127214190346/wa
 # variables.tf: warroom_tool_override = { s3_key = "warroom-game/tool/<C>.zip", sha256 = "<hex>", commit = "<C>" }
 #               warroom_tool_override_regions = ["apne1"]
 ```
+
+## Singapore (apse1)
+
+ON in code with War Room 2.0.3.0 (branch `feat/apse1-game`, 2026-12-12; operator 12-12 "Singapore was added"). The catalogue,
+network + peering, registry (replication to ap-southeast-1: the warroom-game tags are there), observability (log groups,
+`gkoi-ops-alerts`) and the media box were done for Singapore media (12-11); the EC2 vCPU quota there is 640. Both names
+(`game-apse1` / `gw-apse1.gkoi.com`) are NEW: the box serves and owns them from its first boot (as Tokyo). Ports, SG,
+instance type and alarms are every region's.
+
+What the box needs that is NOT in this stack, in order:
+1. **The tool files** (GKOIBuilder_AI `ops/warroom-game`, in the SAME commit the 2.0.3.0 release is cut from — the box
+   runs the release's own source.zip and STOPS at `phase tool` without them): `ops.beta-apse1.env` (= `ops.beta-apne1.env`
+   with apne1 → apse1, Tokyo → Singapore ap-southeast-1) and `config/matchd.beta-apse1.json` = the release's
+   `matchd.beta-apne1.json` (0.18.0 shape, `min_web_version` included) with `region` + `identity.default_region` apse1,
+   `gateway.public_url` / `admission_url` `https://gw-apse1.gkoi.com:8443`, `ticket.kid` `beta-apse1-1`, and
+   `analytics.push` `stats-push-apse1.key` / `statd-spool-apse1` (the box refuses other paths: push OFF).
+2. **The stats key:** the stats stack with `statd_regions_staged = ["apse1"]` applied, `MATCHD_KEY_apse1` filled
+   (`openssl rand -hex 32`, no newline), then `statd_regions` += apse1 applied (stats README). This plan looks the secret
+   up: without it the plan fails.
+3. **The pin:** `releases/warroom-game.json` = the 2.0.3.0 tag (G4's commit), so the box boots 2.0.3.0 directly.
+
+Then `gkoi-infra-run game plan` → only `module.box_apse1[0]` creates + `data.aws_ecr_image.game_apse1` read (anything in
+another region = stop) → apply. The box issues its cert (DNS-01), generates `ticket.p8` (Ed25519 PKCS#8 v2, = what
+`matchd --generate-key` writes), reads the match-server / results / stats keys, pulls the image from the Singapore
+replica and starts. Proof: `curl -s https://game-apse1.gkoi.com:9443/v1/version` = 2.0.3.0 / 0.18.0; `gw-apse1`
+`/v1/admission` 200; `game-bootstrap.sh check` exit 0 (operator, SSM). **The site lists it only AFTER the 2.0.3.0 page
+is published** (the War Room: a 2.0.2.0 page must never meet it): `labs.game_regions` gains the apse1 `hosts` entry any
+time (a disabled region's hosts are never served), and `enabled` gains apse1 right after the publish; then invalidate
+www's `/api/v1/labs/regions`. Back out: remove it from `enabled` on the site first; then `enabled = false` here destroys apse1's rows —
+except its two live records (`prevent_destroy` stops the plan): delete them by hand and `terraform state rm` them
+first, as in the use1/usw2 rollback above.
 
 ## The 10-match load test (spec §4.1 / SPEC-AWS-GAME-SERVERS-EC2 §6)
 

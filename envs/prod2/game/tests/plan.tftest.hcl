@@ -133,6 +133,7 @@ override_data {
         euc1  = { cidr = "10.20.0.0/16", vpc_id = "vpc-euc1", public_subnet_ids = ["subnet-c", "subnet-d"] }
         use1  = { cidr = "10.30.0.0/16", vpc_id = "vpc-use1", public_subnet_ids = ["subnet-e", "subnet-f"] }
         apne1 = { cidr = "10.40.0.0/16", vpc_id = "vpc-apne1", public_subnet_ids = ["subnet-g", "subnet-h"] }
+        apse1 = { cidr = "10.50.0.0/16", vpc_id = "vpc-apse1", public_subnet_ids = ["subnet-i", "subnet-j"] }
       }
     }
   }
@@ -168,7 +169,7 @@ mock_provider "aws" {
   }
 }
 
-# The four stats push key secrets (the stats stack's), each with its OWN ARN, so a test can tell them apart.
+# The five stats push key secrets (the stats stack's), each with its OWN ARN, so a test can tell them apart.
 override_data {
   target = data.aws_secretsmanager_secret.stats_key["usw2"]
   values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_usw2-Aa1111" }
@@ -185,22 +186,26 @@ override_data {
   target = data.aws_secretsmanager_secret.stats_key["apne1"]
   values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apne1-Dd4444" }
 }
+override_data {
+  target = data.aws_secretsmanager_secret.stats_key["apse1"]
+  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apse1-Ee5555" }
+}
 
 variables {
   warroom_release_file  = "tests/warroom-game.fixture.json"
   warroom_tool_override = { s3_key = "warroom-game/tool/0123456789abcdef0123456789abcdef01234567.zip", sha256 = "4444444444444444444444444444444444444444444444444444444444444444", commit = "0123456789abcdef0123456789abcdef01234567" }
 }
 
-# The defaults (2026-11-11): usw2 + euc1 + use1 + apne1, every box on its LIVE names and owning the live records; the
-# snap-free tool zip for Tokyo ONLY — the three live boxes keep the release's own tool (their configs unchanged).
-run "default_four_regions" {
+# The defaults (2026-11-11; apse1 2026-12-12): usw2 + euc1 + use1 + apne1 + apse1, every box on its LIVE names and owning
+# the live records; the snap-free tool zip for Tokyo ONLY — the others keep the release's own tool (their configs unchanged).
+run "default_five_regions" {
   command = plan
   variables {
     warroom_tool_override_regions = ["apne1"]
   }
   assert {
-    condition     = length(module.box_usw2) == 1 && length(module.box_euc1) == 1 && length(module.box_use1) == 1 && length(module.box_apne1) == 1
-    error_message = "four boxes"
+    condition     = length(module.box_usw2) == 1 && length(module.box_euc1) == 1 && length(module.box_use1) == 1 && length(module.box_apne1) == 1 && length(module.box_apse1) == 1
+    error_message = "five boxes"
   }
   assert {
     condition     = local.config.apne1.region == "ap-northeast-1" && local.config.apne1.warroom_env == "beta-apne1" && local.config.apne1.matchd_host == "game-apne1.gkoi.com" && local.config.apne1.gateway_host == "gw-apne1.gkoi.com"
@@ -451,15 +456,28 @@ run "apply_stats_key_role_scope" {
   }
 }
 
-# Singapore is defined but OFF at the defaults: no box, no ECR read — today's plan unchanged.
-run "singapore_off_by_default" {
+# Singapore is ON at the defaults (War Room 2.0.3.0): one box on its live names, its own replica, its own stats key, the
+# release's own tool — and nothing of the four other regions' configs depends on it.
+run "singapore_on_by_default" {
   command = plan
   variables {
     warroom_tool_override_regions = ["apne1"]
   }
   assert {
-    condition     = length(module.box_apse1) == 0 && length(data.aws_ecr_image.game_apse1) == 0 && !contains(keys(local.enabled), "apse1") && !var.game_regions.apse1.enabled
-    error_message = "apse1 defined, off"
+    condition     = length(module.box_apse1) == 1 && length(data.aws_ecr_image.game_apse1) == 1 && contains(keys(local.enabled), "apse1") && var.game_regions.apse1.enabled
+    error_message = "apse1 on"
+  }
+  assert {
+    condition     = local.config.apse1.warroom_env == "beta-apse1" && local.config.apse1.matchd_host == "game-apse1.gkoi.com" && local.config.apse1.gateway_host == "gw-apse1.gkoi.com" && local.config.apse1.tool.s3_key == "warroom-game/1.0.15.3.3-h6/source.zip"
+    error_message = "apse1: beta-apse1 files of the release's own tool, live names"
+  }
+  assert {
+    condition     = local.config.apse1.secrets.stats_key == "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apse1-Ee5555" && local.config.apse1.secrets.ticket_key == null
+    error_message = "apse1: its own stats key; the ticket key generated on the box"
+  }
+  assert {
+    condition     = output.boxes.apse1.cms_hosts.matchd == "https://game-apse1.gkoi.com:9443" && output.boxes.apse1.cms_hosts.gateway == "https://gw-apse1.gkoi.com:8443"
+    error_message = "the CMS hosts entry for labs.game_regions"
   }
 }
 
