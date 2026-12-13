@@ -138,12 +138,13 @@ variable "cms_cdn_media_paths" {
   description = <<-EOT
     The site's public, versioned media routes that origin-cdn also serves, GET/HEAD only (rules 190–195: three per path).
     Today one: the unified character media `GET /api/v1/characters/0x<6 hex>/<slot>?v=<16 hex>` (GKOIBuilder
-    SPEC-AVATAR-PACKAGE-UNIFIED-V1 §16–§18; cdn.gkoi.com's behaviour `/api/v1/characters/*`). The pattern is the exact
-    shape (`?` = one character), so the rest of `/api/v1/characters/` on the site (the preview upload door, the per-viewer
-    hearts read) stays a 404 on this host. At most 2; each `/api/v1/<a literal segment>/…` (never `/api/v1/*`).
+    SPEC-AVATAR-PACKAGE-UNIFIED-V1 §16–§18; cdn.gkoi.com's behaviour `/api/v1/characters/*`). The pattern is `0x*` (an ALB
+    rule allows at most 6 wildcards, so the exact `0x??????` shape is refused by AWS): only paths starting `0x` reach the
+    site; the preview upload door (by slug) and the hearts read stay a 404 here, and the site itself answers 404 to any
+    non-key path. At most 2; each `/api/v1/<a literal segment>/…` (never `/api/v1/*`).
   EOT
   type        = list(string)
-  default     = ["/api/v1/characters/0x??????/*"]
+  default     = ["/api/v1/characters/0x*"]
   validation {
     condition = (
       length(var.cms_cdn_media_paths) <= 2 &&

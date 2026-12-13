@@ -116,8 +116,8 @@ run "lock_off_is_todays_table" {
       "12"  = "host=origin-live.gkoi.com x-origin-verify×1 => fixed:404"
       "13"  = "host=origin-live.gkoi.com => fixed:403"
       "110" = "host=engine.gkoi.com => forward:engine-api"
-      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x??????/* method=GET,HEAD => forward:cms"
-      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x??????/* => fixed:403"
+      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=GET,HEAD => forward:cms"
+      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* => fixed:403"
       "200" = "host=origin-cdn.gkoi.com path=/assets/*,/content/* method=GET,HEAD => forward:cms"
       "201" = "host=origin-cdn.gkoi.com path=/assets/*,/content/* => fixed:403"
       "202" = "host=origin-cdn.gkoi.com => fixed:404"
@@ -163,9 +163,9 @@ run "lock_on" {
       "12"  = "host=origin-live.gkoi.com x-origin-verify×1 => fixed:404"
       "13"  = "host=origin-live.gkoi.com => fixed:403"
       "110" = "host=engine.gkoi.com => forward:engine-api"
-      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x??????/* method=GET x-origin-verify×1 => forward:cms"
-      "191" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x??????/* method=HEAD x-origin-verify×1 => forward:cms"
-      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x??????/* => fixed:403"
+      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=GET x-origin-verify×1 => forward:cms"
+      "191" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=HEAD x-origin-verify×1 => forward:cms"
+      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* => fixed:403"
       "196" = "host=origin-cdn.gkoi.com path=/content/* method=GET x-origin-verify×1 => forward:cms"
       "197" = "host=origin-cdn.gkoi.com path=/content/* method=HEAD x-origin-verify×1 => forward:cms"
       "198" = "host=origin-cdn.gkoi.com path=/assets/* method=GET x-origin-verify×1 => forward:cms"
@@ -226,9 +226,9 @@ run "lock_on_with_a_pending_value" {
       "12"  = "host=origin-live.gkoi.com x-origin-verify×1 => fixed:404"
       "13"  = "host=origin-live.gkoi.com => fixed:403"
       "110" = "host=engine.gkoi.com => forward:engine-api"
-      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x??????/* method=GET x-origin-verify×2 => forward:cms"
-      "191" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x??????/* method=HEAD x-origin-verify×2 => forward:cms"
-      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x??????/* => fixed:403"
+      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=GET x-origin-verify×2 => forward:cms"
+      "191" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=HEAD x-origin-verify×2 => forward:cms"
+      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* => fixed:403"
       "196" = "host=origin-cdn.gkoi.com path=/content/* method=GET x-origin-verify×2 => forward:cms"
       "197" = "host=origin-cdn.gkoi.com path=/content/* method=HEAD x-origin-verify×2 => forward:cms"
       "198" = "host=origin-cdn.gkoi.com path=/assets/* method=GET x-origin-verify×2 => forward:cms"
@@ -451,7 +451,7 @@ run "cdn_two_media_paths_lock_on" {
   command = plan
   variables {
     site_origin_lock    = true
-    cms_cdn_media_paths = ["/api/v1/characters/0x??????/*", "/api/v1/arenas/0x??????/*"]
+    cms_cdn_media_paths = ["/api/v1/characters/0x*", "/api/v1/arenas/0x*"]
   }
   assert {
     condition = (
