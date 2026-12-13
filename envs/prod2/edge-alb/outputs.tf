@@ -59,6 +59,8 @@ locals {
   all_rules = concat(
     [aws_lb_listener_rule.live_get_head, aws_lb_listener_rule.live_options, aws_lb_listener_rule.live_other, aws_lb_listener_rule.live_forbidden],
     values(aws_lb_listener_rule.host),
+    values(aws_lb_listener_rule.cms_cdn_media),
+    values(aws_lb_listener_rule.cms_cdn_media_refused),
     values(aws_lb_listener_rule.cms_cdn_locked),
     [aws_lb_listener_rule.cms_cdn, aws_lb_listener_rule.cms_cdn_method, aws_lb_listener_rule.cms_cdn_other],
     aws_lb_listener_rule.cms_cdn_forbidden,

@@ -134,6 +134,25 @@ variable "cms_cdn_paths" {
   default     = ["/content/*", "/assets/*"]
 }
 
+variable "cms_cdn_media_paths" {
+  description = <<-EOT
+    The site's public, versioned media routes that origin-cdn also serves, GET/HEAD only (rules 190–195: three per path).
+    Today one: the unified character media `GET /api/v1/characters/0x<6 hex>/<slot>?v=<16 hex>` (GKOIBuilder
+    SPEC-AVATAR-PACKAGE-UNIFIED-V1 §16–§18; cdn.gkoi.com's behaviour `/api/v1/characters/*`). The pattern is the exact
+    shape (`?` = one character), so the rest of `/api/v1/characters/` on the site (the preview upload door, the per-viewer
+    hearts read) stays a 404 on this host. At most 2; each `/api/v1/<a literal segment>/…` (never `/api/v1/*`).
+  EOT
+  type        = list(string)
+  default     = ["/api/v1/characters/0x??????/*"]
+  validation {
+    condition = (
+      length(var.cms_cdn_media_paths) <= 2 &&
+      alltrue([for p in var.cms_cdn_media_paths : can(regex("^/api/v1/[A-Za-z0-9_.-]+/[A-Za-z0-9_./?*-]+$", p)) && length(p) <= 128])
+    )
+    error_message = "cms_cdn_media_paths: at most 2 paths, each /api/v1/<a literal segment>/…, ALB path-pattern characters only, ≤ 128 chars."
+  }
+}
+
 variable "cms_labs_origin_host" {
   description = "The labs.gkoi.com distribution's origin label (one of services.cms.hosts): /content/labs/** GET/HEAD; other GET/HEAD → 302 to the site's /labs."
   type        = string

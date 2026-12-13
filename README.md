@@ -81,6 +81,8 @@ distribution adds as an origin custom header; everything else on those hosts is 
 
 | Priority | Host | Also | Action |
 |---|---|---|---|
+| 190–191 | origin-cdn | secret + `/api/v1/characters/0x??????/*` (`cms_cdn_media_paths`) + GET or HEAD (lock off: GET/HEAD, no secret, 190 only) | → cms |
+| 192 | origin-cdn | that path, anything else (another method / no secret) | 403 |
 | 196–199 | origin-cdn | secret + one of `/content/*` `/assets/*` + GET or HEAD | → cms |
 | 200 / 201 | origin-cdn | those paths: secret + another method / no secret | 403 |
 | 202 / 203 | origin-cdn | another path with the secret / everything else | 404 / 403 |
@@ -146,7 +148,8 @@ Roll-out (each step is safe on its own; nothing is refused before step 5):
    distributions (harmless: the ALB ignores it), waits until they are Deployed. Roll-back: `tools/gkoi-origin-header remove`.
 3. `tools/gkoi-origin-header check` → must END with `READY for site_origin_lock = true` and exit 0.
 4. Commit `site_origin_lock = true` (variables.tf default), `gkoi-infra-run edge-alb plan` — read it: it must show only
-   listener rules (9 to create, 6 to update in place — the five forwards / answers and 207, nothing destroyed).
+   listener rules (10 to create, 7 to update in place — the five forwards / answers, 207 and the media forward 190;
+   191 is among the created; nothing destroyed).
 5. `gkoi-infra-run edge-alb apply`. The new allow rules are created before the old ones change (depends_on). Verify —
    each line is one check, the expected answer after `→`:
    ```
@@ -189,6 +192,9 @@ aws elbv2 modify-rule --rule-arn "$(arn 200)" --query 'Rules[0].Priority' --acti
 aws elbv2 modify-rule --rule-arn "$(arn 210)" --query 'Rules[0].Priority' --actions Type=forward,TargetGroupArn=$TG \
   --conditions Field=host-header,Values=origin-labs.gkoi.com Field=path-pattern,Values='/content/labs/*' \
                Field=http-request-method,Values=GET,HEAD                                      # labs
+aws elbv2 modify-rule --rule-arn "$(arn 190)" --query 'Rules[0].Priority' --actions Type=forward,TargetGroupArn=$TG \
+  --conditions Field=host-header,Values=origin-cdn.gkoi.com Field=path-pattern,Values='/api/v1/characters/0x??????/*' \
+               Field=http-request-method,Values=GET,HEAD                                      # cdn character media
 ```
 
 (`--query` keeps the answer — which would echo the other conditions — off the screen.) Afterwards commit
@@ -299,7 +305,8 @@ Cheaper knobs if wanted: endpoints in one AZ only (~−$65), drop flow logs to `
   edge reads it at task start).
 - **edge-alb, the cms hosts (audit 2026-11-11 B4-2/3/4).** Prod's host nginx on the site box fronted the container nginx
   per name. The ALB reproduces: `origin-cdn` → only `/content/*` + `/assets/*` GET/HEAD (else 403 on those paths, 404
-  elsewhere); `origin-labs` → `/content/labs/*` GET/HEAD, other GET/HEAD 302 to `https://www.gkoi.com/labs`, other
+  elsewhere) — plus, since 2026-12-13, the site's versioned character media `/api/v1/characters/0x??????/*` GET/HEAD
+  (`cms_cdn_media_paths`, rules 190–192; cdn.gkoi.com's behaviour `/api/v1/characters/*`, SPEC-AVATAR-PACKAGE-UNIFIED-V1 §16); `origin-labs` → `/content/labs/*` GET/HEAD, other GET/HEAD 302 to `https://www.gkoi.com/labs`, other
   methods 403; `gkoi.com` → 301 to `www`; `origin-www` + `www` → the whole site. It can NOT (provider < 6.0 has no rule
   `transform`): rewrite Host — so `origin-cdn` / `origin-www` / `origin-labs` reach the container nginx's DEFAULT (main)
   server, and the LABS server block (`server_name labs.invalid ${LABS_HOST}`) is never chosen: isolated-mode Labs builds
