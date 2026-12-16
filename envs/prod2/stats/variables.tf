@@ -36,15 +36,15 @@ variable "parked" {
 # -----------------------------------------------------------------------------------------------------------------
 
 variable "statd_image_tag" {
-  description = "gkoi/statd tag (statd 0.5.1: app_exit state unclean; two listeners, 8997 + 8998; GKOI_Analytics tag stats-0.5.1-app-0.4.2 = 7d11a08). The plan resolves it to its digest."
+  description = "gkoi/statd tag (statd 0.6.0: the War Room 2.0.3.0 analytics — content_load.route cdn | url | base, matchd no_connect + match_end fields; GKOI_Analytics tag stats-0.6.0-app-0.5.0 = 3e1fb91). The plan resolves it to its digest."
   type        = string
-  default     = "0.5.1"
+  default     = "0.6.0"
 }
 
 variable "stats_app_image_tag" {
-  description = "gkoi/stats-app tag (the stats app 0.4.2: the per-version x platform crash / unclean view; GKOI_Analytics tag stats-0.5.1-app-0.4.2 = 7d11a08). The plan resolves it to its digest."
+  description = "gkoi/stats-app tag (the stats app 0.5.0, with statd 0.6.0; GKOI_Analytics tag stats-0.6.0-app-0.5.0 = 3e1fb91; run the app's rebuild ONCE after the deploy). The plan resolves it to its digest."
   type        = string
-  default     = "0.4.2"
+  default     = "0.5.0"
 }
 
 variable "postgres_image_tag" {
