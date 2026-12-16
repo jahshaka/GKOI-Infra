@@ -1,4 +1,5 @@
-# Offline checks of SPEC-PROD-NO-CROSSOVER-V1 B2: per-product stores (mock provider: no AWS call, no state).
+# Offline checks of SPEC-PROD-NO-CROSSOVER-V1 B2 as revised by revision 5 (R5.3): per-product stores created EMPTY
+# (mock provider: no AWS call, no state).
 # From envs/prod2/data:
 #   docker run --rm --entrypoint sh -v "$PWD/../../..":/w -w /w/envs/prod2/data hashicorp/terraform:1.9.8 \
 #     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test'
@@ -7,13 +8,16 @@
 # The module's own resources are checked through its `shape` output; the last runs apply the module alone.
 
 # Fixed mock values: the stack's policy documents must be JSON, the existing db_master_secret_arn output indexes
-# master_user_secret[0], and the alerts topic ARN is compared by the tests.
+# master_user_secret[0], and the alerts topic ARN is compared by the tests. snapshot_identifier is Optional+Computed in
+# the provider: the mock fills it ONLY when the config leaves it unset, so "MOCK-NOT-SET-BY-CONFIG" proves an empty
+# create.
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
   mock_resource "aws_db_instance" {
     defaults = {
+      snapshot_identifier = "MOCK-NOT-SET-BY-CONFIG"
       master_user_secret = [{
         secret_arn    = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-mock-AbCdEf"
         kms_key_id    = "arn:aws:kms:us-west-2:127214190346:key/mock"
@@ -32,7 +36,7 @@ mock_provider "aws" {
   }
 }
 
-# The network stack's outputs as B1 left them (product SGs for cms / engine / fm only; no stats / trial key).
+# The network stack's outputs as B1 left them (product SGs for cms / engine / fm only; no stats key).
 override_data {
   target = data.terraform_remote_state.network
   values = {
@@ -46,7 +50,8 @@ override_data {
   }
 }
 
-# 1. Defaults: no store, no new rule, no new read; the old Valkey peers are the three pinned CIDRs.
+# 1. Defaults: no store, no new rule, no new read. valkey_peer_cidrs stays null (main a6a6d61, R5.1): the OLD Valkey
+# admits every peered edge VPC from the network stack.
 run "defaults_create_nothing" {
   command = plan
 
@@ -67,12 +72,16 @@ run "defaults_create_nothing" {
     error_message = "with no Valkey store the alerts topic is not read"
   }
   assert {
-    condition     = sort(keys(var.products)) == tolist(["cms", "engine", "fm", "stats", "trial"]) && alltrue([for p in values(var.products) : !p.create])
-    error_message = "the default products map has the five keys, every one create = false"
+    condition     = sort(keys(var.products)) == tolist(["cms", "engine", "fm", "stats"]) && alltrue([for p in values(var.products) : !p.create])
+    error_message = "the default products map has the four keys, every one create = false"
+  }
+  assert {
+    condition     = var.valkey_peer_cidrs == null
+    error_message = "valkey_peer_cidrs defaults to null (main a6a6d61: Singapore joins the OLD Valkey until B8); a merge must not change it"
   }
   assert {
     condition     = sort(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers)) == tolist(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"])
-    error_message = "the OLD Valkey admits exactly the three pinned edge CIDRs"
+    error_message = "the OLD Valkey admits exactly the network's edge CIDRs"
   }
   assert {
     condition     = aws_db_instance.pg.identifier == "gkoi-prod2-pg" && aws_elasticache_replication_group.valkey.replication_group_id == "gkoi-prod2-valkey"
@@ -80,13 +89,13 @@ run "defaults_create_nothing" {
   }
 }
 
-# 2 + 3c. fm: restored Multi-AZ instance admitting only the fm SG; a 2-node Valkey with failover, Multi-AZ, one SG
-# rule, no CIDR, and the alerts topic for its events.
-run "fm_on" {
+# 2 + 3c. fm: an EMPTY Multi-AZ instance (the shared master name, an RDS-managed password) admitting only the fm SG;
+# an EMPTY 2-node Valkey with failover, Multi-AZ, one SG rule, no CIDR, and the alerts topic for its events.
+run "fm_on_empty" {
   command = plan
 
   variables {
-    products = { fm = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" } }
+    products = { fm = { create = true } }
   }
 
   assert {
@@ -94,8 +103,8 @@ run "fm_on" {
     error_message = "exactly the fm store is planned"
   }
   assert {
-    condition     = module.store["fm"].shape.db_snapshot_identifier == "gkoi-prod2-pg-final-split-x"
-    error_message = "the fm instance is restored from the given snapshot"
+    condition     = module.store["fm"].shape.db_username == "gkoi_admin" && module.store["fm"].shape.db_managed_master == true
+    error_message = "the fm instance is created with the shared master's user name (db_master_username) and an RDS-managed password"
   }
   assert {
     condition     = module.store["fm"].shape.db_multi_az == true && module.store["fm"].shape.db_instance_class == "db.t4g.small"
@@ -112,10 +121,6 @@ run "fm_on" {
   assert {
     condition     = module.store["fm"].shape.valkey.automatic_failover_enabled && module.store["fm"].shape.valkey.multi_az_enabled
     error_message = "the fm Valkey has automatic failover and Multi-AZ on"
-  }
-  assert {
-    condition     = module.store["fm"].shape.valkey.snapshot_name == "gkoi-prod2-valkey-final-split-x"
-    error_message = "the fm Valkey is restored from the given snapshot"
   }
   assert {
     condition     = module.store["fm"].shape.valkey.ingress_sg_ids == tolist(["sg-0fm"]) && length(module.store["fm"].shape.valkey.ingress_cidrs) == 0
@@ -143,12 +148,34 @@ run "fm_on" {
   }
 }
 
+# All four on at once (Stage A builds every store in one data apply).
+run "all_four_on_empty" {
+  command = plan
+
+  variables {
+    products = { cms = { create = true }, engine = { create = true }, fm = { create = true }, stats = { create = true } }
+  }
+
+  assert {
+    condition     = sort(keys(output.product_db)) == tolist(["cms", "engine", "fm", "stats"]) && sort(keys(output.product_valkey)) == tolist(["cms", "engine", "fm"])
+    error_message = "four instances, three Valkey groups (stats has none)"
+  }
+  assert {
+    condition     = alltrue([for k, m in module.store : m.shape.db_username == "gkoi_admin" && m.shape.db_managed_master == true && m.shape.db_multi_az])
+    error_message = "every store is an empty create with the shared master's name and an RDS-managed password, Multi-AZ"
+  }
+  assert {
+    condition     = module.store["cms"].shape.pg_ingress_sg_ids == tolist(["sg-0cms"]) && module.store["cms"].shape.valkey.ingress_sg_ids == tolist(["sg-0cms"])
+    error_message = "the cms stores admit only the cms product SG"
+  }
+}
+
 # 3. engine: its Valkey takes the engine SG plus one CIDR rule per peered edge VPC; its Postgres admits no CIDR.
 run "engine_on" {
   command = plan
 
   variables {
-    products = { engine = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" } }
+    products = { engine = { create = true } }
   }
 
   assert {
@@ -165,13 +192,13 @@ run "engine_on" {
   }
 }
 
-# 3b. Singapore enabled in the network: the engine store follows edge_cidrs (4 CIDRs), the OLD SG stays pinned (3).
-run "singapore_never_joins_the_shared_valkey" {
+# 3b. Singapore enabled in the network, the default valkey_peer_cidrs (null): the engine store follows edge_cidrs
+# (4 CIDRs) and the OLD Valkey admits Singapore too (main a6a6d61's TEMPORARY exception, removed at B8).
+run "singapore_reaches_both_until_b8" {
   command = plan
 
   variables {
-    products          = { engine = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" } }
-    valkey_peer_cidrs = ["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"]
+    products = { engine = { create = true } }
   }
 
   override_data {
@@ -192,14 +219,19 @@ run "singapore_never_joins_the_shared_valkey" {
     error_message = "the engine store admits 4 CIDRs, Singapore included"
   }
   assert {
-    condition     = length(aws_vpc_security_group_ingress_rule.valkey_from_peers) == 3 && !contains(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers), "10.50.0.0/16")
-    error_message = "the OLD Valkey keeps exactly 3 peer CIDRs, none of them Singapore"
+    condition     = sort(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers)) == tolist(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16", "10.50.0.0/16"])
+    error_message = "with the default (null) the OLD Valkey admits the four edge CIDRs, Singapore included (main a6a6d61)"
   }
 }
 
-# 3b'. The same with the committed default (no valkey_peer_cidrs given): the pin holds by itself.
-run "singapore_pin_is_the_default" {
+# 3b'. An explicit list still pins the OLD Valkey; the engine store never reads it.
+run "explicit_peer_list_pins_only_the_old_valkey" {
   command = plan
+
+  variables {
+    products          = { engine = { create = true } }
+    valkey_peer_cidrs = ["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"]
+  }
 
   override_data {
     target = data.terraform_remote_state.network
@@ -215,8 +247,12 @@ run "singapore_pin_is_the_default" {
   }
 
   assert {
-    condition     = sort(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers)) == tolist(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"])
-    error_message = "with the default valkey_peer_cidrs the OLD Valkey never admits 10.50.0.0/16"
+    condition     = length(module.store["engine"].shape.valkey.ingress_cidrs) == 4 && contains(module.store["engine"].shape.valkey.ingress_cidrs, "10.50.0.0/16")
+    error_message = "the engine store admits 4 CIDRs whatever valkey_peer_cidrs says"
+  }
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.valkey_from_peers) == 3 && !contains(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers), "10.50.0.0/16")
+    error_message = "the OLD Valkey keeps exactly the 3 listed peer CIDRs"
   }
 }
 
@@ -225,7 +261,7 @@ run "stats_on" {
   command = plan
 
   variables {
-    products = { stats = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x" } }
+    products = { stats = { create = true } }
   }
 
   assert {
@@ -246,50 +282,20 @@ run "stats_on" {
   }
 }
 
-# trial: the rehearsal copy of fm admits the fm product SG, with a Valkey.
-run "trial_on" {
-  command = plan
-
-  variables {
-    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211" } }
-  }
-
-  assert {
-    condition     = module.store["trial"].shape.pg_ingress_sg_ids == tolist(["sg-0fm"]) && module.store["trial"].shape.valkey.ingress_sg_ids == tolist(["sg-0fm"])
-    error_message = "the trial stores admit the fm product SG"
-  }
-  assert {
-    condition     = length(module.store["trial"].shape.valkey.ingress_cidrs) == 0
-    error_message = "the trial Valkey admits no peer CIDR"
-  }
-  assert {
-    condition     = module.store["trial"].shape.db_deletion_protection == true
-    error_message = "the trial instance is deletion-protected by default too (R1)"
-  }
-  assert {
-    condition     = module.store["trial"].shape.db_skip_final_snapshot == true && module.store["trial"].shape.db_final_snapshot_id == null
-    error_message = "the trial instance takes no final snapshot, so a second teardown cannot collide on its name (SF7)"
-  }
-  assert {
-    condition     = module.store["trial"].shape.valkey.secret_recovery_days == 0
-    error_message = "the trial Valkey secret is deleted at once, so a second rehearsal can re-create gkoi/prod2/trial/valkey (SF7)"
-  }
-}
-
-# R1: deletion_protection is per product. trial = false (spec 6.2 step 7, first apply) while fm keeps the default.
-run "deletion_protection_off_for_trial_only" {
+# R1: deletion_protection is per product.
+run "deletion_protection_per_product" {
   command = plan
 
   variables {
     products = {
-      fm    = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" }
-      trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211", deletion_protection = false }
+      fm  = { create = true }
+      cms = { create = true, deletion_protection = false }
     }
   }
 
   assert {
-    condition     = module.store["trial"].shape.db_deletion_protection == false
-    error_message = "deletion_protection = false reaches the trial instance"
+    condition     = module.store["cms"].shape.db_deletion_protection == false
+    error_message = "deletion_protection = false reaches the cms instance"
   }
   assert {
     condition     = module.store["fm"].shape.db_deletion_protection == true && module.store["fm"].shape.db_final_snapshot_id == "gkoi-prod2-pg-fm-final"
@@ -302,11 +308,11 @@ run "admit_none_is_allowed" {
   command = plan
 
   variables {
-    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211", admit = "none" } }
+    products = { fm = { create = true, admit = "none" } }
   }
 
   assert {
-    condition     = length(module.store["trial"].shape.pg_ingress_sg_ids) == 0 && length(module.store["trial"].shape.valkey.ingress_sg_ids) == 0
+    condition     = length(module.store["fm"].shape.pg_ingress_sg_ids) == 0 && length(module.store["fm"].shape.valkey.ingress_sg_ids) == 0
     error_message = "admit = none leaves both stores with no SG rule"
   }
 }
@@ -315,12 +321,12 @@ run "admit_own_key_is_allowed" {
   command = plan
 
   variables {
-    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211", admit = "fm" } }
+    products = { engine = { create = true, admit = "engine" } }
   }
 
   assert {
-    condition     = module.store["trial"].shape.pg_ingress_sg_ids == tolist(["sg-0fm"])
-    error_message = "trial may name its own default (fm)"
+    condition     = module.store["engine"].shape.pg_ingress_sg_ids == tolist(["sg-0engine"])
+    error_message = "engine may name its own default"
   }
 }
 
@@ -328,17 +334,17 @@ run "admit_another_product_refused" {
   command = plan
 
   variables {
-    products = { fm = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x", admit = "cms" } }
+    products = { fm = { create = true, admit = "cms" } }
   }
 
   expect_failures = [var.products]
 }
 
-run "admit_trial_to_engine_refused" {
+run "admit_engine_to_fm_refused" {
   command = plan
 
   variables {
-    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211", admit = "engine" } }
+    products = { engine = { create = true, admit = "fm" } }
   }
 
   expect_failures = [var.products]
@@ -355,138 +361,22 @@ run "admit_stats_to_cms_refused" {
   expect_failures = [var.products]
 }
 
-# SF8: only the split's and the rehearsal's snapshots.
-run "stray_rds_snapshot_refused" {
+# The products map takes the four keys only: trial (the snapshot-era rehearsal store) is gone with revision 5.
+run "trial_key_refused" {
   command = plan
 
   variables {
-    products = { fm = { create = true, snapshot_identifier = "rds:gkoi-prod2-pg-2026-12-10-09-00", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" } }
+    products = { trial = { create = true } }
   }
 
   expect_failures = [var.products]
 }
 
-run "stray_valkey_snapshot_refused" {
-  command = plan
-
-  variables {
-    products = { fm = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-final" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-# The kinds are not interchangeable: an RDS name in the Valkey field (and the reverse) is refused.
-run "crossed_snapshot_kinds_refused" {
-  command = plan
-
-  variables {
-    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-valkey-trial-20261211", valkey_snapshot_name = "gkoi-prod2-pg-trial-20261211" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-# SF8 follow-up: the snapshot kind is tied to the key. trial takes only -trial- snapshots; the real products only
-# -final-split- archives. Each run crosses ONE field, so each validation is proved on its own.
-run "trial_with_final_split_rds_refused" {
-  command = plan
-
-  variables {
-    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-run "trial_with_final_split_valkey_refused" {
-  command = plan
-
-  variables {
-    products = { trial = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-20261211" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-run "fm_with_trial_rds_refused" {
-  command = plan
-
-  variables {
-    products = { fm = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-run "fm_with_trial_valkey_refused" {
-  command = plan
-
-  variables {
-    products = { fm = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-run "cms_with_trial_rds_refused" {
-  command = plan
-
-  variables {
-    products = { cms = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211", valkey_snapshot_name = "gkoi-prod2-valkey-final-split-x" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-run "engine_with_trial_valkey_refused" {
-  command = plan
-
-  variables {
-    products = { engine = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x", valkey_snapshot_name = "gkoi-prod2-valkey-trial-20261211" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-run "stats_with_trial_rds_refused" {
-  command = plan
-
-  variables {
-    products = { stats = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-# The products map takes the five keys only.
 run "unknown_product_key_refused" {
   command = plan
 
   variables {
-    products = { rehearsal = { create = true, snapshot_identifier = "gkoi-prod2-pg-trial-20261211" } }
-  }
-
-  expect_failures = [var.products]
-}
-
-# 5. A store is never created empty: create = true without a snapshot fails the plan (the stack's validation here;
-# the module's own preconditions are proved by the module runs at the end).
-run "no_snapshot_fails" {
-  command = plan
-
-  variables {
-    products = { stats = { create = true } }
-  }
-
-  expect_failures = [var.products]
-}
-
-run "no_valkey_snapshot_fails" {
-  command = plan
-
-  variables {
-    products = { fm = { create = true, snapshot_identifier = "gkoi-prod2-pg-final-split-x" } }
+    products = { rehearsal = { create = true } }
   }
 
   expect_failures = [var.products]
@@ -511,66 +401,10 @@ run "efs_admits_cms_sg" {
 }
 
 # ---------------------------------------------------------------------------------------------------------------
-# The module alone (applied with the mock, so it is torn down): its preconditions, its outputs after apply.
+# The module alone (applied with the mock, so it is torn down): the empty create, its outputs after apply.
 # ---------------------------------------------------------------------------------------------------------------
 
-run "module_precondition_rds_snapshot" {
-  command = plan
-  module {
-    source = "../../../modules/product-store"
-  }
-  variables {
-    name                    = "fm"
-    vpc_id                  = "vpc-0home"
-    subnet_ids              = ["subnet-0a", "subnet-0b"]
-    admit_sg_ids            = ["sg-0fm"]
-    instance_class          = "db.t4g.small"
-    allocated_storage       = 20
-    max_allocated_storage   = 100
-    multi_az                = true
-    engine_version          = "16"
-    log_min_duration_ms     = 1000
-    backup_retention_days   = 7
-    backup_window           = "10:00-10:30"
-    maintenance_window      = "tue:11:00-tue:12:00"
-    valkey_engine_version   = "8.0"
-    valkey_parameter_family = "valkey8"
-    secret_recovery_days    = 7
-    snapshot_identifier     = null
-  }
-  expect_failures = [aws_db_instance.this]
-}
-
-run "module_precondition_valkey_snapshot" {
-  command = plan
-  module {
-    source = "../../../modules/product-store"
-  }
-  variables {
-    name                    = "fm"
-    vpc_id                  = "vpc-0home"
-    subnet_ids              = ["subnet-0a", "subnet-0b"]
-    admit_sg_ids            = ["sg-0fm"]
-    instance_class          = "db.t4g.small"
-    allocated_storage       = 20
-    max_allocated_storage   = 100
-    multi_az                = true
-    engine_version          = "16"
-    log_min_duration_ms     = 1000
-    backup_retention_days   = 7
-    backup_window           = "10:00-10:30"
-    maintenance_window      = "tue:11:00-tue:12:00"
-    valkey_engine_version   = "8.0"
-    valkey_parameter_family = "valkey8"
-    secret_recovery_days    = 7
-    snapshot_identifier     = "snap-rds"
-    valkey                  = true
-    valkey_snapshot_name    = null
-  }
-  expect_failures = [aws_elasticache_replication_group.this]
-}
-
-run "module_applied_fm" {
+run "module_applied_fm_empty" {
   command = apply
   module {
     source = "../../../modules/product-store"
@@ -580,6 +414,7 @@ run "module_applied_fm" {
     vpc_id                  = "vpc-0home"
     subnet_ids              = ["subnet-0a", "subnet-0b"]
     admit_sg_ids            = ["sg-0fm"]
+    master_username         = "gkoi_admin"
     instance_class          = "db.t4g.small"
     allocated_storage       = 20
     max_allocated_storage   = 100
@@ -592,14 +427,19 @@ run "module_applied_fm" {
     valkey_engine_version   = "8.0"
     valkey_parameter_family = "valkey8"
     secret_recovery_days    = 7
-    snapshot_identifier     = "snap-rds"
-    managed_master          = false
     valkey                  = true
-    valkey_snapshot_name    = "snap-valkey"
     valkey_replicas         = 1
     notification_topic_arn  = "arn:aws:sns:us-west-2:127214190346:gkoi-ops-alerts"
   }
 
+  assert {
+    condition     = aws_db_instance.this.snapshot_identifier == "MOCK-NOT-SET-BY-CONFIG" && aws_elasticache_replication_group.this[0].snapshot_name == null
+    error_message = "EMPTY create: no RDS snapshot, no Valkey snapshot"
+  }
+  assert {
+    condition     = aws_db_instance.this.username == "gkoi_admin" && aws_db_instance.this.manage_master_user_password == true && output.db.master_secret_arn == "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-mock-AbCdEf"
+    error_message = "the master: the given user name, an RDS-managed password, its secret ARN in the output"
+  }
   assert {
     condition     = aws_db_instance.this.identifier == "gkoi-prod2-pg-fm" && aws_security_group.pg.name == "gkoi-prod2-pg-fm"
     error_message = "the instance and its SG are gkoi-prod2-pg-fm"
@@ -615,11 +455,7 @@ run "module_applied_fm" {
     error_message = "the two RDS log groups exist with 30 days"
   }
   assert {
-    condition     = aws_db_instance.this.manage_master_user_password == null && output.db.master_secret_arn == null
-    error_message = "managed_master = false leaves the master unmanaged and master_secret_arn null"
-  }
-  assert {
-    condition     = aws_db_instance.this.deletion_protection && aws_db_instance.this.storage_encrypted && !aws_db_instance.this.publicly_accessible && aws_db_instance.this.final_snapshot_identifier == "gkoi-prod2-pg-fm-final"
+    condition     = aws_db_instance.this.deletion_protection && aws_db_instance.this.storage_encrypted && !aws_db_instance.this.publicly_accessible && aws_db_instance.this.final_snapshot_identifier == "gkoi-prod2-pg-fm-final" && !aws_db_instance.this.skip_final_snapshot
     error_message = "protected, encrypted, private, with its own final snapshot name"
   }
   assert {
@@ -648,46 +484,7 @@ run "module_applied_fm" {
   }
 }
 
-run "module_applied_unprotected_trial" {
-  command = apply
-  module {
-    source = "../../../modules/product-store"
-  }
-  variables {
-    name                    = "trial"
-    vpc_id                  = "vpc-0home"
-    subnet_ids              = ["subnet-0a", "subnet-0b"]
-    admit_sg_ids            = ["sg-0fm"]
-    instance_class          = "db.t4g.small"
-    allocated_storage       = 20
-    max_allocated_storage   = 100
-    multi_az                = true
-    engine_version          = "16"
-    log_min_duration_ms     = 1000
-    backup_retention_days   = 7
-    backup_window           = "10:00-10:30"
-    maintenance_window      = "tue:11:00-tue:12:00"
-    valkey_engine_version   = "8.0"
-    valkey_parameter_family = "valkey8"
-    secret_recovery_days    = 0
-    snapshot_identifier     = "gkoi-prod2-pg-trial-20261211"
-    valkey                  = true
-    valkey_snapshot_name    = "gkoi-prod2-valkey-trial-20261211"
-    deletion_protection     = false
-    skip_final_snapshot     = true
-  }
-
-  assert {
-    condition     = aws_db_instance.this.deletion_protection == false && aws_db_instance.this.skip_final_snapshot == true && aws_db_instance.this.final_snapshot_identifier == null
-    error_message = "deletion_protection = false and skip_final_snapshot = true reach the instance; no final snapshot name"
-  }
-  assert {
-    condition     = aws_secretsmanager_secret.valkey[0].recovery_window_in_days == 0
-    error_message = "secret_recovery_days = 0 reaches the Valkey secret"
-  }
-}
-
-run "module_applied_managed_master" {
+run "module_applied_stats_no_valkey" {
   command = apply
   module {
     source = "../../../modules/product-store"
@@ -696,6 +493,7 @@ run "module_applied_managed_master" {
     name                    = "stats"
     vpc_id                  = "vpc-0home"
     subnet_ids              = ["subnet-0a", "subnet-0b"]
+    master_username         = "gkoi_admin"
     instance_class          = "db.t4g.small"
     allocated_storage       = 20
     max_allocated_storage   = 100
@@ -708,12 +506,11 @@ run "module_applied_managed_master" {
     valkey_engine_version   = "8.0"
     valkey_parameter_family = "valkey8"
     secret_recovery_days    = 7
-    snapshot_identifier     = "snap-rds"
   }
 
   assert {
-    condition     = aws_db_instance.this.manage_master_user_password == true && output.db.master_secret_arn == "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-mock-AbCdEf"
-    error_message = "managed_master (default true) asks RDS to manage the master and exposes its secret ARN"
+    condition     = aws_db_instance.this.manage_master_user_password == true && aws_db_instance.this.snapshot_identifier == "MOCK-NOT-SET-BY-CONFIG"
+    error_message = "an empty instance with an RDS-managed master"
   }
   assert {
     condition     = length(aws_vpc_security_group_ingress_rule.pg) == 0 && output.valkey == null && length(aws_elasticache_replication_group.this) == 0

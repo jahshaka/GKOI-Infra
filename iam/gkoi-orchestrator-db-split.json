@@ -12,14 +12,10 @@
       "Effect": "Allow",
       "Action": "ecs:RunTask",
       "Resource": [
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-prune-cms:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-prune-engine:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-prune-fm:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-prune-trial:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-valkey-flush-cms:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-valkey-flush-engine:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-valkey-flush-fm:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-valkey-flush-trial:*"
+        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-copy-cms:*",
+        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-copy-engine:*",
+        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-copy-fm:*",
+        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-valkey-keys-engine:*"
       ],
       "Condition": {
         "ArnEquals": {

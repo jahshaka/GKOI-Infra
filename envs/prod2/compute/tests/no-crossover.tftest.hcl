@@ -220,6 +220,93 @@ run "fm_own_moves_only_fm" {
   }
 }
 
+# (2b) SPEC-PROD-NO-CROSSOVER-V1 R5.2 C2: the engine switches ALONE, after cms / fm / stats moved in C1. ONLY the
+# engine api, worker and migrator change POSTGRES_HOST; cms and fm stay where they are (here: fm already own).
+run "engine_own_moves_only_engine" {
+  command = apply
+  variables {
+    db_home = { cms = "shared", engine = "own", fm = "own" }
+  }
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint                      = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port                          = 5432
+        efs_id                           = "fs-1"
+        efs_arn                          = "arn:aws:elasticfilesystem:us-west-2:127214190346:file-system/fs-1"
+        efs_cms_content_access_point_id  = "fsap-1"
+        efs_cms_content_access_point_arn = "arn:aws:elasticfilesystem:us-west-2:127214190346:access-point/fsap-1"
+        rehearsal_vods_bucket            = { name = "gkoi-prod2-rehearsal-vods-127214190346", arn = "arn:aws:s3:::gkoi-prod2-rehearsal-vods-127214190346", region = "us-west-2", days = 3 }
+        vod_archive_bucket               = { name = "gkoi-prod2-vod-archive-127214190346", arn = "arn:aws:s3:::gkoi-prod2-vod-archive-127214190346", region = "us-west-2" }
+        product_db = {
+          fm     = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" }
+          engine = { instance_id = "gkoi-prod2-pg-engine", endpoint = "gkoi-prod2-pg-engine.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-engine", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-eng-EnGnEw" }
+        }
+      }
+    }
+  }
+  assert {
+    condition = alltrue([for env in [
+      local.engine_api.environment, local.engine_worker.environment,
+      jsondecode(aws_ecs_task_definition.migrate["engine-migrate"].container_definitions)[0].environment,
+    ] : one([for e in env : e.value if e.name == "POSTGRES_HOST"]) == "gkoi-prod2-pg-engine.x.us-west-2.rds.amazonaws.com"])
+    error_message = "engine api, worker and migrator use the engine instance"
+  }
+  assert {
+    condition = alltrue([for env in [
+      local.fm_api.environment, local.fm_worker.environment,
+      jsondecode(aws_ecs_task_definition.migrate["fm-migrate"].container_definitions)[0].environment,
+    ] : one([for e in env : e.value if e.name == "POSTGRES_HOST"]) == "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com"])
+    error_message = "fm stays on its own instance (it moved in C1); the engine switch does not touch it"
+  }
+  assert {
+    condition = (
+      one([for e in local.cms_server.environment : e.value if e.name == "DB_HOST"]) == "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com" &&
+      one([for e in jsondecode(aws_ecs_task_definition.migrate["cms-migrate"].container_definitions)[0].environment : e.value if e.name == "DB_HOST"]) == "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+    )
+    error_message = "the cms stays where db_home.cms says (shared here)"
+  }
+  assert {
+    condition     = output.app_db.engine.host == "gkoi-prod2-pg-engine.x.us-west-2.rds.amazonaws.com" && output.app_db.fm.host == "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com" && output.app_db.cms.host == "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+    error_message = "output app_db follows db_home per product"
+  }
+}
+
+# (2c) The engine alone from all-shared (C2 run first, or C1 rolled back): only the engine moves.
+run "engine_own_alone_from_shared" {
+  command = apply
+  variables {
+    db_home = { cms = "shared", engine = "own", fm = "shared" }
+  }
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint                      = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port                          = 5432
+        efs_id                           = "fs-1"
+        efs_arn                          = "arn:aws:elasticfilesystem:us-west-2:127214190346:file-system/fs-1"
+        efs_cms_content_access_point_id  = "fsap-1"
+        efs_cms_content_access_point_arn = "arn:aws:elasticfilesystem:us-west-2:127214190346:access-point/fsap-1"
+        rehearsal_vods_bucket            = { name = "gkoi-prod2-rehearsal-vods-127214190346", arn = "arn:aws:s3:::gkoi-prod2-rehearsal-vods-127214190346", region = "us-west-2", days = 3 }
+        vod_archive_bucket               = { name = "gkoi-prod2-vod-archive-127214190346", arn = "arn:aws:s3:::gkoi-prod2-vod-archive-127214190346", region = "us-west-2" }
+        product_db = {
+          engine = { instance_id = "gkoi-prod2-pg-engine", endpoint = "gkoi-prod2-pg-engine.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-engine", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-eng-EnGnEw" }
+        }
+      }
+    }
+  }
+  assert {
+    condition     = output.app_db.engine.host == "gkoi-prod2-pg-engine.x.us-west-2.rds.amazonaws.com" && output.app_db.fm.host == "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com" && output.app_db.cms.host == "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+    error_message = "only the engine moves"
+  }
+  assert {
+    condition     = one([for e in local.fm_api.environment : e.value if e.name == "POSTGRES_HOST"]) == "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com" && one([for e in local.engine_worker.environment : e.value if e.name == "POSTGRES_HOST"]) == "gkoi-prod2-pg-engine.x.us-west-2.rds.amazonaws.com"
+    error_message = "fm stays shared; the engine worker moves with the api"
+  }
+}
+
 # (3) No app's task carries another product's SG.
 run "no_cross_product_sg" {
   command = apply

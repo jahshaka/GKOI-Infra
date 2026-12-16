@@ -93,6 +93,8 @@ locals {
       "DB_PASSWORD",            # the stats_app role's password (the bootstrap sets it; the app reads it as a file)
     ],
     [for r in var.statd_regions : "MATCHD_KEY_${r}"], # 64 hex each: the SAME bytes as that region's matchd key_file
+    # a new region's key, created first and filled before statd reads it (statd_regions_staged; never in statd's task)
+    [for r in var.statd_regions_staged : "MATCHD_KEY_${r}"],
   )
 }
 

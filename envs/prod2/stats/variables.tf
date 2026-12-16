@@ -53,6 +53,11 @@ variable "db_home" {
     condition     = var.db_home == "shared" || can(data.terraform_remote_state.data.outputs.product_db["stats"].endpoint)
     error_message = "db_home = own needs the data stack output product_db.stats (apply envs/prod2/data with products.stats.create = true first)."
   }
+  # Revision 5: the own instance is created EMPTY with an RDS-managed master; the home is never reached with the old one.
+  validation {
+    condition     = var.db_home == "shared" || try(data.terraform_remote_state.data.outputs.product_db["stats"].master_secret_arn != null, false)
+    error_message = "db_home = own needs product_db.stats.master_secret_arn (the own instance's RDS-managed master)."
+  }
 }
 
 # -----------------------------------------------------------------------------------------------------------------
@@ -60,15 +65,15 @@ variable "db_home" {
 # -----------------------------------------------------------------------------------------------------------------
 
 variable "statd_image_tag" {
-  description = "gkoi/statd tag (statd 0.5.1: app_exit state unclean; two listeners, 8997 + 8998; GKOI_Analytics tag stats-0.5.1-app-0.4.2 = 7d11a08). The plan resolves it to its digest."
+  description = "gkoi/statd tag (statd 0.6.0: the War Room 2.0.3.0 analytics — content_load.route cdn | url | base, matchd no_connect + match_end fields; GKOI_Analytics tag stats-0.6.0-app-0.5.0 = 3e1fb91). The plan resolves it to its digest."
   type        = string
-  default     = "0.5.1"
+  default     = "0.6.0"
 }
 
 variable "stats_app_image_tag" {
-  description = "gkoi/stats-app tag (the stats app 0.4.2: the per-version x platform crash / unclean view; GKOI_Analytics tag stats-0.5.1-app-0.4.2 = 7d11a08). The plan resolves it to its digest."
+  description = "gkoi/stats-app tag (the stats app 0.5.0, with statd 0.6.0; GKOI_Analytics tag stats-0.6.0-app-0.5.0 = 3e1fb91; run the app's rebuild ONCE after the deploy). The plan resolves it to its digest."
   type        = string
-  default     = "0.4.2"
+  default     = "0.5.0"
 }
 
 variable "postgres_image_tag" {
@@ -111,10 +116,25 @@ variable "admin_host" {
 variable "statd_regions" {
   description = "The matchd region codes statd accepts pushes from: ONE key secret each (gkoi/prod2/stats/MATCHD_KEY_<region>). The game stack's enabled regions."
   type        = list(string)
-  default     = ["apne1", "euc1", "use1", "usw2"]
+  default     = ["apne1", "apse1", "euc1", "use1", "usw2"] # apse1: Singapore (War Room 2.0.3.0), after its secret had a value
   validation {
     condition     = length(var.statd_regions) > 0 && alltrue([for r in var.statd_regions : can(regex("^[a-z0-9]{2,16}$", r))]) && length(distinct(var.statd_regions)) == length(var.statd_regions)
     error_message = "statd_regions: 1+ distinct region codes of [a-z0-9]{2,16}."
+  }
+}
+
+variable "statd_regions_staged" {
+  description = <<-EOT
+    Region codes whose MATCHD_KEY_<region> secret is CREATED (empty) but NOT yet given to statd. A new game region goes
+    here first: apply (one secret, statd untouched), put the value, THEN move the code into statd_regions (statd's task
+    definition replaced; the deployment is min 0 % / max 100 %, so an EMPTY secret there would stop statd: ECS cannot
+    start a task whose secret has no value). The same key keeps the same secret resource across the move (no recreate).
+  EOT
+  type        = list(string)
+  default     = [] # empty: apse1 (Singapore) moved into statd_regions once MATCHD_KEY_apse1 had its value
+  validation {
+    condition     = alltrue([for r in var.statd_regions_staged : can(regex("^[a-z0-9]{2,16}$", r))]) && length(setintersection(var.statd_regions_staged, var.statd_regions)) == 0
+    error_message = "statd_regions_staged: region codes of [a-z0-9]{2,16}, none of them already in statd_regions."
   }
 }
 

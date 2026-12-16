@@ -82,6 +82,12 @@ variable "statd_regions" {
   type = list(string)
 }
 
+variable "statd_regions_staged" {
+  description = "Regions whose MATCHD_KEY secret exists (empty until filled) but statd does not read yet (the root variable says why)."
+  type        = list(string)
+  default     = []
+}
+
 variable "statd_origins" {
   type = list(string)
 }

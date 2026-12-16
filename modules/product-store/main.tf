@@ -1,8 +1,10 @@
-# One product's OWN stores on prod (SPEC-PROD-NO-CROSSOVER-V1 B2): an RDS PostgreSQL 16 instance and, when `valkey`,
-# a Valkey replication group, each RESTORED from a snapshot of the shared stores (D6: hard stop, snapshot restore)
-# and never created empty. Each has its own security group (admitting only the product task SG, plus the engine
-# Valkey peers), parameter group, subnet group and log groups. The shapes copy the shared stores in
-# envs/prod2/data/main.tf (aws_db_instance.pg, aws_elasticache_replication_group.valkey) except where the spec says.
+# One product's OWN stores on prod (SPEC-PROD-NO-CROSSOVER-V1 B2, revision 5): an RDS PostgreSQL 16 instance and,
+# when `valkey`, a Valkey replication group, each created EMPTY beside the shared stores (R5.2 Stage A). The product's
+# own database is copied in later by the db-restore stack's gkoi-prod2-db-copy-<product> task (stats: the stats
+# stack's); the Valkey starts empty (the engine's two carried keys: gkoi-prod2-valkey-keys-engine). Each has its own
+# security group (admitting only the product task SG, plus the engine Valkey peers), parameter group, subnet group and
+# log groups. The shapes copy the shared stores in envs/prod2/data/main.tf (aws_db_instance.pg,
+# aws_elasticache_replication_group.valkey) except where the spec says.
 
 terraform {
   required_version = ">= 1.9.0"
@@ -103,17 +105,15 @@ resource "aws_db_instance" "this" {
   engine_version = var.engine_version
   instance_class = var.instance_class
 
-  # Restored, never empty. The databases, roles, app passwords and the master USERNAME come from the snapshot
-  # (username is never set here: it is ForceNew). The prune task (db-restore, B5b) then drops the foreign databases.
-  snapshot_identifier = var.snapshot_identifier
+  # Created EMPTY (R5.2): the master is the same USERNAME as the shared instance's (data stack db_master_username) with
+  # an RDS-managed password in its own secret. The app role, its database and its data come from the copy task.
+  username                    = var.master_username
+  manage_master_user_password = true
 
   allocated_storage     = var.allocated_storage
   max_allocated_storage = var.max_allocated_storage
   storage_type          = "gp3"
   storage_encrypted     = true
-
-  # [unverified] that RDS accepts this on a snapshot restore (spec 6.2 step 2). null = leave the snapshot password.
-  manage_master_user_password = var.managed_master ? true : null
 
   db_subnet_group_name   = aws_db_subnet_group.this.name
   vpc_security_group_ids = [aws_security_group.pg.id]
@@ -129,25 +129,15 @@ resource "aws_db_instance" "this" {
   auto_minor_version_upgrade = true
   apply_immediately          = false
 
-  # On for every store; the rehearsal turns it off for trial in one apply before removing it (spec 6.2 step 7).
+  # On for every store; set false in its own apply only before a store is removed.
   deletion_protection = var.deletion_protection
-  # A product keeps its final snapshot on removal; trial skips it, so a second rehearsal never collides on the name.
-  skip_final_snapshot       = var.skip_final_snapshot
-  final_snapshot_identifier = var.skip_final_snapshot ? null : "${local.db_id}-final"
+  # A product keeps its final snapshot on removal (D5).
+  skip_final_snapshot       = false
+  final_snapshot_identifier = "${local.db_id}-final"
 
   enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
 
   tags = { Name = local.db_id }
-
-  lifecycle {
-    # A later edit of the snapshot name must never replace a live instance.
-    ignore_changes = [snapshot_identifier]
-
-    precondition {
-      condition     = var.snapshot_identifier != null && try(length(var.snapshot_identifier) > 0, false)
-      error_message = "product-store ${var.name}: snapshot_identifier is required; a store is never created empty."
-    }
-  }
 
   depends_on = [aws_cloudwatch_log_group.pg]
 }
@@ -224,9 +214,8 @@ resource "aws_elasticache_replication_group" "this" {
   node_type            = var.valkey_node_type
   port                 = 6379
 
-  # Restored from the shared node final snapshot; the foreign db numbers are flushed afterwards (B5b).
-  snapshot_name = var.valkey_snapshot_name
-
+  # Created EMPTY (R5.2): no snapshot. The product's queues / counters start fresh; the engine's two carried keys are
+  # copied by db-restore's gkoi-prod2-valkey-keys-engine.
   num_cache_clusters         = 1 + var.valkey_replicas
   automatic_failover_enabled = var.valkey_replicas > 0
   multi_az_enabled           = var.valkey_replicas > 0
@@ -237,8 +226,7 @@ resource "aws_elasticache_replication_group" "this" {
 
   at_rest_encryption_enabled = true
   transit_encryption_enabled = true
-  # [unverified] that ElastiCache takes a new auth token on a snapshot restore (spec 6.2 step 2).
-  auth_token = random_password.valkey_auth[0].result
+  auth_token                 = random_password.valkey_auth[0].result
 
   # Failover is not silent: ElastiCache publishes its events (failover, node replaced) here.
   notification_topic_arn = var.notification_topic_arn
@@ -254,16 +242,6 @@ resource "aws_elasticache_replication_group" "this" {
     destination_type = "cloudwatch-logs"
     log_format       = "json"
     log_type         = "slow-log"
-  }
-
-  lifecycle {
-    # A later edit of the snapshot name must never replace a live group.
-    ignore_changes = [snapshot_name]
-
-    precondition {
-      condition     = var.valkey_snapshot_name != null && try(length(var.valkey_snapshot_name) > 0, false)
-      error_message = "product-store ${var.name}: valkey_snapshot_name is required when valkey; a store is never created empty."
-    }
   }
 }
 

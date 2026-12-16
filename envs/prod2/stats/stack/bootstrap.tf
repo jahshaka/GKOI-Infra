@@ -1,17 +1,19 @@
 # The ONE-OFF database bootstrap (SPEC-STATS-ON-AWS-V1 §0 B1): ops-psql runs as an APP role, never the master, and
 # db-restore needs a dump — so this stack owns its own task that makes the `stats_app` role and the `stats` database
-# on the shared RDS instance (scripts/db-bootstrap.sh; idempotent). Run once after the secrets hold values, before the
-# unpark (README "Apply order"), by the OPERATOR's own AWS user (iam/gkoi-orchestrator-stats-bootstrap.json is kept
-# but NOT attached: iam/README.md).
+# (scripts/db-bootstrap.sh; idempotent: its own connection limit, statement_timeout, CONNECT revoked from PUBLIC) on the
+# db_home instance. Run once after the secrets hold values, before the unpark (README "Apply order"), by the OPERATOR's
+# own AWS user, or by the orchestrator while iam/gkoi-orchestrator-stats-bootstrap.json is attached (iam/README.md).
 #
-# Its execution role reads TWO secrets: the RDS-managed master (to create the role and the database) and
-# gkoi/prod2/stats/DB_PASSWORD (the password it gives stats_app — the same value the app reads). NO task role: the
-# container has no AWS credentials. Its own SG (out to RDS + HTTPS only); RDS admits it by a separate rule.
+# Its execution role reads TWO secrets: the RDS-managed master of the db_home instance (to create the role and the
+# database) and gkoi/prod2/stats/DB_PASSWORD (the password it gives stats_app — the same value the app reads). NO task
+# role: the container has no AWS credentials. Its own SG (out to RDS + HTTPS only); RDS admits it by a separate rule.
 #
-# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6): stats moves to its OWN instance gkoi-prod2-pg-stats (the data
-# stack's product_db.stats). db_home (a migration switch, deleted by B8) picks the host and master secret for the app
-# URL, this bootstrap and its IAM. Once that store exists, this stack also adds the one-off prune task
-# gkoi-prod2-stats-db-prune (the shared ../../db-restore/scripts/prune.sh) and the 5432 rules to and from the new SG.
+# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6, revision 5): stats moves to its OWN instance
+# gkoi-prod2-pg-stats (the data stack's product_db.stats), created EMPTY with an RDS-managed master. db_home (a
+# migration switch, deleted by B8) picks the host and master secret for the app URL, this bootstrap and its IAM: with
+# db_home = own the bootstrap makes the EMPTY stats database on the own instance (its own limits), and the copy task
+# below restores into it. Once that store exists, this stack also adds the one-off copy task gkoi-prod2-stats-db-copy
+# (the shared ../../db-restore/scripts/restore.sh + copy.sh) and the 5432 rules to and from the new SG.
 
 locals {
   # The data stack before B2 has no product_db output (try = that case only; B8 removes the fallback).
@@ -19,14 +21,13 @@ locals {
   own_db     = try(local.product_db["stats"], null)
   own_db_sg  = try(local.own_db.security_group_id, null)
 
-  # The master on the new instance: its own RDS-managed secret once set, else the old one (a snapshot restore keeps the
-  # snapshot's master password until RDS manages a new one, spec section 4).
+  # The own instance's RDS-managed master (created empty with it: revision 5; never the old master).
   own_master_secret_arn = try(local.own_db.master_secret_arn, null)
 
   db_home = var.db_home == "own" && local.own_db != null ? {
     endpoint          = local.own_db.endpoint
     port              = local.own_db.port
-    master_secret_arn = local.own_master_secret_arn != null ? local.own_master_secret_arn : local.data.db_master_secret_arn
+    master_secret_arn = local.own_master_secret_arn
     } : {
     endpoint          = local.data.db_endpoint
     port              = local.data.db_port
@@ -79,6 +80,10 @@ resource "aws_ecs_task_definition" "bootstrap" {
       condition     = var.db_home == "shared" || local.own_db != null
       error_message = "db_home = own needs the data stack output product_db.stats (apply envs/prod2/data with products.stats.create = true first)."
     }
+    precondition {
+      condition     = var.db_home == "shared" || local.own_master_secret_arn != null
+      error_message = "db_home = own needs product_db.stats.master_secret_arn (the own instance's RDS-managed master)."
+    }
   }
 }
 
@@ -113,51 +118,54 @@ resource "aws_ssm_parameter" "bootstrap_run_config" {
 }
 
 # =================================================================================================================
-# The split's prune task for stats (SPEC-PROD-NO-CROSSOVER-V1 B6; the other products' are in db-restore, B5b). It
-# exists only once the data stack holds product_db.stats, so an apply before that adds nothing. Same script, env and
-# secret names as db-restore's gkoi-prod2-db-prune-<p>; MODE is a RunTask override (a bare run does nothing). Its own
-# execution role (iam.tf, stats-db-prune); no task role (the script makes no AWS call). It runs under the bootstrap
-# network (prune, fingerprints, login-check) or the app network (MODE=reach, the V2 reach check with the app SG).
+# The split's copy task for stats (SPEC-PROD-NO-CROSSOVER-V1 revision 5, R5.3; the other products' are in db-restore).
+# It exists only once the data stack holds product_db.stats, so an apply before that adds nothing. The same script as
+# db-restore's gkoi-prod2-db-copy-<p> (../../db-restore/scripts/restore.sh + copy.sh, the same env and secret names);
+# MODE is a RunTask override (copy | trial | settings | verify | reset | reach; a bare run does nothing). It dumps the
+# stats database from the shared instance AS stats_app and restores it into the own instance as its RDS-managed master
+# — into the EMPTY database the bootstrap made there when it exists (copy.sh / restore_db restore into an existing
+# empty database), else into one it creates with the OLD database's collation. Its own execution role (iam.tf,
+# stats-db-copy: the NEW master + DB_PASSWORD, never the OLD master); no task role. It runs under the bootstrap
+# network (reaches both instances: to_rds + to_rds_own) or the app network (MODE=reach, the V2 reach check).
 # =================================================================================================================
 
-resource "aws_ecs_task_definition" "prune" {
+resource "aws_ecs_task_definition" "copy" {
   count                    = local.own_db != null ? 1 : 0
-  family                   = "gkoi-prod2-stats-db-prune"
+  family                   = "gkoi-prod2-stats-db-copy"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
-  cpu                      = "256"
-  memory                   = "512"
-  execution_role_arn       = aws_iam_role.exec["stats-db-prune"].arn
+  cpu                      = "512"
+  memory                   = "1024"
+  execution_role_arn       = aws_iam_role.exec["stats-db-copy"].arn
 
   container_definitions = jsonencode([{
-    name       = "prune"
+    name       = "copy"
     image      = local.image["postgres"]
     essential  = true
     entryPoint = ["/bin/sh", "-c"]
-    command    = [file("${path.module}/../../db-restore/scripts/prune.sh")]
+    command = [join("\n", [
+      file("${path.module}/../../db-restore/scripts/restore.sh"),
+      file("${path.module}/../../db-restore/scripts/copy.sh"),
+    ])]
     environment = [for k, v in {
       PRODUCT    = "stats"
+      DB_NAME    = "stats"
+      DB_ROLE    = "stats_app"
       PGHOST_OLD = local.data.db_endpoint
       PGPORT_OLD = tostring(local.data.db_port)
       PGHOST_NEW = local.own_db.endpoint
-      PGPORT     = tostring(local.own_db.port)
+      PGPORT_NEW = tostring(local.own_db.port)
       PGSSLMODE  = "require" # rds.force_ssl=1
-      KEEP_DB    = "stats"
-      KEEP_ROLE  = "stats_app"
+      WORK       = "/work"
     } : { name = k, value = v }]
-    secrets = concat(
-      [
-        { name = "OLD_MASTER_USER", valueFrom = "${local.data.db_master_secret_arn}:username::" },
-        { name = "OLD_MASTER_PASSWORD", valueFrom = "${local.data.db_master_secret_arn}:password::" },
-      ],
-      local.own_master_secret_arn == null ? [] : [
-        { name = "NEW_MASTER_USER", valueFrom = "${local.own_master_secret_arn}:username::" },
-        { name = "NEW_MASTER_PASSWORD", valueFrom = "${local.own_master_secret_arn}:password::" },
-      ],
-      [{ name = "APP_PASSWORD", valueFrom = local.secret_arn["DB_PASSWORD"] }],
-    )
+    secrets = [
+      { name = "APP_PASSWORD", valueFrom = local.secret_arn["DB_PASSWORD"] },
+      { name = "NEW_MASTER_USER", valueFrom = "${local.own_master_secret_arn}:username::" },
+      { name = "NEW_MASTER_PASSWORD", valueFrom = "${local.own_master_secret_arn}:password::" },
+    ]
+    mountPoints = [{ sourceVolume = "work", containerPath = "/work", readOnly = false }]
     logConfiguration = merge(local.awslogs["stats-db-bootstrap"], {
-      options = merge(local.awslogs["stats-db-bootstrap"].options, { awslogs-stream-prefix = "prune" })
+      options = merge(local.awslogs["stats-db-bootstrap"].options, { awslogs-stream-prefix = "copy" })
     })
   }])
 
@@ -166,26 +174,41 @@ resource "aws_ecs_task_definition" "prune" {
     cpu_architecture        = "X86_64"
   }
 
-  tags = { Name = "gkoi-prod2-stats-db-prune", service = "stats-db-prune" }
+  volume {
+    name = "work" # task storage: gone with the task (the dump and the password file never outlive it)
+  }
+
+  tags = { Name = "gkoi-prod2-stats-db-copy", service = "stats-db-copy" }
+
+  lifecycle {
+    precondition {
+      condition     = local.own_master_secret_arn != null
+      error_message = "stats-db-copy: the data stack's product_db.stats has no master_secret_arn (the store is created with an RDS-managed master)."
+    }
+    precondition {
+      condition     = lower(local.own_db.endpoint) != lower(local.data.db_endpoint)
+      error_message = "stats-db-copy: the NEW endpoint is the OLD shared instance's; refusing."
+    }
+  }
 }
 
 locals {
-  prune_networks = {
+  copy_networks = {
     bootstrap = { subnets = local.subnets, securityGroups = [aws_security_group.bootstrap.id], assignPublicIp = "DISABLED" }
     app       = { subnets = local.subnets, securityGroups = [aws_security_group.app.id], assignPublicIp = "DISABLED" }
   }
 }
 
-# What the caller needs to start the prune task (no secret in it): networks.<bootstrap|app> is the run-task network.
-resource "aws_ssm_parameter" "prune_run_config" {
+# What the caller needs to start the copy task (no secret in it): networks.<bootstrap|app> is the run-task network.
+resource "aws_ssm_parameter" "copy_run_config" {
   count = local.own_db != null ? 1 : 0
-  name  = "/gkoi/prod2/stats/db-prune-run-config"
+  name  = "/gkoi/prod2/stats/db-copy-run-config"
   type  = "String"
   value = jsonencode({
     cluster    = local.cluster_name
-    family     = aws_ecs_task_definition.prune[0].family
+    family     = aws_ecs_task_definition.copy[0].family
     log_group  = aws_cloudwatch_log_group.stats["stats-db-bootstrap"].name
-    log_stream = "prune/prune/<task id>"
-    networks   = local.prune_networks
+    log_stream = "copy/copy/<task id>"
+    networks   = local.copy_networks
   })
 }

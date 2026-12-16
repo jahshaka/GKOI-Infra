@@ -25,13 +25,14 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
 locals {
   exec = merge(local.exec_always, local.exec_split)
 
-  # The split's prune task (SPEC-PROD-NO-CROSSOVER-V1 B6), only once product_db.stats exists: ci-postgres, the
-  # bootstrap log group, and exactly the old master, the new master (once RDS manages it) and DB_PASSWORD.
+  # The split's copy task (SPEC-PROD-NO-CROSSOVER-V1 revision 5), only once product_db.stats exists: ci-postgres, the
+  # bootstrap log group, and exactly the NEW (own) master and DB_PASSWORD. Never the OLD master: the copy reaches the
+  # shared instance only as stats_app, read-only.
   exec_split = { for k, v in {
-    stats-db-prune = {
+    stats-db-copy = {
       repos   = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres"]
       logs    = [aws_cloudwatch_log_group.stats["stats-db-bootstrap"].arn]
-      secrets = compact([local.data.db_master_secret_arn, local.own_master_secret_arn, local.secret_arn["DB_PASSWORD"]])
+      secrets = compact([local.own_master_secret_arn, local.secret_arn["DB_PASSWORD"]])
     }
   } : k => v if local.own_db != null }
 
@@ -51,7 +52,7 @@ locals {
     stats-db-bootstrap = {
       repos   = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres"]
       logs    = [aws_cloudwatch_log_group.stats["stats-db-bootstrap"].arn]
-      secrets = [local.db_home.master_secret_arn, local.secret_arn["DB_PASSWORD"]]
+      secrets = compact([local.db_home.master_secret_arn, local.secret_arn["DB_PASSWORD"]])
     }
   }
 }

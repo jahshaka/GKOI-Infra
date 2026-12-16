@@ -117,6 +117,7 @@ The output `secrets_to_fill` lists them. Put each from a file, never on a comman
 | `gkoi/prod2/stats/GKOI_LIVE_KEY_CURRENT` | `gksk_gkoilive_` + `openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '='` | statd (`gkoi_live.keys` current); the SAME value is built into the shipped GKOI Live build (to the app team by the secrets channel) |
 | `gkoi/prod2/stats/GKOI_LIVE_KEY_NEXT` | the same recipe, a different value | statd (`next`): the next build's key |
 | `gkoi/prod2/stats/MATCHD_KEY_<region>` (apne1, euc1, use1, usw2) | `openssl rand -hex 32` each | statd (`regions.<region>`); the SAME bytes go to that region's matchd `analytics.push.key_file` at the 2.0 game roll |
+| `gkoi/prod2/stats/MATCHD_KEY_apse1` (a NEW region: `statd_regions_staged`) | `openssl rand -hex 32` | nobody yet: created empty while staged; put the value, THEN move the code into `statd_regions` (one more apply: statd's task definition is replaced, and its min 0 % deployment would stop statd if the secret were empty). The game box `apse1` reads the same bytes (game README "Singapore (apse1)") |
 | `gkoi/prod2/stats/ADMIN_INITIAL_PASSWORD` | 12+ characters, not `change-me` | the app (`STATS_ADMIN_PASSWORD`); the first sign-in replaces it |
 | `gkoi/prod2/stats/DB_PASSWORD` | `openssl rand -hex 24` (24+ characters) | the bootstrap (sets the role's password) + the app (`STATS_DATABASE_PASSWORD_FILE`) |
 

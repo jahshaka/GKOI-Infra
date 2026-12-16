@@ -7,7 +7,7 @@
       "Action": "ssm:GetParameter",
       "Resource": [
         "arn:aws:ssm:us-west-2:127214190346:parameter/gkoi/prod2/stats/db-bootstrap-run-config",
-        "arn:aws:ssm:us-west-2:127214190346:parameter/gkoi/prod2/stats/db-prune-run-config"
+        "arn:aws:ssm:us-west-2:127214190346:parameter/gkoi/prod2/stats/db-copy-run-config"
       ]
     },
     {
@@ -16,7 +16,7 @@
       "Action": "ecs:RunTask",
       "Resource": [
         "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-stats-db-bootstrap:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-stats-db-prune:*"
+        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-stats-db-copy:*"
       ],
       "Condition": {
         "ArnEquals": {
@@ -30,7 +30,7 @@
       "Action": "iam:PassRole",
       "Resource": [
         "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-stats-db-bootstrap",
-        "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-stats-db-prune"
+        "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-stats-db-copy"
       ],
       "Condition": {
         "StringEquals": {

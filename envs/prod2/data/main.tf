@@ -348,19 +348,19 @@ resource "aws_vpc_security_group_ingress_rule" "efs_from_cms_tasks" {
 
 # =================================================================================================================
 # Per-product stores (SPEC-PROD-NO-CROSSOVER-V1 B2): each product's OWN Postgres (and Valkey for the three apps),
-# restored from the shared stores' final snapshots in the window (D6). Nothing exists until an entry of
+# created EMPTY beside the shared stores (revision 5, R5.2 Stage A); each product's own database is copied in later by
+# db-restore's gkoi-prod2-db-copy-<product> (stats: the stats stack's copy task). Nothing exists until an entry of
 # var.products has create = true. The shared stores above are NOT touched here; B8 removes them after the soak.
 # =================================================================================================================
 
 locals {
-  # Fixed per product (D1 = A2, D3). trial is the rehearsal copy of fm (spec 6.2).
-  product_valkey_keys = toset(["cms", "engine", "fm", "trial"])
+  # Fixed per product (D1 = A2, D3).
+  product_valkey_keys = toset(["cms", "engine", "fm"])
   product_admit_default = {
     cms    = "cms"
     engine = "engine"
     fm     = "fm"
     stats  = "none" # its rules live in the stats stack (B6)
-    trial  = "fm"
   }
 
   products_on   = { for k, p in var.products : k => p if p.create }
@@ -385,11 +385,9 @@ module "store" {
 
   admit_sg_ids = local.product_admit[each.key] == "none" ? [] : [local.net.product_task_security_group_ids[local.product_admit[each.key]]]
 
-  snapshot_identifier = each.value.snapshot_identifier
-  managed_master      = each.value.managed_master
-  deletion_protection = each.value.deletion_protection
-  # trial is the rehearsal copy: no final snapshot (not an archive; a fixed name would collide on a re-run).
-  skip_final_snapshot   = each.key == "trial"
+  # Created EMPTY (R5.2): the shared instance's master user name, an RDS-managed password.
+  master_username       = var.db_master_username
+  deletion_protection   = each.value.deletion_protection
   instance_class        = "db.t4g.small"
   allocated_storage     = each.value.allocated_storage
   max_allocated_storage = var.db_max_allocated_storage
@@ -401,17 +399,15 @@ module "store" {
   maintenance_window    = var.db_maintenance_window
 
   valkey                  = contains(local.product_valkey_keys, each.key)
-  valkey_snapshot_name    = each.value.valkey_snapshot_name
   valkey_node_type        = "cache.t4g.small"
   valkey_replicas         = 1
   valkey_engine_version   = var.valkey_engine_version
   valkey_parameter_family = var.valkey_parameter_family
   # The engine store ALWAYS takes every peered edge VPC (Singapore included once enabled); it never reads
-  # var.valkey_peer_cidrs, which only pins the OLD shared SG above. The usw2 media box comes from the media stack (B7).
+  # var.valkey_peer_cidrs, which only feeds the OLD shared SG above. The usw2 media box comes from the media stack (B7).
   valkey_peer_cidrs      = each.key == "engine" ? values(local.net.edge_cidrs) : []
   valkey_peer_sg_ids     = []
   notification_topic_arn = local.any_valkey_on ? data.aws_sns_topic.alerts[0].arn : null
 
-  # trial's Valkey secret is deleted at once on removal, so a second rehearsal can re-create gkoi/prod2/trial/valkey.
-  secret_recovery_days = each.key == "trial" ? 0 : var.secret_recovery_days
+  secret_recovery_days = var.secret_recovery_days
 }

@@ -1,17 +1,21 @@
-# db-restore — the prod → RDS database move (P1 rehearsal, P3 engine + FM, P4 CMS). Its own stack (not compute):
-# the compute plan stops in its preflight until every service image is released, and a restore must not wait on that.
+# db-restore — the no-crossover split's one-off tasks (SPEC-PROD-NO-CROSSOVER-V1 revision 5, R5.3). Its own stack (not
+# compute): it reads only the network, data and registry states, so a copy never waits on the compute preflight.
 #
-#   tools/gkoi-db-dump <app>                 prod box → pg_dump -Fc → this box → s3://<transit>/<app>/<stamp>/<db>.dump
-#   tools/gkoi-db-restore <app> <s3 key>     ecs run-task gkoi-prod2-db-restore-<app>: fetch (aws-cli) → restore (psql)
+# Per product present in the data stack's product_db (cms, engine, fm; stats has its own in the stats stack), none
+# until a store exists:
+#   gkoi-prod2-db-copy-<p>        scripts/restore.sh (the library) + scripts/copy.sh, MODE = copy | trial | settings |
+#                                 verify | reset | reach: the product's OWN database, OLD shared instance → its own NEW
+#                                 instance (dump as the app role, restore as the NEW master, same app password).
+#   gkoi-prod2-valkey-keys-engine scripts/valkey-keys.sh in the engine's own image, MODE = check | copy-keys: the two
+#                                 engine keys, OLD shared Valkey db 0 → the NEW engine Valkey.
+# Each with its OWN execution role (its secrets and images only; no task role: the scripts make no AWS call). Run by
+# tools/gkoi-db-split through /gkoi/prod2/db-restore/run-config.
 #
-# One task definition per app, each with its OWN task role: that app's prefix in the transit bucket and that app's
-# password secret only (an env override cannot reach another app). The RDS master (the RDS-managed secret) reaches only
-# the restore container, through the shared execution role. Scripts: scripts/fetch.sh, scripts/restore.sh (inlined).
-#
-# The no-crossover split's one-off tasks (SPEC-PROD-NO-CROSSOVER-V1 B5b), one per product present in the data stack's
-# product_db / product_valkey (none until a store exists): gkoi-prod2-db-prune-<p> (scripts/prune.sh) and
-# gkoi-prod2-valkey-flush-<p> (scripts/valkey-flush.sh), each product with its OWN execution role. Still no compute
-# state: product SGs come from network (B1), stores from data (B2), the app images from envs/prod2/releases/*.json.
+# REMOVED in revision 5 (old paths go): the snapshot-era prune / flush tasks, and the 2026-11 Lightsail → RDS restore
+# tasks gkoi-prod2-db-restore-<app> (fetch + restore with the SHARED instance's master and --drop-first: one run could
+# wipe a live database; their source, the Lightsail boxes, was retired 2026-11-17) with their roles, fetch.sh and
+# tools/gkoi-db-restore. The transit bucket stays (its own removal is a separate decision: it may still hold dumps
+# until they expire after transit_days).
 
 data "terraform_remote_state" "network" {
   backend = "s3"
@@ -46,26 +50,16 @@ locals {
   data   = data.terraform_remote_state.data.outputs
   repos  = data.terraform_remote_state.registry.outputs.repositories
 
-  log_group  = "/gkoi/prod2/ecs/db-restore"
-  master_arn = local.data.db_master_secret_arn
-
-  # Secrets Manager appends "-" + 6 random characters to a secret's ARN.
-  pw_secret_arn = { for app, a in var.apps : app => "arn:aws:secretsmanager:${local.region}:${var.account_id}:secret:${a.pw_secret}-??????" }
+  log_group = "/gkoi/prod2/ecs/db-restore"
 
   image = {
     postgres = "${local.repos["ci-postgres"]}@${data.aws_ecr_image.postgres.image_digest}"
-    aws_cli  = "${local.repos["ci-aws-cli"]}@${data.aws_ecr_image.aws_cli.image_digest}"
   }
 }
 
 data "aws_ecr_image" "postgres" {
   repository_name = "gkoi/ci-postgres"
   image_tag       = var.postgres_image_tag
-}
-
-data "aws_ecr_image" "aws_cli" {
-  repository_name = "gkoi/ci-aws-cli"
-  image_tag       = var.awscli_image_tag
 }
 
 # =================================================================================================================
@@ -168,160 +162,130 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
   }
 }
 
-# Execution: pull the two mirrors, write the log group, inject the RDS master user/password into "restore".
-resource "aws_iam_role" "exec" {
-  name               = "gkoi-prod2-exec-db-restore"
-  path               = "/gkoi/"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
-}
-
-data "aws_iam_policy_document" "exec" {
-  statement {
-    sid       = "EcrAuth"
-    actions   = ["ecr:GetAuthorizationToken"]
-    resources = ["*"]
-  }
-  statement {
-    sid       = "EcrPullMirrors"
-    actions   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-    resources = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres", "arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-aws-cli"]
-  }
-  statement {
-    sid       = "OwnLogs"
-    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.restore.arn}:*"]
-  }
-  statement {
-    sid       = "RdsMasterSecret"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [local.master_arn]
-  }
-}
-
-resource "aws_iam_role_policy" "exec" {
-  name   = "ecs-execution"
-  role   = aws_iam_role.exec.id
-  policy = data.aws_iam_policy_document.exec.json
-}
-
-# Task, one per app: its dump prefix (read) and its password secret (read; write only with allow_generate_password).
-resource "aws_iam_role" "task" {
-  for_each           = var.apps
-  name               = "gkoi-prod2-task-db-restore-${each.key}"
-  path               = "/gkoi/"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
-}
-
-data "aws_iam_policy_document" "task" {
-  for_each = var.apps
-
-  statement {
-    sid       = "ListOwnPrefix"
-    actions   = ["s3:ListBucket"]
-    resources = [aws_s3_bucket.transit.arn]
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["${each.key}/*"]
-    }
-  }
-  statement {
-    sid       = "ReadOwnDumps"
-    actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.transit.arn}/${each.key}/*"]
-  }
-  statement {
-    sid       = "ReadOwnPassword"
-    actions   = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]
-    resources = [local.pw_secret_arn[each.key]]
-  }
-  dynamic "statement" {
-    for_each = var.allow_generate_password ? [1] : []
-    content {
-      sid       = "FillOwnPassword"
-      actions   = ["secretsmanager:PutSecretValue"]
-      resources = [local.pw_secret_arn[each.key]]
-    }
-  }
-  dynamic "statement" {
-    for_each = var.allow_generate_password ? [1] : []
-    content {
-      sid       = "RandomPassword"
-      actions   = ["secretsmanager:GetRandomPassword"]
-      resources = ["*"]
-    }
-  }
-}
-
-resource "aws_iam_role_policy" "task" {
-  for_each = var.apps
-  name     = "db-restore"
-  role     = aws_iam_role.task[each.key].id
-  policy   = data.aws_iam_policy_document.task[each.key].json
-}
-
 # =================================================================================================================
-# Task definitions gkoi-prod2-db-restore-<app>: fetch (one shot, must exit 0) → restore (essential: its exit = the task's)
+# The split's tasks (revision 5): per product, a copy task with its OWN execution role; for the engine also the Valkey
+# key carry with its own role. A product appears here only once the data stack holds its store, so an apply before any
+# store exists adds nothing.
 # =================================================================================================================
 
 locals {
-  awslogs = { for app in keys(var.apps) : app => {
-    logDriver = "awslogs"
-    options = {
-      awslogs-group         = aws_cloudwatch_log_group.restore.name
-      awslogs-region        = local.region
-      awslogs-stream-prefix = app # streams: <app>/<container>/<task id>
-    }
+  # product -> its app in var.apps (the database, role and password secret it carries).
+  split_products = ["cms", "engine", "fm"]
+  copy_products  = toset([for p in local.split_products : p if contains(keys(local.data.product_db), p)])
+  keys_on        = contains(keys(local.data.product_valkey), "engine")
+
+  product_db     = local.data.product_db
+  product_valkey = local.data.product_valkey
+  product_sg_ids = local.net.product_task_security_group_ids
+
+  # [shared tasks SG (reaches the OLD stores), the product's own task SG (reaches its NEW stores)]. null when network
+  # has none: a precondition stops the plan.
+  split_sg = { for p in local.split_products : p => lookup(local.product_sg_ids, p, null) }
+  split_network = { for p in local.split_products : p => {
+    subnets        = local.net.home_private_subnet_ids
+    securityGroups = [local.net.ecs_tasks_security_group_id, local.split_sg[p]]
+    assignPublicIp = "DISABLED"
   } }
 
-  containers = { for app, a in var.apps : app => [
-    {
-      name             = "fetch"
-      image            = local.image.aws_cli
-      essential        = false
-      entryPoint       = ["/bin/bash", "-c"]
-      command          = [file("${path.module}/scripts/fetch.sh")]
-      environment      = [for k, v in { APP = app, BUCKET = aws_s3_bucket.transit.id, PW_SECRET_ID = a.pw_secret, GENERATE_PASSWORD = "0", WORK = "/work" } : { name = k, value = v }]
-      mountPoints      = [{ sourceVolume = "work", containerPath = "/work", readOnly = false }]
-      logConfiguration = local.awslogs[app]
-    },
-    {
-      name       = "restore"
-      image      = local.image.postgres
-      essential  = true
-      entryPoint = ["/bin/sh", "-c"]
-      command    = [file("${path.module}/scripts/restore.sh")]
-      dependsOn  = [{ containerName = "fetch", condition = "SUCCESS" }]
-      environment = [for k, v in {
-        DB_NAME       = a.db
-        DB_ROLE       = a.role
-        PGHOST        = local.data.db_endpoint
-        PGPORT        = tostring(local.data.db_port)
-        PGSSLMODE     = "require"
-        DB_LC_COLLATE = var.db_lc_collate
-        DB_LC_CTYPE   = var.db_lc_ctype
-        WORK          = "/work"
-      } : { name = k, value = v }]
-      secrets = [
-        { name = "PGUSER", valueFrom = "${local.master_arn}:username::" },
-        { name = "PGPASSWORD", valueFrom = "${local.master_arn}:password::" },
-      ]
-      mountPoints      = [{ sourceVolume = "work", containerPath = "/work", readOnly = false }]
-      logConfiguration = local.awslogs[app]
-    },
-  ] }
+  # The engine image, read the way compute reads it (envs/prod2/releases/<repo>.json, pinned by digest).
+  release_refs = merge([
+    for f in fileset("${path.module}/../releases", "*.json") : {
+      for name, img in jsondecode(file("${path.module}/../releases/${f}")).images : name => img.digest
+    }
+  ]...)
+  keys_image_digest = lookup(local.release_refs, "engine-api", null)
+  keys_image_ref = (local.keys_image_digest == null ? "UNRESOLVED/gkoi/engine-api" :
+  "${lookup(local.repos, "engine-api", "${var.account_id}.dkr.ecr.${local.region}.amazonaws.com/gkoi/engine-api")}@${local.keys_image_digest}")
+
+  # Exactly what each copy role may read: the product's NEW master and its app password. NOT the OLD master: the
+  # task reaches the shared instance only as the app role (copy.sh), so it cannot write there as anyone else.
+  copy_secret_arns = { for p in local.copy_products : p => compact([
+    local.product_db[p].master_secret_arn,
+    data.aws_secretsmanager_secret.split_app_pw[p].arn,
+  ]) }
+  # The key carry: the OLD shared Valkey URL secret and the engine's own; nothing else.
+  keys_secret_arns = local.keys_on ? [local.data.valkey_secret_arn, local.product_valkey["engine"].secret_arn] : []
+
+  copy_command = join("\n", [file("${path.module}/scripts/restore.sh"), file("${path.module}/scripts/copy.sh")])
 }
 
-resource "aws_ecs_task_definition" "restore" {
-  for_each                 = var.apps
-  family                   = "gkoi-prod2-db-restore-${each.key}"
+# The app password secrets' full ARNs (an ECS valueFrom needs the full ARN; var.apps holds names). Read only for the
+# products present.
+data "aws_secretsmanager_secret" "split_app_pw" {
+  for_each = local.copy_products
+  name     = var.apps[each.key].pw_secret
+}
+
+resource "aws_iam_role" "split_exec" {
+  for_each           = local.copy_products
+  name               = "gkoi-prod2-exec-db-split-${each.key}"
+  path               = "/gkoi/"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+  tags               = { product = each.key }
+}
+
+resource "aws_iam_role_policy" "split_exec" {
+  for_each = local.copy_products
+  name     = "ecs-execution"
+  role     = aws_iam_role.split_exec[each.key].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "EcrAuth", Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
+      {
+        Sid      = "EcrPullPostgres"
+        Effect   = "Allow"
+        Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+        Resource = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres"]
+      },
+      { Sid = "OwnLogs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.restore.arn}:*" },
+      { Sid = "OwnSecrets", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = local.copy_secret_arns[each.key] },
+    ]
+  })
+}
+
+# gkoi-prod2-db-copy-<p>: scripts/restore.sh + scripts/copy.sh. MODE is given at run time (none here: a bare run does
+# nothing). The dump lives on the task's own storage (volume "work") and is gone with the task.
+resource "aws_ecs_task_definition" "copy" {
+  for_each                 = local.copy_products
+  family                   = "gkoi-prod2-db-copy-${each.key}"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   cpu                      = tostring(var.task_size.cpu)
   memory                   = tostring(var.task_size.memory)
-  execution_role_arn       = aws_iam_role.exec.arn
-  task_role_arn            = aws_iam_role.task[each.key].arn
-  container_definitions    = jsonencode(local.containers[each.key])
+  execution_role_arn       = aws_iam_role.split_exec[each.key].arn
+  container_definitions = jsonencode([{
+    name       = "copy"
+    image      = local.image.postgres
+    essential  = true
+    entryPoint = ["/bin/sh", "-c"]
+    command    = [local.copy_command]
+    environment = [for k, v in {
+      PRODUCT    = each.key
+      DB_NAME    = var.apps[each.key].db
+      DB_ROLE    = var.apps[each.key].role
+      PGHOST_OLD = local.data.db_endpoint
+      PGPORT_OLD = tostring(local.data.db_port)
+      PGHOST_NEW = local.product_db[each.key].endpoint
+      PGPORT_NEW = tostring(local.product_db[each.key].port)
+      PGSSLMODE  = "require"
+      WORK       = "/work"
+    } : { name = k, value = v }]
+    secrets = [
+      { name = "APP_PASSWORD", valueFrom = data.aws_secretsmanager_secret.split_app_pw[each.key].arn },
+      { name = "NEW_MASTER_USER", valueFrom = "${local.product_db[each.key].master_secret_arn}:username::" },
+      { name = "NEW_MASTER_PASSWORD", valueFrom = "${local.product_db[each.key].master_secret_arn}:password::" },
+    ]
+    mountPoints = [{ sourceVolume = "work", containerPath = "/work", readOnly = false }]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.restore.name
+        awslogs-region        = local.region
+        awslogs-stream-prefix = "copy-${each.key}" # streams: copy-<p>/copy/<task id>
+      }
+    }
+  }])
 
   runtime_platform {
     operating_system_family = "LINUX"
@@ -332,193 +296,78 @@ resource "aws_ecs_task_definition" "restore" {
     name = "work" # task storage: gone with the task (the dump and the password file never outlive it)
   }
 
-  tags = { Name = "gkoi-prod2-db-restore-${each.key}", service = "db-restore" }
-}
+  tags = { Name = "gkoi-prod2-db-copy-${each.key}", service = "db-split", product = each.key }
 
-# =================================================================================================================
-# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B5b): per product, a prune task (its new Postgres), a flush task
-# (its new Valkey) and its OWN execution role. A product appears here only once the data stack holds its store, so
-# an apply before any store exists adds nothing. stats is not here: its prune task lives in the stats stack (B6).
-# =================================================================================================================
-
-locals {
-  # product -> the app whose database, role, password and image it carries (trial = the rehearsal copy of fm).
-  split_app    = { cms = "cms", engine = "engine", fm = "fm", trial = "fm" }
-  split_own_db = { cms = 2, engine = 0, fm = 1, trial = 1 }
-  # app -> its OWN image for the flush (ioredis resolves from that image's WORKDIR).
-  split_image_name = { cms = "cms-server", engine = "engine-api", fm = "fm-api" }
-
-  product_db     = local.data.product_db
-  product_valkey = local.data.product_valkey
-  product_sg_ids = local.net.product_task_security_group_ids
-
-  prune_products = toset([for p in keys(local.split_app) : p if contains(keys(local.product_db), p)])
-  flush_products = toset([for p in local.prune_products : p if contains(keys(local.product_valkey), p)])
-  split_apps     = toset([for p in local.prune_products : local.split_app[p]])
-
-  # [shared tasks SG, the product's own task SG] (trial: fm's). null when network has none: a precondition stops the plan.
-  split_sg = { for p in local.prune_products : p => lookup(local.product_sg_ids, local.split_app[p], null) }
-  split_network = { for p in local.prune_products : p => {
-    subnets        = local.net.home_private_subnet_ids
-    securityGroups = [local.net.ecs_tasks_security_group_id, local.split_sg[p]]
-    assignPublicIp = "DISABLED"
-  } }
-
-  # The app images, read the way compute reads them (envs/prod2/releases/<repo>.json, pinned by digest).
-  release_refs = merge([
-    for f in fileset("${path.module}/../releases", "*.json") : {
-      for name, img in jsondecode(file("${path.module}/../releases/${f}")).images : name => img.digest
+  lifecycle {
+    precondition {
+      condition     = local.split_sg[each.key] != null
+      error_message = "db-copy-${each.key}: network has no product task SG for ${each.key} (apply envs/prod2/network with SPEC-PROD-NO-CROSSOVER-V1 B1 first)."
     }
-  ]...)
-  flush_image = { for p in local.flush_products : p => {
-    name   = local.split_image_name[local.split_app[p]]
-    digest = lookup(local.release_refs, local.split_image_name[local.split_app[p]], null)
-  } }
-  flush_image_ref = { for p, i in local.flush_image : p => (
-    i.digest == null ? "UNRESOLVED/gkoi/${i.name}" :
-    "${lookup(local.repos, i.name, "${var.account_id}.dkr.ecr.${local.region}.amazonaws.com/gkoi/${i.name}")}@${i.digest}"
-  ) }
-
-  # Exactly what each product's execution role may read: the old master, its own new master (once RDS manages it), its
-  # app password, and (with a flush task) the old shared Valkey secret and its own. Nothing of another product.
-  split_secret_arns = { for p in local.prune_products : p => compact([
-    local.master_arn,
-    local.product_db[p].master_secret_arn,
-    data.aws_secretsmanager_secret.split_app_pw[local.split_app[p]].arn,
-    contains(local.flush_products, p) ? local.data.valkey_secret_arn : null,
-    contains(local.flush_products, p) ? local.product_valkey[p].secret_arn : null,
-  ]) }
-  split_pull_repos = { for p in local.prune_products : p => concat(
-    ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres"],
-    contains(local.flush_products, p) ? ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/${local.flush_image[p].name}"] : [],
-  ) }
+    precondition {
+      condition     = local.product_db[each.key].master_secret_arn != null
+      error_message = "db-copy-${each.key}: the data stack's product_db.${each.key} has no master_secret_arn (the store is created with an RDS-managed master; apply envs/prod2/data first)."
+    }
+    precondition {
+      condition     = lower(local.product_db[each.key].endpoint) != lower(local.data.db_endpoint)
+      error_message = "db-copy-${each.key}: the NEW endpoint is the OLD shared instance's; refusing."
+    }
+  }
 }
 
-# The app password secrets' full ARNs (an ECS valueFrom needs the full ARN; var.apps holds names). Read only for the
-# apps a present product needs.
-data "aws_secretsmanager_secret" "split_app_pw" {
-  for_each = local.split_apps
-  name     = var.apps[each.key].pw_secret
-}
-
-resource "aws_iam_role" "split_exec" {
-  for_each           = local.prune_products
-  name               = "gkoi-prod2-exec-db-split-${each.key}"
+resource "aws_iam_role" "keys_exec" {
+  count              = local.keys_on ? 1 : 0
+  name               = "gkoi-prod2-exec-db-split-engine-keys"
   path               = "/gkoi/"
   assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
-  tags               = { product = each.key }
+  tags               = { product = "engine" }
 }
 
-resource "aws_iam_role_policy" "split_exec" {
-  for_each = local.prune_products
-  name     = "ecs-execution"
-  role     = aws_iam_role.split_exec[each.key].id
+resource "aws_iam_role_policy" "keys_exec" {
+  count = local.keys_on ? 1 : 0
+  name  = "ecs-execution"
+  role  = aws_iam_role.keys_exec[0].id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       { Sid = "EcrAuth", Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
       {
-        Sid      = "EcrPullOwnImages"
+        Sid      = "EcrPullEngineApi"
         Effect   = "Allow"
         Action   = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
-        Resource = local.split_pull_repos[each.key]
+        Resource = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/engine-api"]
       },
       { Sid = "OwnLogs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.restore.arn}:*" },
-      { Sid = "OwnSecrets", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = local.split_secret_arns[each.key] },
+      { Sid = "ValkeyUrls", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = local.keys_secret_arns },
     ]
   })
 }
 
-# gkoi-prod2-db-prune-<p>: scripts/prune.sh. MODE is given at run time (none here: a bare run does nothing).
-resource "aws_ecs_task_definition" "prune" {
-  for_each                 = local.prune_products
-  family                   = "gkoi-prod2-db-prune-${each.key}"
+# gkoi-prod2-valkey-keys-engine: scripts/valkey-keys.sh in the engine's own image. MODE is given at run time.
+resource "aws_ecs_task_definition" "keys" {
+  count                    = local.keys_on ? 1 : 0
+  family                   = "gkoi-prod2-valkey-keys-engine"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   cpu                      = tostring(var.task_size.cpu)
   memory                   = tostring(var.task_size.memory)
-  execution_role_arn       = aws_iam_role.split_exec[each.key].arn
+  execution_role_arn       = aws_iam_role.keys_exec[0].arn
   container_definitions = jsonencode([{
-    name       = "prune"
-    image      = local.image.postgres
-    essential  = true
-    entryPoint = ["/bin/sh", "-c"]
-    command    = [file("${path.module}/scripts/prune.sh")]
-    environment = [for k, v in {
-      PRODUCT    = each.key
-      PGHOST_OLD = local.data.db_endpoint
-      PGPORT_OLD = tostring(local.data.db_port)
-      PGHOST_NEW = local.product_db[each.key].endpoint
-      PGPORT     = tostring(local.product_db[each.key].port)
-      PGSSLMODE  = "require"
-      KEEP_DB    = var.apps[local.split_app[each.key]].db
-      KEEP_ROLE  = var.apps[local.split_app[each.key]].role
-    } : { name = k, value = v }]
-    secrets = concat(
-      [
-        { name = "OLD_MASTER_USER", valueFrom = "${local.master_arn}:username::" },
-        { name = "OLD_MASTER_PASSWORD", valueFrom = "${local.master_arn}:password::" },
-      ],
-      local.product_db[each.key].master_secret_arn == null ? [] : [
-        { name = "NEW_MASTER_USER", valueFrom = "${local.product_db[each.key].master_secret_arn}:username::" },
-        { name = "NEW_MASTER_PASSWORD", valueFrom = "${local.product_db[each.key].master_secret_arn}:password::" },
-      ],
-      [{ name = "APP_PASSWORD", valueFrom = data.aws_secretsmanager_secret.split_app_pw[local.split_app[each.key]].arn }],
-    )
-    logConfiguration = {
-      logDriver = "awslogs"
-      options = {
-        awslogs-group         = aws_cloudwatch_log_group.restore.name
-        awslogs-region        = local.region
-        awslogs-stream-prefix = "prune-${each.key}" # streams: prune-<p>/prune/<task id>
-      }
-    }
-  }])
-
-  runtime_platform {
-    operating_system_family = "LINUX"
-    cpu_architecture        = "X86_64"
-  }
-
-  tags = { Name = "gkoi-prod2-db-prune-${each.key}", service = "db-split", product = each.key }
-
-  lifecycle {
-    precondition {
-      condition     = local.split_sg[each.key] != null
-      error_message = "db-prune-${each.key}: network has no product task SG for ${local.split_app[each.key]} (apply envs/prod2/network with SPEC-PROD-NO-CROSSOVER-V1 B1 first)."
-    }
-  }
-}
-
-# gkoi-prod2-valkey-flush-<p>: scripts/valkey-flush.sh in the product's own app image. MODE is given at run time.
-resource "aws_ecs_task_definition" "flush" {
-  for_each                 = local.flush_products
-  family                   = "gkoi-prod2-valkey-flush-${each.key}"
-  requires_compatibilities = ["FARGATE"]
-  network_mode             = "awsvpc"
-  cpu                      = tostring(var.task_size.cpu)
-  memory                   = tostring(var.task_size.memory)
-  execution_role_arn       = aws_iam_role.split_exec[each.key].arn
-  container_definitions = jsonencode([{
-    name       = "flush"
-    image      = local.flush_image_ref[each.key]
-    essential  = true
-    entryPoint = ["/bin/sh", "-c"]
-    command    = [file("${path.module}/scripts/valkey-flush.sh")]
-    environment = [for k, v in {
-      PRODUCT = each.key
-      OWN_DB  = tostring(local.split_own_db[each.key])
-    } : { name = k, value = v }]
+    name        = "keys"
+    image       = local.keys_image_ref
+    essential   = true
+    entryPoint  = ["/bin/sh", "-c"]
+    command     = [file("${path.module}/scripts/valkey-keys.sh")]
+    environment = [{ name = "PRODUCT", value = "engine" }]
     secrets = [
       { name = "OLD_URL", valueFrom = "${local.data.valkey_secret_arn}:url::" },
-      { name = "NEW_URL", valueFrom = "${local.product_valkey[each.key].secret_arn}:url::" },
+      { name = "NEW_URL", valueFrom = "${local.product_valkey["engine"].secret_arn}:url::" },
     ]
     logConfiguration = {
       logDriver = "awslogs"
       options = {
         awslogs-group         = aws_cloudwatch_log_group.restore.name
         awslogs-region        = local.region
-        awslogs-stream-prefix = "flush-${each.key}" # streams: flush-<p>/flush/<task id>
+        awslogs-stream-prefix = "keys-engine" # streams: keys-engine/keys/<task id>
       }
     }
   }])
@@ -528,41 +377,33 @@ resource "aws_ecs_task_definition" "flush" {
     cpu_architecture        = "X86_64"
   }
 
-  tags = { Name = "gkoi-prod2-valkey-flush-${each.key}", service = "db-split", product = each.key }
+  tags = { Name = "gkoi-prod2-valkey-keys-engine", service = "db-split", product = "engine" }
 
   lifecycle {
     precondition {
-      condition     = local.flush_image[each.key].digest != null
-      error_message = "valkey-flush-${each.key}: no ${local.flush_image[each.key].name} image in envs/prod2/releases/*.json."
+      condition     = local.keys_image_digest != null
+      error_message = "valkey-keys-engine: no engine-api image in envs/prod2/releases/*.json."
     }
     precondition {
-      condition     = local.split_sg[each.key] != null
-      error_message = "valkey-flush-${each.key}: network has no product task SG for ${local.split_app[each.key]} (apply envs/prod2/network with SPEC-PROD-NO-CROSSOVER-V1 B1 first)."
+      condition     = local.split_sg["engine"] != null
+      error_message = "valkey-keys-engine: network has no product task SG for engine (apply envs/prod2/network with SPEC-PROD-NO-CROSSOVER-V1 B1 first)."
     }
   }
 }
 
-# What tools/gkoi-db-restore (and the split runs) need to start a task (no secret in it). networks.<family> is that
-# task's own run-task network (B5b): the restore families keep the shared tasks SG until B8; a prune / flush family
-# gets [shared tasks SG, its product's task SG]. The single top-level subnets / securityGroups pair is removed (rule 10).
+# What tools/gkoi-db-split needs to start a task (no secret in it). networks.<family> is that task's own run-task
+# network: [shared tasks SG, its product's task SG].
 resource "aws_ssm_parameter" "run_config" {
   name = "/gkoi/prod2/db-restore/run-config"
   type = "String"
   value = jsonencode({
-    cluster        = var.cluster_name
-    bucket         = aws_s3_bucket.transit.id
-    log_group      = aws_cloudwatch_log_group.restore.name
-    families       = { for k, t in aws_ecs_task_definition.restore : k => t.family }
-    prune_families = { for k, t in aws_ecs_task_definition.prune : k => t.family }
-    flush_families = { for k, t in aws_ecs_task_definition.flush : k => t.family }
+    cluster       = var.cluster_name
+    log_group     = aws_cloudwatch_log_group.restore.name
+    copy_families = { for k, t in aws_ecs_task_definition.copy : k => t.family }
+    keys_families = { for t in aws_ecs_task_definition.keys : "engine" => t.family }
     networks = merge(
-      { for k, t in aws_ecs_task_definition.restore : t.family => {
-        subnets        = local.net.home_private_subnet_ids
-        securityGroups = [local.net.ecs_tasks_security_group_id]
-        assignPublicIp = "DISABLED"
-      } },
-      { for k, t in aws_ecs_task_definition.prune : t.family => local.split_network[k] },
-      { for k, t in aws_ecs_task_definition.flush : t.family => local.split_network[k] },
+      { for k, t in aws_ecs_task_definition.copy : t.family => local.split_network[k] },
+      { for t in aws_ecs_task_definition.keys : t.family => local.split_network["engine"] },
     )
   })
 }

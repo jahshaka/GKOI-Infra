@@ -62,7 +62,7 @@ output "services" {
   }
 }
 
-# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6): where stats points, the new 5432 rules, the prune task and
+# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6): where stats points, the new 5432 rules, the copy task and
 # the tasks per service. No secret value (secret ARNs only). tests/no-crossover.tftest.hcl pins it.
 output "no_crossover" {
   value = {
@@ -73,12 +73,12 @@ output "no_crossover" {
     to_rds_own           = { for k, r in aws_vpc_security_group_egress_rule.to_rds_own : k => { from = r.security_group_id, to = r.referenced_security_group_id, port = r.from_port } }
     rds_from_stats_own   = { for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats_own : k => { on = r.security_group_id, from = r.referenced_security_group_id, port = r.from_port } }
     capacity             = local.capacity
-    prune = length(aws_ecs_task_definition.prune) == 0 ? null : {
-      family             = aws_ecs_task_definition.prune[0].family
-      execution_role_arn = aws_iam_role.exec["stats-db-prune"].arn
-      container          = jsondecode(aws_ecs_task_definition.prune[0].container_definitions)[0]
-      run_config_name    = aws_ssm_parameter.prune_run_config[0].name
-      run_config         = jsondecode(aws_ssm_parameter.prune_run_config[0].value)
+    copy = length(aws_ecs_task_definition.copy) == 0 ? null : {
+      family             = aws_ecs_task_definition.copy[0].family
+      execution_role_arn = aws_iam_role.exec["stats-db-copy"].arn
+      container          = jsondecode(aws_ecs_task_definition.copy[0].container_definitions)[0]
+      run_config_name    = aws_ssm_parameter.copy_run_config[0].name
+      run_config         = jsondecode(aws_ssm_parameter.copy_run_config[0].value)
     }
   }
 }

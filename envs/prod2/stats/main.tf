@@ -137,23 +137,24 @@ module "stack" {
   compute    = data.terraform_remote_state.compute.outputs
   repos      = { for k, r in aws_ecr_repository.stats : k => { name = r.name, url = r.repository_url, arn = r.arn } }
 
-  parked              = var.parked
-  app_parked          = var.app_parked
-  db_home             = var.db_home
-  statd_image_tag     = var.statd_image_tag
-  stats_app_image_tag = var.stats_app_image_tag
-  postgres_image_tag  = var.postgres_image_tag
-  zone_name           = var.zone_name
-  public_host         = var.public_host
-  origin_host         = var.origin_host
-  admin_host          = var.admin_host
-  statd_regions       = var.statd_regions
-  statd_origins       = var.statd_origins
-  statd_identity      = var.statd_identity
-  statd_buffer_mb     = var.statd_buffer_mb
-  gkoi_live_enabled   = var.gkoi_live_enabled
-  statd_desired_count = var.statd_desired_count
-  stats_admin_user    = var.stats_admin_user
-  log_retention_days  = var.log_retention_days
-  price_class         = var.cloudfront_price_class
+  parked               = var.parked
+  app_parked           = var.app_parked
+  db_home              = var.db_home
+  statd_image_tag      = var.statd_image_tag
+  stats_app_image_tag  = var.stats_app_image_tag
+  postgres_image_tag   = var.postgres_image_tag
+  zone_name            = var.zone_name
+  public_host          = var.public_host
+  origin_host          = var.origin_host
+  admin_host           = var.admin_host
+  statd_regions        = var.statd_regions
+  statd_regions_staged = var.statd_regions_staged
+  statd_origins        = var.statd_origins
+  statd_identity       = var.statd_identity
+  statd_buffer_mb      = var.statd_buffer_mb
+  gkoi_live_enabled    = var.gkoi_live_enabled
+  statd_desired_count  = var.statd_desired_count
+  stats_admin_user     = var.stats_admin_user
+  log_retention_days   = var.log_retention_days
+  price_class          = var.cloudfront_price_class
 }

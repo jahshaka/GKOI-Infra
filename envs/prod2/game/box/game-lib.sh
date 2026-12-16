@@ -21,6 +21,59 @@ die()  { printf '%s: FAILED: %s\n' "${GKOI_GAME_WHO:-gkoi-game}" "$*" >&2; exit 
 have() { command -v "$1" >/dev/null 2>&1; }
 tz_is_utc() { case "$1" in UTC|Etc/UTC) return 0 ;; *) return 1 ;; esac; } # `timedatectl show -p Timezone --value`: both names are UTC
 
+# ---- network steps: bounded retries with backoff, then ONE loud FAILED line (2026-12-12: two media boxes' first boots
+# died on a mirror 503 / a connection reset and passed on a re-run by hand — the game box has the same downloads). The
+# same helpers as media-lib.sh. The user-data re-runs the whole (idempotent) bootstrap on top (its own backoff).
+# The AWS CLI (and boto3) retry transient errors themselves: standard mode, 8 attempts (throttling, 5xx, resets).
+export AWS_RETRY_MODE="${AWS_RETRY_MODE:-standard}" AWS_MAX_ATTEMPTS="${AWS_MAX_ATTEMPTS:-8}"
+RETRY_ATTEMPTS="${GKOI_RETRY_ATTEMPTS:-5}" # per step; the delay doubles from RETRY_DELAY, capped at 120 s
+RETRY_DELAY="${GKOI_RETRY_DELAY:-5}"
+retry() { # LABEL CMD… → 0 as soon as CMD succeeds; else, after RETRY_ATTEMPTS tries, a FAILED line and 1. The LABEL is
+  # what is logged (never the command line: a caller may pass a secret in it). CMD may be a function: errexit does not
+  # apply inside it here, so such a function must return its own failures.
+  local label="$1" i rc d="$RETRY_DELAY"; shift
+  for ((i = 1; ; i++)); do
+    "$@" && return 0
+    rc=$?
+    if [ "$i" -ge "$RETRY_ATTEMPTS" ]; then
+      printf '%s: FAILED: %s — gave up after %d attempts (last exit %d)\n' "${GKOI_GAME_WHO:-gkoi-game}" "$label" "$i" "$rc" >&2
+      return 1
+    fi
+    warn "$label failed (attempt $i/$RETRY_ATTEMPTS, exit $rc) — retrying in ${d}s"
+    sleep "$d"; d=$((d * 2 > 120 ? 120 : d * 2))
+  done
+}
+
+# curl for downloads: its own retries on EVERY error (resets, 5xx, timeouts), bounded connect / total time.
+CURL_NET=(--retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 600)
+fetch() { retry "download $1" curl -fsSL "${CURL_NET[@]}" -o "$2" "$1"; } # URL OUT (public URLs only)
+
+# apt: the box-wide retry / timeout / lock settings (the War Room tool's own apt runs get them too), and ONE step for
+# "update + install" so a mirror 5xx mid-install retries the whole thing. An interrupted dpkg is repaired first.
+APT_NET_CONF=/etc/apt/apt.conf.d/80-gkoi-network
+apt_net_conf() {
+  local want; want="$(printf '%s\n' '// Written by the GKOI box bootstrap: transient mirror errors are retried (2026-12-12).' \
+    'Acquire::Retries "5";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'DPkg::Lock::Timeout "600";')"
+  [ "$(cat "$APT_NET_CONF" 2>/dev/null)" = "$want" ] || printf '%s\n' "$want" > "$APT_NET_CONF"
+}
+apt_once() { # apt-get ARGS… once (noninteractive, waits for the dpkg lock: unattended-upgrades runs at first boot)
+  dpkg --configure -a >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 "$@"
+}
+apt_update_install() { # ARGS… (install's) → 0 = installed. A failed index download is retried as part of the step only
+  # when the install then fails (a stale or missing list) — a flaky unrelated index alone does not fail the box.
+  apt_once update -q --error-on=any || warn "apt-get update: an index did not download — trying the install"
+  apt_once install -yq "$@"
+}
+apt_install() { apt_net_conf; retry "apt-get install $*" apt_update_install "$@"; }
+
+# The ECR login: a fresh token per attempt, piped to docker (the token is never logged or put on a command line).
+ecr_login_once() { # REGISTRY REGION
+  local pw; pw="$(aws ecr get-login-password --region "$2")" || return 1
+  printf '%s' "$pw" | docker login --username AWS --password-stdin "$1" >/dev/null
+}
+ecr_login() { retry "ECR login to $1" ecr_login_once "$1" "$2"; }
+
 # ---- tools without the snap store (2026-11-11: api.snapcraft.io unreachable from a new ap-northeast-1 box for 15+ min;
 # flaky for two game boxes the same day). Snap first with three short tries, then a fallback that needs no snap.
 # Pinned AWS CLI v2 zip: version + sha256 (the sha256 of the file whose PGP signature was verified against the AWS CLI
@@ -49,7 +102,7 @@ ensure_aws_cli() { # an `aws` that runs: as it is, else the snap, else the pinne
   say "aws cli: no snap — installing $AWSCLI_VERSION from awscli.amazonaws.com (sha256 pinned)"
   have unzip || die "aws cli fallback: unzip is not installed"
   local d; d="$(mktemp -d)"
-  curl -fsSL --retry 3 --max-time 600 -o "$d/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-$AWSCLI_VERSION.zip" \
+  fetch "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-$AWSCLI_VERSION.zip" "$d/awscli.zip" \
     || { rm -rf "$d"; die "cannot download the AWS CLI $AWSCLI_VERSION"; }
   echo "$AWSCLI_SHA256  $d/awscli.zip" | sha256sum -c --quiet - || { rm -rf "$d"; die "the AWS CLI zip does not match its pinned sha256"; }
   unzip -q "$d/awscli.zip" -d "$d" || { rm -rf "$d"; die "cannot unzip the AWS CLI"; }

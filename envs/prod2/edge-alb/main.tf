@@ -69,6 +69,16 @@ locals {
     for i, pm in setproduct(var.cms_cdn_paths, ["GET", "HEAD"]) : "${pm[0]} ${pm[1]}" => { path = pm[0], method = pm[1], priority = 196 + i }
   } : {}
   cms_labs_locked = local.site_lock ? { GET = 208, HEAD = 209 } : {}
+  # cdn, the site's versioned media routes (var.cms_cdn_media_paths): three priorities per path from 190 — 190 + 3j forwards
+  # GET (lock off: GET + HEAD, no secret), 191 + 3j forwards HEAD (lock on only), 192 + 3j refuses the rest of the path.
+  # The keys do not change with the lock, so turning it on updates the GET rule in place and creates the HEAD one.
+  cms_cdn_media_forward = merge(concat([{}], [
+    for j, p in var.cms_cdn_media_paths : merge(
+      { "${p} GET" = { path = p, methods = local.site_lock ? ["GET"] : ["GET", "HEAD"], priority = 190 + 3 * j } },
+      local.site_lock ? { "${p} HEAD" = { path = p, methods = ["HEAD"], priority = 191 + 3 * j } } : {},
+    )
+  ])...)
+  cms_cdn_media_refused = { for j, p in var.cms_cdn_media_paths : p => 192 + 3 * j }
 
   # --- files (audit B3-6): prod's public file-manager listener is an allow-list --------------------------------
   fm_fqdns = local.service_fqdns["fm-api"]
@@ -443,7 +453,8 @@ locals {
   forbidden_text = { content_type = "text/plain", status_code = "403", message_body = "Forbidden" }
 }
 
-# origin-cdn (CloudFront cdn.gkoi.com, Host = origin-cdn.gkoi.com): ONLY /content/** and /assets/**, GET/HEAD — the
+# origin-cdn (CloudFront cdn.gkoi.com, Host = origin-cdn.gkoi.com): ONLY /content/** and /assets/** (+ the media routes,
+# rules 190–195 below), GET/HEAD — the
 # same answers as prod's `limit_except GET HEAD { deny all; }` (403) and `location / { return 404; }`.
 # Locked: 196–199 forward (secret + one path + one method); 200 = secret + those paths, another method → 403;
 # 201 = those paths without the secret → 403; 202 = secret, another path → 404; 203 = everything else → 403.
@@ -580,6 +591,66 @@ resource "aws_lb_listener_rule" "cms_cdn_other" {
       }
     }
   }
+}
+
+# origin-cdn, the site's versioned media routes (var.cms_cdn_media_paths — the unified character media, GKOIBuilder
+# SPEC-AVATAR-PACKAGE-UNIFIED-V1 §16–§18): the same answers as /content/** and /assets/**, ahead of 196–203 so those
+# keep their numbers. Lock on: 190 / 191 forward (host + ≤ 2 secret values + the path + GET or HEAD = ≤ 5 values);
+# 192 = the path, anything else (another method, or no secret) → 403. Lock off: 190 forwards GET/HEAD without the
+# secret (host + path + 2 methods = 4), 192 refuses the other methods — 403, as 201 does for the two paths. Any other
+# path under /api/v1/ on this host still falls to 202 (404) / 203 (403).
+resource "aws_lb_listener_rule" "cms_cdn_media" {
+  for_each     = local.cms_cdn_media_forward
+  listener_arn = aws_lb_listener.https.arn
+  priority     = each.value.priority
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.svc["cms"].arn
+  }
+
+  condition {
+    host_header { values = [local.cms_cdn_fqdn] }
+  }
+  dynamic "condition" {
+    for_each = local.site_lock ? [1] : []
+    content {
+      http_header {
+        http_header_name = "X-Origin-Verify"
+        values           = local.site_secrets
+      }
+    }
+  }
+  condition {
+    path_pattern { values = [each.value.path] }
+  }
+  condition {
+    http_request_method { values = each.value.methods }
+  }
+}
+
+resource "aws_lb_listener_rule" "cms_cdn_media_refused" {
+  for_each     = local.cms_cdn_media_refused
+  listener_arn = aws_lb_listener.https.arn
+  priority     = each.value
+
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = local.forbidden_text.content_type
+      status_code  = local.forbidden_text.status_code
+      message_body = local.forbidden_text.message_body
+    }
+  }
+
+  condition {
+    host_header { values = [local.cms_cdn_fqdn] }
+  }
+  condition {
+    path_pattern { values = [each.key] }
+  }
+
+  depends_on = [aws_lb_listener_rule.cms_cdn_media]
 }
 
 resource "aws_lb_listener_rule" "cms_cdn_forbidden" {

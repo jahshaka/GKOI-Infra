@@ -85,16 +85,18 @@ variable "valkey_parameter_family" {
 
 variable "valkey_peer_cidrs" {
   description = <<-EOT
-    CIDRs allowed to the OLD shared Valkey besides the ECS tasks SG: the media boxes there need REDIS_URL (the relay
-    queues + the pool registry, P5). The usw2 media box gets an SG-referenced rule from the media stack instead.
-    PINNED (SPEC-PROD-NO-CROSSOVER-V1 B2, orchestrator 2026-12-11) to the three edge VPCs that peer today: Frankfurt
-    10.20/16, Virginia 10.30/16, Tokyo 10.40/16, so Singapore (10.50/16) never joins the shared store when the network
-    stack enables it. The per-product engine Valkey does NOT read this: it always admits every edge_cidrs entry.
-    null = every peered edge VPC from the network stack's edge_cidrs; [] = none. The token (TLS + auth) still gates
-    every connection. Removed with the shared Valkey in B8.
+    CIDRs allowed to the OLD shared Valkey besides the ECS tasks SG. null (default) = every peered edge VPC from the
+    network stack's edge_cidrs (Frankfurt 10.20/16, Virginia 10.30/16, Tokyo 10.40/16, Singapore 10.50/16): the media
+    boxes there need REDIS_URL (the relay queues + the pool registry, P5). The usw2 media box gets an SG-referenced rule
+    from the media stack instead. [] = none. The token (TLS + auth) still gates every connection.
+    Singapore (apse1, 10.50.0.0/16), 2026-12-11: left at null, so the OLD shared Valkey admits 10.50/16 like the other
+    edge regions — a TEMPORARY exception (orchestrator as engineering owner, operator told): prod has no engine Valkey
+    yet, and the apse1 media box needs REDIS_URL. Removed at the data split's B8 (SPEC-PROD-NO-CROSSOVER-V1).
+    The per-product engine Valkey does NOT read this: it always admits every edge_cidrs entry. The default stays null
+    (SPEC-PROD-NO-CROSSOVER-V1 R5.1; pinned by data/tests/product-store.tftest.hcl).
   EOT
   type        = list(string)
-  default     = ["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"]
+  default     = null
 }
 
 # --- EFS -------------------------------------------------------------------------------------------------------
@@ -120,72 +122,38 @@ variable "secret_recovery_days" {
 
 variable "products" {
   description = <<-EOT
-    One entry per product store: cms, engine, fm, stats, and trial (the rehearsal copy of fm, spec 6.2). Every
-    entry is create = false by default, so this stack plans no new store until one is switched on. A created store
-    is RESTORED: snapshot_identifier (RDS) is required, and valkey_snapshot_name too for cms, engine, fm and trial.
-    Both are ignored after creation. Sizes are fixed in main.tf (D1 = A2: db.t4g.small Multi-AZ, cache.t4g.small
+    One entry per product store: cms, engine, fm and stats. Every entry is create = false by default, so this stack
+    plans no new store until one is switched on. A created store is EMPTY (revision 5, R5.2 Stage A): the master is
+    db_master_username with an RDS-managed password; the product's own database is copied in later by the copy task
+    (db-restore; stats: the stats stack). Sizes are fixed in main.tf (D1 = A2: db.t4g.small Multi-AZ, cache.t4g.small
     with one replica); stats gets no Valkey. admit = the product task SG key (cms, engine, fm) or "none"; null = the
-    product own (stats: none, trial: fm); admit may name only that own key or "none", never another product.
-    allocated_storage must be at least the snapshot source storage. Snapshot names are tied to the key: trial takes
-    only the rehearsal's gkoi-prod2-pg-trial-* / gkoi-prod2-valkey-trial-*; cms, engine, fm and stats only the
-    window's gkoi-prod2-pg-final-split-* / gkoi-prod2-valkey-final-split-*.
-    deletion_protection (default true): set false in its own apply before a store is removed (spec 6.2 step 7, the
-    trial), then remove the entry.
+    product own (stats: none); admit may name only that own key or "none", never another product.
+    deletion_protection (default true): set false in its own apply before a store is removed, then remove the entry.
   EOT
   type = map(object({
-    create               = optional(bool, false)
-    snapshot_identifier  = optional(string)
-    valkey_snapshot_name = optional(string)
-    managed_master       = optional(bool, true)
-    allocated_storage    = optional(number, 20)
-    admit                = optional(string)
-    deletion_protection  = optional(bool, true)
+    create              = optional(bool, false)
+    allocated_storage   = optional(number, 20)
+    admit               = optional(string)
+    deletion_protection = optional(bool, true)
   }))
   default = {
     cms    = {}
     engine = {}
     fm     = {}
     stats  = {}
-    trial  = {}
   }
 
   validation {
-    condition     = alltrue([for k in keys(var.products) : contains(["cms", "engine", "fm", "stats", "trial"], k)])
-    error_message = "products keys are cms, engine, fm, stats and trial only."
+    condition     = alltrue([for k in keys(var.products) : contains(["cms", "engine", "fm", "stats"], k)])
+    error_message = "products keys are cms, engine, fm and stats only."
   }
   # admit can only narrow a store (none), never wire it to ANOTHER product's tasks: the key's own default or none.
   # The defaults repeat local.product_admit_default in main.tf (a validation cannot read a local).
   validation {
     condition = alltrue([
-      for k, p in var.products : p.admit == null || p.admit == "none" || p.admit == lookup({ cms = "cms", engine = "engine", fm = "fm", stats = "none", trial = "fm" }, k, "none")
+      for k, p in var.products : p.admit == null || p.admit == "none" || p.admit == lookup({ cms = "cms", engine = "engine", fm = "fm", stats = "none" }, k, "none")
     ])
-    error_message = "products[*].admit is null, \"none\" or the key's own product SG (cms: cms, engine: engine, fm: fm, trial: fm; stats: none only). A store never admits another product's tasks."
-  }
-  # Only the split's and the rehearsal's snapshots (spec 6.2 step 1, 6.3): never a stray or another stack's. The kind
-  # is tied to the key (SF8): trial takes only the rehearsal's -trial- snapshots, a real product only the window's
-  # -final-split- archives, so a rehearsal snapshot can never become a product's store (nor the reverse).
-  validation {
-    condition = alltrue([
-      for k, p in var.products : p.snapshot_identifier == null || can(regex("^gkoi-prod2-pg-${k == "trial" ? "trial" : "final-split"}-", coalesce(p.snapshot_identifier, "-")))
-    ])
-    error_message = "products[*].snapshot_identifier: trial must start gkoi-prod2-pg-trial-; cms, engine, fm and stats must start gkoi-prod2-pg-final-split-."
-  }
-  validation {
-    condition = alltrue([
-      for k, p in var.products : p.valkey_snapshot_name == null || can(regex("^gkoi-prod2-valkey-${k == "trial" ? "trial" : "final-split"}-", coalesce(p.valkey_snapshot_name, "-")))
-    ])
-    error_message = "products[*].valkey_snapshot_name: trial must start gkoi-prod2-valkey-trial-; cms, engine and fm must start gkoi-prod2-valkey-final-split-."
-  }
-  # A store is never created empty (the module repeats this as a precondition on each resource).
-  validation {
-    condition     = alltrue([for p in values(var.products) : !p.create || try(length(p.snapshot_identifier) > 0, false)])
-    error_message = "products[*]: create = true needs snapshot_identifier (a store is restored, never created empty)."
-  }
-  validation {
-    condition = alltrue([
-      for k, p in var.products : !p.create || k == "stats" || try(length(p.valkey_snapshot_name) > 0, false)
-    ])
-    error_message = "products[cms|engine|fm|trial]: create = true needs valkey_snapshot_name (the Valkey is restored, never created empty)."
+    error_message = "products[*].admit is null, \"none\" or the key's own product SG (cms: cms, engine: engine, fm: fm; stats: none only). A store never admits another product's tasks."
   }
 }
 

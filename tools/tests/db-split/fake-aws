@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # A fixed stand-in for gkoi-aws, just enough for tools/gkoi-db-split. Every call is appended to $FAKE_DIR/calls.log.
-# ssm get-parameter prints $FAKE_CFG (db-restore run config) or $FAKE_STATS_CFG (stats prune run config) by name;
+# ssm get-parameter prints $FAKE_CFG (db-restore run config) or $FAKE_STATS_CFG (stats copy run config) by name;
 # ecs run-task saves the request to $FAKE_DIR/request.json and starts a fixed task; describe-tasks answers STOPPED with
-# the overridden container exiting $FAKE_EXIT (default 0); logs get-log-events prints the group + stream it was asked
-# for. No AWS call.
+# the overridden container exiting $FAKE_EXIT (default 0); logs get-log-events serves the stream in two pages (the
+# first: a fixed line naming the group + stream and a TIMES line, token t1; the second, asked with --next-token t1:
+# a second line, token t2; with t2: no events, token t2). No AWS call.
 set -eu
 printf '%s\n' "$*" >> "$FAKE_DIR/calls.log"
 svc="$1" op="$2"
@@ -16,7 +17,7 @@ case "$svc $op" in
   "ssm get-parameter")
     case "$(arg_after --name "$@")" in
       /gkoi/prod2/db-restore/run-config) cfg="${FAKE_CFG:-}" ;;
-      /gkoi/prod2/stats/db-prune-run-config) cfg="${FAKE_STATS_CFG:-}" ;;
+      /gkoi/prod2/stats/db-copy-run-config) cfg="${FAKE_STATS_CFG:-}" ;;
       *) cfg="" ;;
     esac
     [ -n "$cfg" ] || { echo "An error occurred (ParameterNotFound)" >&2; exit 254; }
@@ -30,7 +31,11 @@ case "$svc $op" in
     jq -n --arg c "$c" --argjson x "${FAKE_EXIT:-0}" \
       '{tasks:[{lastStatus:"STOPPED",stoppedReason:"Essential container in task exited",containers:[{name:$c,exitCode:$x}]}]}' ;;
   "logs get-log-events")
-    jq -n --arg g "$(arg_after --log-group-name "$@")" --arg s "$(arg_after --log-stream-name "$@")" \
-      '{events:[{message:("fixed log line from " + $g + " " + $s)}]}' ;;
+    g="$(arg_after --log-group-name "$@")" s="$(arg_after --log-stream-name "$@")"
+    case "$(arg_after --next-token "$@" || true)" in
+      "") jq -n --arg g "$g" --arg s "$s" '{events:[{message:("fixed log line from " + $g + " " + $s)},{message:"copy: TIMES dump=1.00s total=2.00s"}],nextForwardToken:"t1"}' ;;
+      t1) jq -n '{events:[{message:"second page line"}],nextForwardToken:"t2"}' ;;
+      *) jq -n '{events:[],nextForwardToken:"t2"}' ;;
+    esac ;;
   *) echo "fake-aws: unexpected call: $*" >&2; exit 99 ;;
 esac

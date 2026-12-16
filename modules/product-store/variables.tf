@@ -2,11 +2,11 @@
 # Multi-AZ, which products get a Valkey); this module only builds what it is given.
 
 variable "name" {
-  description = "The product key: cms, engine, fm, stats or trial. Names gkoi-prod2-pg-<name>, gkoi-prod2-valkey-<name>, gkoi/prod2/<name>/valkey."
+  description = "The product key: cms, engine, fm or stats. Names gkoi-prod2-pg-<name>, gkoi-prod2-valkey-<name>, gkoi/prod2/<name>/valkey."
   type        = string
   validation {
     condition     = can(regex("^[a-z][a-z0-9]{1,15}$", var.name))
-    error_message = "name is a short lowercase product key (cms, engine, fm, stats, trial)."
+    error_message = "name is a short lowercase product key (cms, engine, fm, stats)."
   }
 }
 
@@ -28,28 +28,15 @@ variable "admit_sg_ids" {
 
 # --- RDS -------------------------------------------------------------------------------------------------------
 
-variable "snapshot_identifier" {
-  description = "The RDS snapshot the instance is restored from. Required: a store is never created empty. Ignored after creation."
+variable "master_username" {
+  description = "The master user name: the same as the shared instance's (data stack db_master_username), so the scripts and the ops tooling name one master. Its password is RDS-managed (its own secret)."
   type        = string
-  default     = null
-}
-
-variable "managed_master" {
-  description = "true = RDS manages the master password in its own secret (manage_master_user_password). false = the master keeps the snapshot password until a later apply sets true."
-  type        = bool
-  default     = true
 }
 
 variable "deletion_protection" {
-  description = "RDS deletion protection. true for every store; false only to remove one (the trial, spec 6.2 step 7), in its own apply first."
+  description = "RDS deletion protection. true for every store; false only in its own apply right before a store is removed."
   type        = bool
   default     = true
-}
-
-variable "skip_final_snapshot" {
-  description = "true = no final snapshot on removal (the trial only: it is not an archive, and a fixed name would collide on a second rehearsal). Products keep gkoi-prod2-pg-<name>-final."
-  type        = bool
-  default     = false
 }
 
 variable "instance_class" {
@@ -57,7 +44,7 @@ variable "instance_class" {
 }
 
 variable "allocated_storage" {
-  description = "GiB; must be at least the snapshot source allocated storage."
+  description = "GiB at creation (the copy is small: cms ~39 MB, engine ~9 MB, fm ~14 MB in November); storage autoscaling grows it."
   type        = number
 }
 
@@ -94,15 +81,9 @@ variable "maintenance_window" {
 # --- Valkey ----------------------------------------------------------------------------------------------------
 
 variable "valkey" {
-  description = "Create this product Valkey (a replication group restored from valkey_snapshot_name)."
+  description = "Create this product's Valkey (an EMPTY replication group: primary + valkey_replicas)."
   type        = bool
   default     = false
-}
-
-variable "valkey_snapshot_name" {
-  description = "The ElastiCache snapshot the group is restored from. Required when valkey. Ignored after creation."
-  type        = string
-  default     = null
 }
 
 variable "valkey_node_type" {
@@ -143,6 +124,6 @@ variable "notification_topic_arn" {
 }
 
 variable "secret_recovery_days" {
-  description = "Recovery window of the gkoi/prod2/<name>/valkey secret on removal. 0 = deleted at once (the trial only, so a second rehearsal can re-create the name)."
+  description = "Recovery window of the gkoi/prod2/<name>/valkey secret on removal. 0 = deleted at once."
   type        = number
 }

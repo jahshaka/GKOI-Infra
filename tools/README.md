@@ -6,8 +6,7 @@
 | `gkoi-release <repo> <tag> [--dry-run] …` | zip the tag from the local checkout → S3 → CodeBuild gate + build + push → `envs/prod2/releases/<repo>.json` |
 | `gkoi-infra-run <stack> plan\|apply\|destroy …` (destroy: `loadtest` only) | zip this repo → S3 → the `gkoi-infra-runner` CodeBuild project → stream its log |
 | `gkoi-db-dump <cms\|engine\|fm> [--check] [--no-upload]` | **RETIRED 2026-11-17 with the Lightsail servers (refuses to run without an explicit `GKOI_DB_DUMP_HOST`).** Was: read-only `pg_dump -Fc --no-owner --no-acl` inside the prod box's postgres container → here (0600, sha256) → `s3://gkoi-prod2-db-transit-127214190346/<app>/<stamp>/<db>.dump` |
-| `gkoi-db-restore <app> <key> [--sha256 H] [--drop-first]` | the one-off ECS task `gkoi-prod2-db-restore-<app>` (stack `db-restore`): fetch + sha check → role + database + `pg_restore --role` into RDS → ownership proof; waits, prints the log |
-| `gkoi-db-split <mode> <product> [--yes] [--network bootstrap\|app] [--targets H:P,… --expect-open H:P,…]` | the no-crossover window's one-off tasks (SPEC-PROD-NO-CROSSOVER-V1 §6.2/6.3): prune / fingerprint-old / fingerprint-new / login-check / reach / flush / check-old / check-new for cms, engine, fm, trial (stats: the prune modes). Overrides MODE only (reach also REACH_TARGETS/EXPECT_OPEN); network from `networks[family]`; prune and flush need `--yes`; exits with the container's code |
+| `gkoi-db-split <trial\|copy\|settings\|verify\|reset\|reach> <cms\|engine\|fm\|stats> [--yes] [--dry-run] [--network bootstrap\|app] [--targets … --expect-open …]` · `gkoi-db-split keys engine <check\|copy-keys> [--yes]` | the no-crossover split's one-off tasks (SPEC-PROD-NO-CROSSOVER-V1 revision 5): `gkoi-prod2-db-copy-<p>` / `gkoi-prod2-stats-db-copy` (the product's own database, shared instance → its own, verified table by table) and `gkoi-prod2-valkey-keys-engine` (the two engine keys). Overrides MODE only (reach also REACH_TARGETS/EXPECT_OPEN); network from `networks[family]`; copy, reset and copy-keys need `--yes`; `--dry-run` prints the RunTask request; prints every log page and the phase times; exits with the container's code. Offline test: `tools/tests/db-split/run.sh` |
 | `gkoi-rehearsal [--only K,K] [--seconds N] [--parallel] [--config F] [--dry-run]` | the private go-live rehearsal: the one-off ECS task `gkoi-prod2-rehearsal-driver` (stack `rehearsal`) — every media region: session, 60 s RTMPS publish, live + LL-HLS via the origin and the engine, recording + thumbnails + MP4 in the scratch bucket; follows the log, exits with the driver's PASS/FAIL code |
 | `gkoi-origin-header check\|set\|stage\|push\|promote\|abort\|repair\|remove\|wait [--dry-run]` | the `X-Origin-Verify` origin header of the hand-managed CloudFront distributions www / cdn / labs and the secret `gkoi/prod2/edge/site-origin` behind it (edge-alb's site-origin lock — the root README has the order of the roll-out and of a rotation); never prints the value; refuses every step that would 403 the site. Offline test: `tools/tests/origin-header/run.sh` |
 | `gkoi-upgrade-page on [--message TEXT]\|off\|status [--dry-run]` | the "down for maintenance" switch of www + labs: writes the CloudFront KeyValueStore `gkoi-upgrade` (stack `upgrade-page`; its README has the morning step that attaches the function) — `on` keeps an existing start time, `off` clears it; one `update-keys` with If-Match. Offline test: `tools/tests/upgrade-page/run.sh` |
@@ -91,35 +90,29 @@ it only, `destroy` is accepted (with `--allow-destroy`, committed code, like app
 `tools/tf-run.sh` refuses a prod2 stack with either set). `envs/loadtest/tf.sh` drives this in its runner mode (its
 README). Offline test of the build step itself: `tools/tests/tf-run/run.sh` (fake terraform).
 
-## Databases: prod → RDS (`gkoi-db-dump` + `gkoi-db-restore`, stack `envs/prod2/db-restore`)
+## Databases: the no-crossover split (`gkoi-db-split`, stack `envs/prod2/db-restore`)
 
-> **HISTORY (P1–P4, done 2026-11-11).** The source boxes (`gkoi-beta-site`, `gkoi-beta-core`) were the Lightsail servers,
-> RETIRED on 2026-11-17: `gkoi-db-dump` now refuses its default hosts. Do not run the dump commands below against them.
+> **HISTORY.** The 2026-11 Lightsail → RDS move (P1–P4, done 2026-11-11) used `gkoi-db-dump` (RETIRED 2026-11-17 with
+> the Lightsail servers; it refuses its default hosts) and `gkoi-db-restore` + the `gkoi-prod2-db-restore-<app>` tasks.
+> Those tasks wrote to the SHARED instance as its master with `--drop-first`; revision 5 of SPEC-PROD-NO-CROSSOVER-V1
+> REMOVED them with `gkoi-db-restore` and `fetch.sh`. The transit bucket is kept (its removal is a separate decision).
 
-Once: apply `registry` (repos `gkoi/ci-postgres`, `gkoi/ci-aws-cli`), push the two mirrors, apply `db-restore`:
-
-```
-R=127214190346.dkr.ecr.us-west-2.amazonaws.com
-gkoi-aws ecr get-login-password | docker login --username AWS --password-stdin $R
-docker pull postgres@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139   # = postgres:16.15-alpine (amd64)
-docker tag postgres:16.15-alpine $R/gkoi/ci-postgres:16.15-alpine && docker push $R/gkoi/ci-postgres:16.15-alpine
-docker pull amazon/aws-cli@sha256:6977c83ae3dc99f28fcf8276b9ea5eec33833cd5be40574b34112e98113ec7a2  # = 2.22.35
-docker tag amazon/aws-cli:2.22.35 $R/gkoi/ci-aws-cli:2.22.35 && docker push $R/gkoi/ci-aws-cli:2.22.35
-tools/gkoi-infra-run db-restore plan ; tools/gkoi-infra-run db-restore apply
-```
-
-Per app (P1 rehearsal: any time, with `--drop-first` on a re-run; P3 engine + fm, P4 cms: inside the window, after the
-writes stop):
+The split's method (R5.2): the product stores are created EMPTY; the copy task dumps ONE product's own database from
+the shared instance AS ITS APP ROLE (read-only sessions; the task holds no shared master) and restores it into the
+product's own instance as that instance's RDS-managed master (`restore.sh`: the role with the SAME password, the
+database with the OLD collation, `pg_restore` in one transaction, the ownership proof, the app's sign-in).
 
 ```
-tools/gkoi-db-dump engine --check          # the container, its database, version, size — nothing dumped
-tools/gkoi-db-dump engine                  # prints the next command, with the key and the sha256
-tools/gkoi-db-restore engine engine/<stamp>/mikaido.dump --sha256 <hex> [--drop-first]
+tools/gkoi-db-split trial fm                # Stage B, site up: copy -> settings -> verify -> times -> reset
+tools/gkoi-db-split copy fm --yes           # Stage C, product PARKED (the task refuses otherwise, exit 9)
+tools/gkoi-db-split settings fm             # role / database settings + PUBLIC's CONNECT, OLD -> NEW
+tools/gkoi-db-split verify fm               # every table: exact count + checksum; sequences, settings, owners
+tools/gkoi-db-split reset fm --yes          # drop fm's database on ITS instance (refused while anyone is connected)
+tools/gkoi-db-split keys engine check       # C2: the two engine Valkey keys + DBSIZE, OLD vs NEW
+tools/gkoi-db-split keys engine copy-keys --yes
+tools/gkoi-db-split verify stats --dry-run  # print the RunTask request only
 ```
 
-The task: `fetch` (gkoi/ci-aws-cli, task role = this app's prefix + this app's password secret, READ) downloads the dump +
-sidecar, checks the sha256, reads the password; `restore` (gkoi/ci-postgres, the RDS master injected from the RDS-managed
-secret) creates/re-asserts the app's ONE role (owner + login: `cms`, `mikaido_app`, `filemanager_app` — the repos' C-4
-rule), creates the database OWNER it (collate C = prod's musl byte order), `pg_restore --no-owner --no-acl --role`
-in one transaction, ANALYZE, proves nothing is owned by anyone else, signs in as the role over TLS: `RESTORE_OK`.
-It refuses a non-empty database without `--drop-first` (exit 4). The services' secrets are untouched.
+Exit codes are the task's (`envs/prod2/db-restore/scripts/copy.sh`, `valkey-keys.sh` list them). The policy the
+orchestrator needs (`iam/gkoi-orchestrator-db-split.json`, and `…-stats-bootstrap.json` for stats) is attached for the
+build + switch only (`iam/README.md`).

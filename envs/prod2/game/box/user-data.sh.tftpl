@@ -4,42 +4,66 @@
 # Everything after this point is idempotent and re-runnable over SSM: /opt/gkoi-game/game-bootstrap.sh apply
 # No AWS CLI and no snap store here (api.snapcraft.io was flaky / unreachable for new boxes, 2026-11-11): the config and
 # the bundle come through python3-boto3 (on Canonical's 24.04 AMI; apt-installed if missing) with the instance role.
-set -euo pipefail
+#
+# A box must come up BY ITSELF (2026-12-12: two media boxes' first boots died on a mirror 503 / a connection reset and
+# waited for a re-run by hand; this box has the same downloads, and the War Room tool's own). So: every network step
+# retries inside (game-lib.sh; apt's retries reach the tool's apt runs too), and this file re-runs the WHOLE fetch +
+# bootstrap with backoff (ATTEMPTS runs, 1 → 2 → 4 → 8 → 15 min apart, ~30 min of waiting). If the last run still
+# fails, the box says so loudly (a FAILED line here and on the console, the metric BootstrapFailed → the region's
+# <asg>-bootstrap-failed alarm) and then:
+#   - holds no certificate it issued itself: marks itself Unhealthy → the ASG replaces it (a fresh box, fresh luck);
+#   - issued a Let's Encrypt certificate: STAYS for a human (a replacement would issue again — 5 per name per week),
+#     re-runnable over SSM as above.
+set -uo pipefail
 exec >>/var/log/gkoi-game-bootstrap.log 2>&1
 echo "== user-data $(date -u +%FT%TZ)"
 export HOME="$${HOME:-/root}"; cd /
 REGION='${region}'
 PARAM='${config_param}'
 BOX=/opt/gkoi-game
+KEY="$${PARAM#/gkoi/prod2/game/}"; KEY="$${KEY%/config}"
+ASG="gkoi-prod2-game-$KEY"
+ATTEMPTS=6
+export AWS_RETRY_MODE=standard AWS_MAX_ATTEMPTS=8 # boto3 here, the AWS CLI in the bootstrap
 install -d -m 0755 "$BOX" /etc/gkoi-game
 # unattended-upgrades holds the dpkg lock at first boot: every apt-get on this box (ops/warroom-game's bootstrap.sh too) waits.
 printf 'DPkg::Lock::Timeout "600";\n' > /etc/apt/apt.conf.d/90-gkoi-lock-timeout
-python3 -c 'import boto3' 2>/dev/null || {
-  DEBIAN_FRONTEND=noninteractive apt-get update -q
+printf '%s\n' '// Written by the GKOI box user-data: transient mirror errors are retried (2026-12-12).' 'Acquire::Retries "5";' \
+  'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'DPkg::Lock::Timeout "600";' > /etc/apt/apt.conf.d/80-gkoi-network
+
+boto3_ready() {
+  python3 -c 'import boto3' 2>/dev/null && return 0
+  dpkg --configure -a >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive apt-get update -q || echo "apt-get update: an index did not download — trying the install"
   DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends python3-boto3
 }
-python3 - "$REGION" "$PARAM" /etc/gkoi-game/config.json "$BOX" <<'PY'
+
+fetch_bundle() {
+  python3 - "$REGION" "$PARAM" /etc/gkoi-game/config.json "$BOX" <<'PY'
 import boto3, hashlib, json, os, re, sys, time
+from botocore.config import Config
 region, param, cfg_path, box = sys.argv[1:5]
-ssm = boto3.client("ssm", region_name=region)
-for i in range(1, 7):
-    try:
-        val = ssm.get_parameter(Name=param)["Parameter"]["Value"]
-        break
-    except Exception as e:
-        print("config parameter not readable yet (attempt %d): %s" % (i, e), flush=True)
-        time.sleep(10)
-else:
-    sys.exit("cannot read " + param)
+cfg = Config(retries={"max_attempts": 8, "mode": "standard"}, connect_timeout=20, read_timeout=120)
+def tries(what, fn, n=6):
+    for i in range(1, n + 1):
+        try:
+            return fn()
+        except Exception as e:
+            print("%s failed (attempt %d/%d): %s" % (what, i, n, e), flush=True)
+            if i == n:
+                sys.exit("FAILED: " + what)
+            time.sleep(min(10 * 2 ** (i - 1), 120))
+ssm = boto3.client("ssm", region_name=region, config=cfg)
+val = tries("read " + param, lambda: ssm.get_parameter(Name=param)["Parameter"]["Value"])
 b = json.loads(val)["bundle"]
 with open(cfg_path + ".new", "w") as f:
     f.write(val + "\n")
 os.replace(cfg_path + ".new", cfg_path)
-s3 = boto3.client("s3", region_name=b["region"])
+s3 = boto3.client("s3", region_name=b["region"], config=cfg)
 for name, sha in sorted(b["files"].items()):
     if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name.startswith("."):
         sys.exit("bundle file name is not plain: " + name)
-    data = s3.get_object(Bucket=b["bucket"], Key=b["prefix"] + name)["Body"].read()
+    data = tries("download " + name, lambda: s3.get_object(Bucket=b["bucket"], Key=b["prefix"] + name)["Body"].read())
     if hashlib.sha256(data).hexdigest() != sha:
         sys.exit("sha256 mismatch: " + name)
     with open(os.path.join(box, name + ".new"), "wb") as f:
@@ -47,5 +71,57 @@ for name, sha in sorted(b["files"].items()):
     os.replace(os.path.join(box, name + ".new"), os.path.join(box, name))
 print("bundle: %d files" % len(b["files"]), flush=True)
 PY
-chmod 0755 "$BOX"/*.sh
-exec "$BOX/game-bootstrap.sh" apply
+}
+
+attempt() {
+  boto3_ready || { echo "python3-boto3 is not installable"; return 1; }
+  fetch_bundle || return 1
+  chmod 0755 "$BOX"/*.sh || return 1
+  "$BOX/game-bootstrap.sh" apply
+}
+
+# After the last run: say so loudly, then replace the box — unless that would issue a certificate again (above).
+give_up() {
+  local line="GKOI GAME BOOTSTRAP FAILED after $ATTEMPTS runs ($ASG) — /var/log/gkoi-game-bootstrap.log"
+  echo "== $line"; echo "$line" > /dev/console 2>/dev/null || true
+  python3 - "$REGION" "$ASG" <<'PY' || echo "the BootstrapFailed metric could not be sent"
+import boto3, json, sys
+region, asg = sys.argv[1:3]
+try:
+    ns = json.load(open("/etc/gkoi-game/config.json"))["cw"]["namespace"]
+except Exception:
+    ns = "GKOI/Game"
+boto3.client("cloudwatch", region_name=region).put_metric_data(Namespace=ns, MetricData=[{
+    "MetricName": "BootstrapFailed", "Value": 1, "Unit": "Count",
+    "Dimensions": [{"Name": "AutoScalingGroupName", "Value": asg}]}])
+print("metric %s BootstrapFailed=1 (%s)" % (ns, asg), flush=True)
+PY
+  if compgen -G '/etc/letsencrypt/live/*/cert.pem' >/dev/null; then
+    echo "== the box holds a certificate it issued: NOT replaced (a new box would issue again). Fix, then re-run over SSM."
+    return 1
+  fi
+  python3 - "$REGION" <<'PY' && echo "== marked Unhealthy: the ASG replaces this box" || echo "== could NOT mark the box Unhealthy — it stays (replace it by hand)"
+import boto3, sys, urllib.request
+region = sys.argv[1]
+imds = "http://169.254.169.254/latest/"
+tok = urllib.request.urlopen(urllib.request.Request(imds + "api/token", method="PUT",
+    headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}), timeout=5).read().decode()
+iid = urllib.request.urlopen(urllib.request.Request(imds + "meta-data/instance-id",
+    headers={"X-aws-ec2-metadata-token": tok}), timeout=5).read().decode()
+boto3.client("autoscaling", region_name=region).set_instance_health(InstanceId=iid, HealthStatus="Unhealthy", ShouldRespectGracePeriod=False)
+print("set-instance-health %s Unhealthy" % iid, flush=True)
+PY
+  return 1
+}
+
+n=1; delay=60
+while :; do
+  echo "== bootstrap run $n/$ATTEMPTS $(date -u +%FT%TZ)"
+  attempt && { echo "== bootstrap ok (run $n/$ATTEMPTS) $(date -u +%FT%TZ)"; exit 0; }
+  rc=$?
+  [ "$n" -lt "$ATTEMPTS" ] || break
+  echo "== bootstrap run $n/$ATTEMPTS FAILED (exit $rc) — the whole bootstrap re-runs in $${delay}s (it is idempotent)"
+  sleep "$delay"; delay=$((delay * 2 > 900 ? 900 : delay * 2)); n=$((n + 1))
+done
+give_up
+exit 1

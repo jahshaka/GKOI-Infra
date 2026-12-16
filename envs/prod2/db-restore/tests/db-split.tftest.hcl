@@ -1,8 +1,9 @@
-# Offline checks of SPEC-PROD-NO-CROSSOVER-V1 B5b: the split's prune / flush tasks per product present in the data
-# stack, each product with its own execution role (its secrets and images only), and a run-config with one network per
-# task family (no top-level subnets / securityGroups). Mock provider: no AWS call, no state. From the repo root:
+# Offline checks of SPEC-PROD-NO-CROSSOVER-V1 revision 5 (R5.3) in db-restore: the copy task per product present in the
+# data stack (both hosts, the app password + the NEW master only, the shared + product SGs), the engine's Valkey key
+# carry, each with its own execution role, and a run-config with one network per family. The Lightsail-era restore
+# tasks are gone. Mock provider: no AWS call, no state. From the repo root:
 #   docker run --rm -v "$PWD":/w -w /w/envs/prod2/db-restore --entrypoint sh hashicorp/terraform:1.9.8 \
-#     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test -filter=tests/db-split.tftest.hcl'
+#     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test'
 #
 # Remote states are mocked: network (B1 output), data (B2 outputs) and registry. There is NO compute state here (X5).
 
@@ -46,7 +47,6 @@ override_data {
     outputs = {
       repositories = {
         ci-postgres = "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/ci-postgres"
-        ci-aws-cli  = "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/ci-aws-cli"
         fm-api      = "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-api"
         engine-api  = "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-api"
         cms-server  = "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/cms-server"
@@ -66,7 +66,8 @@ override_data {
   target = data.aws_secretsmanager_secret.split_app_pw["engine"]
   values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/POSTGRES_APP_PASSWORD-EnEnEn" }
 }
-# data as TODAY after B2 is applied with defaults: no product store yet.
+
+# data as TODAY: no product store yet.
 override_data {
   target = data.terraform_remote_state.data
   values = {
@@ -81,30 +82,26 @@ override_data {
   }
 }
 
-# --- No store yet: nothing new, only the run-config changes shape ------------------------------------------------
+# --- No store yet: no task, no role; the run-config has the copy / keys shape, empty ----------------------------
 run "no_products_adds_nothing" {
   command = apply
 
   assert {
-    condition     = length(aws_ecs_task_definition.prune) == 0 && length(aws_ecs_task_definition.flush) == 0 && length(aws_iam_role.split_exec) == 0 && length(aws_iam_role_policy.split_exec) == 0
-    error_message = "with no product store: no prune / flush task and no split exec role"
+    condition     = length(aws_ecs_task_definition.copy) == 0 && length(aws_ecs_task_definition.keys) == 0 && length(aws_iam_role.split_exec) == 0 && length(aws_iam_role.keys_exec) == 0
+    error_message = "with no product store: no copy / keys task and no split exec role"
   }
   assert {
-    condition     = jsonencode(sort(keys(jsondecode(aws_ssm_parameter.run_config.value)))) == jsonencode(["bucket", "cluster", "families", "flush_families", "log_group", "networks", "prune_families"])
-    error_message = "the run-config keys are exactly bucket, cluster, families, flush_families, log_group, networks, prune_families (no top-level subnets / securityGroups)"
+    condition     = jsonencode(sort(keys(jsondecode(aws_ssm_parameter.run_config.value)))) == jsonencode(["cluster", "copy_families", "keys_families", "log_group", "networks"])
+    error_message = "the run-config keys are exactly cluster, copy_families, keys_families, log_group, networks (no restore / prune / flush families, no bucket)"
   }
   assert {
-    condition = jsonencode(jsondecode(aws_ssm_parameter.run_config.value).networks) == jsonencode({
-      "gkoi-prod2-db-restore-cms"    = { assignPublicIp = "DISABLED", securityGroups = ["sg-tasks"], subnets = ["subnet-p1", "subnet-p2"] }
-      "gkoi-prod2-db-restore-engine" = { assignPublicIp = "DISABLED", securityGroups = ["sg-tasks"], subnets = ["subnet-p1", "subnet-p2"] }
-      "gkoi-prod2-db-restore-fm"     = { assignPublicIp = "DISABLED", securityGroups = ["sg-tasks"], subnets = ["subnet-p1", "subnet-p2"] }
-    })
-    error_message = "the restore families keep the shared tasks SG until B8, one networks entry per family"
+    condition     = length(jsondecode(aws_ssm_parameter.run_config.value).networks) == 0
+    error_message = "no family, no network (the Lightsail-era restore families are gone)"
   }
 }
 
-# --- fm (managed master) and trial (snapshot master) present -----------------------------------------------------
-run "fm_and_trial" {
+# --- fm only (Stage A can build one product at a time) ----------------------------------------------------------
+run "fm_only" {
   command = apply
 
   override_data {
@@ -116,126 +113,84 @@ run "fm_and_trial" {
         db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-old-OlDoLd"
         valkey_secret_arn    = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx"
         product_db = {
-          fm    = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" }
-          trial = { instance_id = "gkoi-prod2-pg-trial", endpoint = "gkoi-prod2-pg-trial.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-trial", master_secret_arn = null }
+          fm = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" }
         }
         product_valkey = {
-          fm    = { id = "gkoi-prod2-valkey-fm", secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/valkey-VkFmFm", security_group_id = "sg-vk-fm", member_clusters = ["gkoi-prod2-valkey-fm-001", "gkoi-prod2-valkey-fm-002"] }
-          trial = { id = "gkoi-prod2-valkey-trial", secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/trial/valkey-VkTrTr", security_group_id = "sg-vk-trial", member_clusters = ["gkoi-prod2-valkey-trial-001", "gkoi-prod2-valkey-trial-002"] }
+          fm = { id = "gkoi-prod2-valkey-fm", secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/valkey-VkFmFm", security_group_id = "sg-vk-fm", member_clusters = ["gkoi-prod2-valkey-fm-001", "gkoi-prod2-valkey-fm-002"] }
         }
       }
     }
   }
 
   assert {
-    condition     = jsonencode(sort([for t in aws_ecs_task_definition.prune : t.family])) == jsonencode(["gkoi-prod2-db-prune-fm", "gkoi-prod2-db-prune-trial"])
-    error_message = "gkoi-prod2-db-prune-fm and -trial exist, nothing else"
+    condition     = jsonencode([for t in aws_ecs_task_definition.copy : t.family]) == jsonencode(["gkoi-prod2-db-copy-fm"]) && length(aws_ecs_task_definition.keys) == 0
+    error_message = "exactly gkoi-prod2-db-copy-fm; no key carry without the engine Valkey"
   }
   assert {
-    condition     = jsonencode(sort([for t in aws_ecs_task_definition.flush : t.family])) == jsonencode(["gkoi-prod2-valkey-flush-fm", "gkoi-prod2-valkey-flush-trial"])
-    error_message = "gkoi-prod2-valkey-flush-fm and -trial exist, nothing else"
+    condition     = jsonencode([for r in aws_iam_role.split_exec : r.name]) == jsonencode(["gkoi-prod2-exec-db-split-fm"]) && aws_ecs_task_definition.copy["fm"].execution_role_arn == aws_iam_role.split_exec["fm"].arn
+    error_message = "the fm copy runs under its own role gkoi-prod2-exec-db-split-fm"
   }
+  # Both hosts: the OLD shared endpoint and the product's own NEW one.
   assert {
-    condition     = jsonencode(sort([for r in aws_iam_role.split_exec : r.name])) == jsonencode(["gkoi-prod2-exec-db-split-fm", "gkoi-prod2-exec-db-split-trial"])
-    error_message = "one exec role per present product: gkoi-prod2-exec-db-split-fm and -trial"
-  }
-  assert {
-    condition = alltrue([for f in ["gkoi-prod2-db-prune-fm", "gkoi-prod2-valkey-flush-fm", "gkoi-prod2-db-prune-trial", "gkoi-prod2-valkey-flush-trial"] :
-      jsonencode(jsondecode(aws_ssm_parameter.run_config.value).networks[f]) == jsonencode({ assignPublicIp = "DISABLED", securityGroups = ["sg-tasks", "sg-prod-fm"], subnets = ["subnet-p1", "subnet-p2"] })
-    ])
-    error_message = "networks[<fm and trial prune/flush family>].securityGroups = [shared, fm product SG] (trial runs as fm)"
-  }
-  assert {
-    condition     = jsonencode(jsondecode(aws_ssm_parameter.run_config.value).prune_families) == jsonencode({ fm = "gkoi-prod2-db-prune-fm", trial = "gkoi-prod2-db-prune-trial" }) && jsonencode(jsondecode(aws_ssm_parameter.run_config.value).flush_families) == jsonencode({ fm = "gkoi-prod2-valkey-flush-fm", trial = "gkoi-prod2-valkey-flush-trial" })
-    error_message = "the run-config names the prune / flush families per product"
-  }
-  # the fm exec role: exactly its own secrets, no cms / engine / stats ARN
-  assert {
-    condition = jsonencode(sort(one([for s in jsondecode(aws_iam_role_policy.split_exec["fm"].policy).Statement : s.Resource if s.Sid == "OwnSecrets"]))) == jsonencode(sort([
-      "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-old-OlDoLd",
-      "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx",
-      "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/POSTGRES_APP_PASSWORD-FmFmFm",
-      "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx",
-      "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/valkey-VkFmFm",
-    ]))
-    error_message = "the fm exec role reads exactly: old master, fm new master, fm app password, old Valkey, fm Valkey"
-  }
-  assert {
-    condition     = length(regexall("cms|engine|stats|trial", aws_iam_role_policy.split_exec["fm"].policy)) == 0
-    error_message = "the fm exec role names no cms / engine / stats / trial resource"
-  }
-  assert {
-    condition     = jsonencode(one([for s in jsondecode(aws_iam_role_policy.split_exec["fm"].policy).Statement : s.Resource if s.Sid == "EcrPullOwnImages"])) == jsonencode(["arn:aws:ecr:us-west-2:127214190346:repository/gkoi/ci-postgres", "arn:aws:ecr:us-west-2:127214190346:repository/gkoi/fm-api"])
-    error_message = "the fm exec role pulls gkoi/ci-postgres and gkoi/fm-api only"
-  }
-  # trial: no new master yet (null) -> its role does not list one, its prune task has no NEW_MASTER_*
-  assert {
-    condition     = length(one([for s in jsondecode(aws_iam_role_policy.split_exec["trial"].policy).Statement : s.Resource if s.Sid == "OwnSecrets"])) == 4
-    error_message = "trial (master not yet managed): old master, fm app password, old Valkey, trial Valkey"
-  }
-  assert {
-    condition     = jsonencode(sort([for s in jsondecode(aws_ecs_task_definition.prune["trial"].container_definitions)[0].secrets : s.name])) == jsonencode(["APP_PASSWORD", "OLD_MASTER_PASSWORD", "OLD_MASTER_USER"])
-    error_message = "trial prune: OLD_MASTER_* + APP_PASSWORD, no NEW_MASTER_* while the master is not managed"
-  }
-  assert {
-    condition     = jsonencode(sort([for s in jsondecode(aws_ecs_task_definition.prune["fm"].container_definitions)[0].secrets : s.name])) == jsonencode(["APP_PASSWORD", "NEW_MASTER_PASSWORD", "NEW_MASTER_USER", "OLD_MASTER_PASSWORD", "OLD_MASTER_USER"])
-    error_message = "fm prune: OLD_MASTER_*, NEW_MASTER_* and APP_PASSWORD"
-  }
-  assert {
-    condition = jsonencode({ for e in jsondecode(aws_ecs_task_definition.prune["trial"].container_definitions)[0].environment : e.name => e.value }) == jsonencode({
-      KEEP_DB    = "filemanager"
-      KEEP_ROLE  = "filemanager_app"
-      PGHOST_NEW = "gkoi-prod2-pg-trial.x.us-west-2.rds.amazonaws.com"
+    condition = jsonencode({ for e in jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].environment : e.name => e.value }) == jsonencode({
+      DB_NAME    = "filemanager"
+      DB_ROLE    = "filemanager_app"
+      PGHOST_NEW = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com"
       PGHOST_OLD = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
-      PGPORT     = "5432"
+      PGPORT_NEW = "5432"
       PGPORT_OLD = "5432"
       PGSSLMODE  = "require"
-      PRODUCT    = "trial"
+      PRODUCT    = "fm"
+      WORK       = "/work"
     })
-    error_message = "trial prune env: keeps filemanager / filemanager_app, new host = the trial instance, no MODE"
+    error_message = "the copy env: the product, its database + role, BOTH hosts, TLS, the work dir (no MODE, no COPY_TEST_ALLOW_LOCAL)"
+  }
+  # The secrets: the app's own password + the NEW master. NOT the OLD master.
+  assert {
+    condition = jsonencode({ for s in jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].secrets : s.name => s.valueFrom }) == jsonencode({
+      APP_PASSWORD        = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/POSTGRES_APP_PASSWORD-FmFmFm"
+      NEW_MASTER_PASSWORD = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx:password::"
+      NEW_MASTER_USER     = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx:username::"
+    })
+    error_message = "the copy secrets: APP_PASSWORD (the fm app secret) and the NEW fm master only"
   }
   assert {
-    condition     = jsondecode(aws_ecs_task_definition.prune["fm"].container_definitions)[0].image == "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/ci-postgres@sha256:0000000000000000000000000000000000000000000000000000000000000001"
-    error_message = "the prune image is gkoi/ci-postgres by digest"
+    condition     = !strcontains(aws_ecs_task_definition.copy["fm"].container_definitions, "rds!db-old-OlDoLd") && !strcontains(aws_iam_role_policy.split_exec["fm"].policy, "rds!db-old-OlDoLd")
+    error_message = "the OLD master secret is neither injected nor readable: the task cannot write to the shared instance as its master"
   }
   assert {
-    condition     = startswith(jsondecode(aws_ecs_task_definition.flush["fm"].container_definitions)[0].image, "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-api@sha256:") && jsondecode(aws_ecs_task_definition.flush["trial"].container_definitions)[0].image == jsondecode(aws_ecs_task_definition.flush["fm"].container_definitions)[0].image
-    error_message = "the fm and trial flush tasks run the released fm-api image by digest"
+    condition     = jsonencode(sort(jsondecode(aws_iam_role_policy.split_exec["fm"].policy).Statement[3].Resource)) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/POSTGRES_APP_PASSWORD-FmFmFm"]))
+    error_message = "the fm role reads exactly its NEW master and its app password"
   }
   assert {
-    condition = jsonencode([for s in jsondecode(aws_ecs_task_definition.flush["fm"].container_definitions)[0].secrets : s]) == jsonencode([
-      { name = "OLD_URL", valueFrom = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx:url::" },
-      { name = "NEW_URL", valueFrom = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/valkey-VkFmFm:url::" },
-    ]) && { for e in jsondecode(aws_ecs_task_definition.flush["fm"].container_definitions)[0].environment : e.name => e.value }["OWN_DB"] == "1"
-    error_message = "fm flush: OLD_URL / NEW_URL from the two Valkey secrets' url key, OWN_DB 1"
+    condition     = jsonencode(jsondecode(aws_iam_role_policy.split_exec["fm"].policy).Statement[1].Resource) == jsonencode(["arn:aws:ecr:us-west-2:127214190346:repository/gkoi/ci-postgres"])
+    error_message = "the fm role pulls only gkoi/ci-postgres"
+  }
+  # The command: restore.sh (restore_db) + copy.sh, and nothing local-only.
+  assert {
+    condition = (
+      strcontains(jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].command[0], "restore_db() {")
+      && strcontains(jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].command[0], "guard_new_host")
+      && strcontains(jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].command[0], "default_transaction_read_only=on")
+      && jsonencode(jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].entryPoint) == jsonencode(["/bin/sh", "-c"])
+    )
+    error_message = "the copy command is restore.sh + copy.sh under /bin/sh -c"
   }
   assert {
-    condition     = alltrue([for t in concat(values(aws_ecs_task_definition.prune), values(aws_ecs_task_definition.flush)) : t.task_role_arn == null])
-    error_message = "the prune / flush tasks have no task role (the scripts make no AWS call)"
+    condition     = jsonencode(jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].mountPoints) == jsonencode([{ containerPath = "/work", readOnly = false, sourceVolume = "work" }])
+    error_message = "the dump lives on the task's own volume at /work"
   }
-  # SF1: the prune guard's test switch is never set by Terraform, and every PGHOST_NEW passes the guard
-  # (PRODUCT = the key, host starts gkoi-prod2-pg-<key>.); EXPECT_EXTRA_ROLES (local proof only) is never set either.
+  # The network: shared tasks SG (the OLD stores) + the fm product SG (its NEW stores).
   assert {
-    condition = alltrue(flatten([for t in concat(values(aws_ecs_task_definition.prune), values(aws_ecs_task_definition.flush)) : [
-      for e in jsondecode(t.container_definitions)[0].environment : !contains(["PRUNE_TEST_ALLOW_LOCAL", "EXPECT_EXTRA_ROLES"], e.name)
-    ]]))
-    error_message = "no prune / flush task sets PRUNE_TEST_ALLOW_LOCAL or EXPECT_EXTRA_ROLES"
-  }
-  assert {
-    condition = alltrue([for k, t in aws_ecs_task_definition.prune :
-      { for e in jsondecode(t.container_definitions)[0].environment : e.name => e.value }["PRODUCT"] == k &&
-      startswith({ for e in jsondecode(t.container_definitions)[0].environment : e.name => e.value }["PGHOST_NEW"], "gkoi-prod2-pg-${k}.")
-    ])
-    error_message = "each prune task's PRODUCT is its key and its PGHOST_NEW starts gkoi-prod2-pg-<key>. (prune.sh refuses anything else)"
-  }
-  assert {
-    condition     = alltrue([for t in values(aws_ecs_task_definition.prune) : strcontains(jsondecode(t.container_definitions)[0].command[0], "guard_new_host") && strcontains(jsondecode(t.container_definitions)[0].command[0], "gkoi-prod2-pg-$PRODUCT")])
-    error_message = "the prune command is the guarded prune.sh"
+    condition = jsonencode(jsondecode(aws_ssm_parameter.run_config.value).networks["gkoi-prod2-db-copy-fm"]) == jsonencode({
+      assignPublicIp = "DISABLED", securityGroups = ["sg-tasks", "sg-prod-fm"], subnets = ["subnet-p1", "subnet-p2"]
+    }) && jsonencode(jsondecode(aws_ssm_parameter.run_config.value).copy_families) == jsonencode({ fm = "gkoi-prod2-db-copy-fm" })
+    error_message = "the fm copy's network is [shared tasks SG, fm product SG]; copy_families = { fm }"
   }
 }
 
-# --- engine + cms: own DB numbers, own images, own roles ---------------------------------------------------------
-run "engine_and_cms" {
+# --- all three: copy-cms / -engine / -fm and the engine key carry -------------------------------------------------
+run "all_three_and_engine_keys" {
   command = apply
 
   override_data {
@@ -247,60 +202,72 @@ run "engine_and_cms" {
         db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-old-OlDoLd"
         valkey_secret_arn    = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx"
         product_db = {
-          cms    = { instance_id = "gkoi-prod2-pg-cms", endpoint = "gkoi-prod2-pg-cms.x", port = 5432, security_group_id = "sg-pg-cms", master_secret_arn = null }
-          engine = { instance_id = "gkoi-prod2-pg-engine", endpoint = "gkoi-prod2-pg-engine.x", port = 5432, security_group_id = "sg-pg-engine", master_secret_arn = null }
-          stats  = { instance_id = "gkoi-prod2-pg-stats", endpoint = "gkoi-prod2-pg-stats.x", port = 5432, security_group_id = "sg-pg-stats", master_secret_arn = null }
+          cms    = { instance_id = "gkoi-prod2-pg-cms", endpoint = "gkoi-prod2-pg-cms.x", port = 5432, security_group_id = "sg-pg-cms", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-cms-CmSnEw" }
+          engine = { instance_id = "gkoi-prod2-pg-engine", endpoint = "gkoi-prod2-pg-engine.x", port = 5432, security_group_id = "sg-pg-engine", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-eng-EnGnEw" }
+          fm     = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" }
+          stats  = { instance_id = "gkoi-prod2-pg-stats", endpoint = "gkoi-prod2-pg-stats.x", port = 5432, security_group_id = "sg-pg-stats", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-sta-StAtSx" }
         }
         product_valkey = {
           cms    = { id = "gkoi-prod2-valkey-cms", secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/cms/valkey-VkCmCm", security_group_id = "sg-vk-cms", member_clusters = [] }
           engine = { id = "gkoi-prod2-valkey-engine", secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/valkey-VkEnEn", security_group_id = "sg-vk-engine", member_clusters = [] }
+          fm     = { id = "gkoi-prod2-valkey-fm", secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/valkey-VkFmFm", security_group_id = "sg-vk-fm", member_clusters = [] }
         }
       }
     }
   }
 
   assert {
-    condition     = jsonencode(sort(keys(aws_ecs_task_definition.prune))) == jsonencode(["cms", "engine"])
-    error_message = "stats is not handled here (B6): prune tasks for cms and engine only"
+    condition     = jsonencode(sort([for t in aws_ecs_task_definition.copy : t.family])) == jsonencode(["gkoi-prod2-db-copy-cms", "gkoi-prod2-db-copy-engine", "gkoi-prod2-db-copy-fm"])
+    error_message = "one copy task per app product (stats has its own in the stats stack)"
   }
   assert {
-    condition     = { for e in jsondecode(aws_ecs_task_definition.flush["engine"].container_definitions)[0].environment : e.name => e.value }["OWN_DB"] == "0" && { for e in jsondecode(aws_ecs_task_definition.flush["cms"].container_definitions)[0].environment : e.name => e.value }["OWN_DB"] == "2"
-    error_message = "engine keeps db 0, cms keeps db 2"
+    condition     = jsonencode(sort([for r in aws_iam_role.split_exec : r.name])) == jsonencode(["gkoi-prod2-exec-db-split-cms", "gkoi-prod2-exec-db-split-engine", "gkoi-prod2-exec-db-split-fm"]) && aws_iam_role.keys_exec[0].name == "gkoi-prod2-exec-db-split-engine-keys"
+    error_message = "one copy role per product plus the engine key carry's own role"
   }
   assert {
-    condition     = startswith(jsondecode(aws_ecs_task_definition.flush["engine"].container_definitions)[0].image, "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/engine-api@sha256:") && startswith(jsondecode(aws_ecs_task_definition.flush["cms"].container_definitions)[0].image, "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/cms-server@sha256:")
-    error_message = "engine flushes with engine-api, cms with cms-server"
+    condition     = alltrue([for p in ["cms", "engine", "fm"] : jsonencode(jsondecode(aws_ssm_parameter.run_config.value).networks["gkoi-prod2-db-copy-${p}"].securityGroups) == jsonencode(["sg-tasks", "sg-prod-${p}"])])
+    error_message = "every copy task: [shared tasks SG, its own product SG]"
   }
   assert {
-    condition     = jsonencode(jsondecode(aws_ssm_parameter.run_config.value).networks["gkoi-prod2-db-prune-cms"].securityGroups) == jsonencode(["sg-tasks", "sg-prod-cms"]) && jsonencode(jsondecode(aws_ssm_parameter.run_config.value).networks["gkoi-prod2-valkey-flush-engine"].securityGroups) == jsonencode(["sg-tasks", "sg-prod-engine"])
-    error_message = "each product runs under [shared, its own product SG]"
+    condition     = alltrue([for p in ["cms", "engine", "fm"] : { for e in jsondecode(aws_ecs_task_definition.copy[p].container_definitions)[0].environment : e.name => e.value }["PGHOST_NEW"] == "gkoi-prod2-pg-${p}.x"])
+    error_message = "every copy task writes to its own product's instance"
+  }
+  # no product's role can read another product's secrets
+  assert {
+    condition = (
+      !strcontains(aws_iam_role_policy.split_exec["cms"].policy, "rds!db-eng") && !strcontains(aws_iam_role_policy.split_exec["cms"].policy, "rds!db-fm") && !strcontains(aws_iam_role_policy.split_exec["cms"].policy, "POSTGRES_APP_PASSWORD")
+      && !strcontains(aws_iam_role_policy.split_exec["engine"].policy, "rds!db-cms") && !strcontains(aws_iam_role_policy.split_exec["engine"].policy, "valkey")
+      && !strcontains(aws_iam_role_policy.split_exec["fm"].policy, "rds!db-eng") && !strcontains(aws_iam_role_policy.split_exec["fm"].policy, "DB_PASSWORD")
+    )
+    error_message = "a copy role reads only its own product's secrets (and never a Valkey URL)"
+  }
+  # the key carry: the engine image by digest, the two Valkey URLs, the engine network
+  assert {
+    condition     = endswith(jsondecode(aws_ecs_task_definition.keys[0].container_definitions)[0].image, "/gkoi/engine-api@${jsondecode(file("../releases/mikaido.json")).images["engine-api"].digest}")
+    error_message = "the key carry runs the released engine-api image, by digest"
   }
   assert {
-    condition     = length(regexall("fm|filemanager|stats|trial", aws_iam_role_policy.split_exec["engine"].policy)) == 0 && length(regexall("engine|mikaido|fm/|filemanager|stats|trial", aws_iam_role_policy.split_exec["cms"].policy)) == 0
-    error_message = "the engine and cms exec roles name no other product's resource"
-  }
-  # SF1: the prune guard's test switch is never set by Terraform, and every PGHOST_NEW passes the guard
-  # (PRODUCT = the key, host starts gkoi-prod2-pg-<key>.); EXPECT_EXTRA_ROLES (local proof only) is never set either.
-  assert {
-    condition = alltrue(flatten([for t in concat(values(aws_ecs_task_definition.prune), values(aws_ecs_task_definition.flush)) : [
-      for e in jsondecode(t.container_definitions)[0].environment : !contains(["PRUNE_TEST_ALLOW_LOCAL", "EXPECT_EXTRA_ROLES"], e.name)
-    ]]))
-    error_message = "no prune / flush task sets PRUNE_TEST_ALLOW_LOCAL or EXPECT_EXTRA_ROLES"
+    condition = jsonencode({ for s in jsondecode(aws_ecs_task_definition.keys[0].container_definitions)[0].secrets : s.name => s.valueFrom }) == jsonencode({
+      NEW_URL = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/valkey-VkEnEn:url::"
+      OLD_URL = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx:url::"
+    })
+    error_message = "the key carry reads OLD_URL (the shared Valkey) and NEW_URL (the engine's own) and nothing else"
   }
   assert {
-    condition = alltrue([for k, t in aws_ecs_task_definition.prune :
-      { for e in jsondecode(t.container_definitions)[0].environment : e.name => e.value }["PRODUCT"] == k &&
-      startswith({ for e in jsondecode(t.container_definitions)[0].environment : e.name => e.value }["PGHOST_NEW"], "gkoi-prod2-pg-${k}.")
-    ])
-    error_message = "each prune task's PRODUCT is its key and its PGHOST_NEW starts gkoi-prod2-pg-<key>. (prune.sh refuses anything else)"
+    condition     = jsonencode(sort(jsondecode(aws_iam_role_policy.keys_exec[0].policy).Statement[3].Resource)) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/valkey-VkEnEn"])) && jsonencode(jsondecode(aws_iam_role_policy.keys_exec[0].policy).Statement[1].Resource) == jsonencode(["arn:aws:ecr:us-west-2:127214190346:repository/gkoi/engine-api"])
+    error_message = "the key role reads only the two Valkey URL secrets and pulls only engine-api"
   }
   assert {
-    condition     = alltrue([for t in values(aws_ecs_task_definition.prune) : strcontains(jsondecode(t.container_definitions)[0].command[0], "guard_new_host") && strcontains(jsondecode(t.container_definitions)[0].command[0], "gkoi-prod2-pg-$PRODUCT")])
-    error_message = "the prune command is the guarded prune.sh"
+    condition     = strcontains(jsondecode(aws_ecs_task_definition.keys[0].container_definitions)[0].command[0], "relay:registry:draining") && !strcontains(lower(jsondecode(aws_ecs_task_definition.keys[0].container_definitions)[0].command[0]), "flushdb(")
+    error_message = "the key carry is valkey-keys.sh (the two keys; no flush)"
+  }
+  assert {
+    condition     = jsonencode(jsondecode(aws_ssm_parameter.run_config.value).keys_families) == jsonencode({ engine = "gkoi-prod2-valkey-keys-engine" }) && jsonencode(jsondecode(aws_ssm_parameter.run_config.value).networks["gkoi-prod2-valkey-keys-engine"].securityGroups) == jsonencode(["sg-tasks", "sg-prod-engine"])
+    error_message = "keys_families = { engine }; its network is [shared tasks SG, engine product SG]"
   }
 }
 
-# --- a store without its product SG (network not applied with B1): the plan stops --------------------------------
+# --- refusals ----------------------------------------------------------------------------------------------------
 run "missing_product_sg_stops" {
   command = plan
 
@@ -322,13 +289,51 @@ run "missing_product_sg_stops" {
         db_port              = 5432
         db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-old-OlDoLd"
         valkey_secret_arn    = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx"
-        product_db = {
-          fm = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = null }
-        }
-        product_valkey = {}
+        product_db           = { fm = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" } }
+        product_valkey       = {}
       }
     }
   }
 
-  expect_failures = [aws_ecs_task_definition.prune]
+  expect_failures = [aws_ecs_task_definition.copy]
+}
+
+run "no_new_master_stops" {
+  command = plan
+
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint          = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port              = 5432
+        db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-old-OlDoLd"
+        valkey_secret_arn    = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx"
+        product_db           = { fm = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = null } }
+        product_valkey       = {}
+      }
+    }
+  }
+
+  expect_failures = [aws_ecs_task_definition.copy]
+}
+
+run "new_endpoint_is_the_shared_one_stops" {
+  command = plan
+
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint          = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port              = 5432
+        db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-old-OlDoLd"
+        valkey_secret_arn    = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx"
+        product_db           = { fm = { instance_id = "gkoi-prod2-pg-fm", endpoint = "GKOI-prod2-pg.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" } }
+        product_valkey       = {}
+      }
+    }
+  }
+
+  expect_failures = [aws_ecs_task_definition.copy]
 }

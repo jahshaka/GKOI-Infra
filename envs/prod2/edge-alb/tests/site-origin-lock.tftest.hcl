@@ -103,7 +103,8 @@ variables {
 }
 
 # Lock off (the default): the listener as it is live on 2026-11-17 (18 rules + the default) PLUS ONE: 207, the labs
-# host's keep-out robots.txt (owner 2026-11-17) = 19 rules. 1.1.8 (P7): the files public rules are the rebuilt file
+# host's keep-out robots.txt (owner 2026-11-17) = 19 rules. 2026-12-13: + 190 / 192, origin-cdn's character media route
+# (SPEC-AVATAR-PACKAGE-UNIFIED-V1 §16) = 21 rules. 1.1.8 (P7): the files public rules are the rebuilt file
 # server's paths in THREE rules (300–302, was two) and the old publishers rule 319 (/api/v1/admin/*) is gone = 19
 # rules. Every other line is today's, unchanged.
 run "lock_off_is_todays_table" {
@@ -115,6 +116,8 @@ run "lock_off_is_todays_table" {
       "12"  = "host=origin-live.gkoi.com x-origin-verify×1 => fixed:404"
       "13"  = "host=origin-live.gkoi.com => fixed:403"
       "110" = "host=engine.gkoi.com => forward:engine-api"
+      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=GET,HEAD => forward:cms"
+      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* => fixed:403"
       "200" = "host=origin-cdn.gkoi.com path=/assets/*,/content/* method=GET,HEAD => forward:cms"
       "201" = "host=origin-cdn.gkoi.com path=/assets/*,/content/* => fixed:403"
       "202" = "host=origin-cdn.gkoi.com => fixed:404"
@@ -130,11 +133,11 @@ run "lock_off_is_todays_table" {
       "320" = "host=files.gkoi.com source=32.189.104.202/32 => forward:fm-api"
       "321" = "host=files.gkoi.com => fixed:404"
     }
-    error_message = "lock off must be today's 18 rules plus 207 (labs robots.txt), with the 1.1.8 files paths in 300–302 and no 319"
+    error_message = "lock off must be today's 18 rules plus 207 (labs robots.txt), with the 1.1.8 files paths in 300–302 and no 319, plus 190 / 192 (the character media)"
   }
   assert {
-    condition     = length(output.listener_rule_table) == 19 && aws_lb_listener_rule.cms_labs_robots.action[0].fixed_response[0].message_body == "User-agent: *\nDisallow: /\n" && aws_lb_listener_rule.cms_labs_robots.action[0].fixed_response[0].content_type == "text/plain"
-    error_message = "19 rules; the robots body is exactly the two lines"
+    condition     = length(output.listener_rule_table) == 21 && aws_lb_listener_rule.cms_labs_robots.action[0].fixed_response[0].message_body == "User-agent: *\nDisallow: /\n" && aws_lb_listener_rule.cms_labs_robots.action[0].fixed_response[0].content_type == "text/plain"
+    error_message = "21 rules; the robots body is exactly the two lines"
   }
   assert {
     condition     = length(data.aws_secretsmanager_secret_version.site_origin) == 0 && length(data.aws_cloudfront_distribution.site) == 0 && output.site_origin_lock.accepted_values == 0
@@ -146,7 +149,7 @@ run "lock_off_is_todays_table" {
   }
 }
 
-# Lock on: 28 rules (1.1.8 P7: + the third files rule, − the publishers rule 319); every cms forward demands the secret; a 403 closes each
+# Lock on: 31 rules (1.1.8 P7: + the third files rule, − the publishers rule 319; 12-13: + 190–192 the character media); every cms forward demands the secret; a 403 closes each
 # host; one door on origin-www.
 run "lock_on" {
   command = apply
@@ -160,6 +163,9 @@ run "lock_on" {
       "12"  = "host=origin-live.gkoi.com x-origin-verify×1 => fixed:404"
       "13"  = "host=origin-live.gkoi.com => fixed:403"
       "110" = "host=engine.gkoi.com => forward:engine-api"
+      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=GET x-origin-verify×1 => forward:cms"
+      "191" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=HEAD x-origin-verify×1 => forward:cms"
+      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* => fixed:403"
       "196" = "host=origin-cdn.gkoi.com path=/content/* method=GET x-origin-verify×1 => forward:cms"
       "197" = "host=origin-cdn.gkoi.com path=/content/* method=HEAD x-origin-verify×1 => forward:cms"
       "198" = "host=origin-cdn.gkoi.com path=/assets/* method=GET x-origin-verify×1 => forward:cms"
@@ -184,11 +190,11 @@ run "lock_on" {
       "320" = "host=files.gkoi.com source=32.189.104.202/32 => forward:fm-api"
       "321" = "host=files.gkoi.com => fixed:404"
     }
-    error_message = "lock on: the 28-rule table"
+    error_message = "lock on: the 31-rule table"
   }
   assert {
-    condition     = length(output.listener_rule_table) == 28
-    error_message = "28 rules with the lock on"
+    condition     = length(output.listener_rule_table) == 31
+    error_message = "31 rules with the lock on (28 + the character media 190–192)"
   }
   assert {
     condition     = output.site_origin_lock.accepted_values == 1 && output.listener_rule_max_values <= 5
@@ -220,6 +226,9 @@ run "lock_on_with_a_pending_value" {
       "12"  = "host=origin-live.gkoi.com x-origin-verify×1 => fixed:404"
       "13"  = "host=origin-live.gkoi.com => fixed:403"
       "110" = "host=engine.gkoi.com => forward:engine-api"
+      "190" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=GET x-origin-verify×2 => forward:cms"
+      "191" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* method=HEAD x-origin-verify×2 => forward:cms"
+      "192" = "host=origin-cdn.gkoi.com path=/api/v1/characters/0x* => fixed:403"
       "196" = "host=origin-cdn.gkoi.com path=/content/* method=GET x-origin-verify×2 => forward:cms"
       "197" = "host=origin-cdn.gkoi.com path=/content/* method=HEAD x-origin-verify×2 => forward:cms"
       "198" = "host=origin-cdn.gkoi.com path=/assets/* method=GET x-origin-verify×2 => forward:cms"
@@ -244,7 +253,7 @@ run "lock_on_with_a_pending_value" {
       "320" = "host=files.gkoi.com source=32.189.104.202/32 => forward:fm-api"
       "321" = "host=files.gkoi.com => fixed:404"
     }
-    error_message = "rotation: the same 28 rules, two accepted values each"
+    error_message = "rotation: the same 31 rules, two accepted values each"
   }
   assert {
     condition     = output.site_origin_lock.accepted_values == 2 && output.listener_rule_max_values == 5
@@ -409,5 +418,58 @@ run "files_near_misses_are_allowed" {
   assert {
     condition     = length(aws_lb_listener_rule.files_public) == 2
     error_message = "four allowed patterns = two rules"
+  }
+}
+
+# 2026-12-13 (SPEC-AVATAR-PACKAGE-UNIFIED-V1 §16): origin-cdn's media routes — never a broad /api pattern, at most 2.
+run "cdn_media_path_must_be_narrow" {
+  command = plan
+  variables {
+    cms_cdn_media_paths = ["/api/v1/*"]
+  }
+  expect_failures = [var.cms_cdn_media_paths]
+}
+
+run "cdn_media_path_must_be_api_v1" {
+  command = plan
+  variables {
+    cms_cdn_media_paths = ["/*"]
+  }
+  expect_failures = [var.cms_cdn_media_paths]
+}
+
+run "cdn_media_paths_at_most_two" {
+  command = plan
+  variables {
+    cms_cdn_media_paths = ["/api/v1/a/*", "/api/v1/b/*", "/api/v1/c/*"]
+  }
+  expect_failures = [var.cms_cdn_media_paths]
+}
+
+# Two media paths, lock on: 190–195, no rule above 5 values, the /content + /assets rules keep 196–203.
+run "cdn_two_media_paths_lock_on" {
+  command = plan
+  variables {
+    site_origin_lock    = true
+    cms_cdn_media_paths = ["/api/v1/characters/0x*", "/api/v1/arenas/0x*"]
+  }
+  assert {
+    condition = (
+      toset([for r in aws_lb_listener_rule.cms_cdn_media : r.priority]) == toset([190, 191, 193, 194]) &&
+      toset([for r in aws_lb_listener_rule.cms_cdn_media_refused : r.priority]) == toset([192, 195]) &&
+      toset([for r in aws_lb_listener_rule.cms_cdn_locked : r.priority]) == toset([196, 197, 198, 199])
+    )
+    error_message = "two media paths fill 190–195; 196–199 unchanged"
+  }
+}
+
+run "cdn_no_media_paths" {
+  command = plan
+  variables {
+    cms_cdn_media_paths = []
+  }
+  assert {
+    condition     = length(aws_lb_listener_rule.cms_cdn_media) == 0 && length(aws_lb_listener_rule.cms_cdn_media_refused) == 0
+    error_message = "[] = no media rules"
   }
 }

@@ -1,42 +1,47 @@
 #!/bin/sh
-# The db-restore task's SECOND container ("restore", image gkoi/postgres = postgres:16-alpine): runs once "fetch"
-# exited 0. Connects to RDS as the master user (ECS injects PGUSER / PGPASSWORD from the RDS-managed master secret),
-# then, for ONE app:
+# restore_db: the restore half of the split's copy (SPEC-PROD-NO-CROSSOVER-V1 revision 5, R5.3). A LIBRARY: it defines
+# restore_db and runs nothing. The copy task's command is this file followed by copy.sh (db-restore main.tf: the
+# gkoi-prod2-db-copy-<product> tasks; the stats stack's gkoi-prod2-stats-db-copy); copy.sh dumps the product's database
+# from the OLD host as its app role into $WORK, then calls restore_db in a subshell with PGHOST / PGPORT / PGUSER /
+# PGPASSWORD naming the NEW host and its NEW master. For ONE app, restore_db:
 #   1. the app role: created LOGIN when missing; re-asserted NOCREATEDB NOCREATEROLE INHERIT (+ NOSUPERUSER
 #      NOREPLICATION NOBYPASSRLS only when the runner is a superuser — a CREATEROLE admin may not name them) with the
-#      password fetch left in /work/app.pw; granted to the master WITH INHERIT, SET (PostgreSQL 16: a CREATEROLE
-#      creator holds only ADMIN, and CREATE DATABASE … OWNER / pg_restore --role need SET).
+#      password copy.sh left in $WORK/app.pw (the app's OWN secret, so the role keeps the SAME password); granted to the
+#      master WITH INHERIT, SET (PostgreSQL 16: a CREATEROLE creator holds only ADMIN, and CREATE DATABASE … OWNER /
+#      pg_restore --role need SET).
 #      This is the repos' own C-4 rule (mikaido + filemanager infra/postgres/app-role.sql, aisolver-www
 #      scripts/db/owner-role.sql): ONE role per app, the OWNER of its database and of every object in it, no superuser.
-#   2. the database: refused when it exists and holds relations, unless DROP_FIRST names it (rehearsals: DROP … WITH
-#      (FORCE)); else created OWNER the role, TEMPLATE template0, UTF8, the collation below.
+#   2. the database: refused when it exists and holds relations (exit 4: nothing is ever dropped here — copy.sh's
+#      `reset` is the one drop, on the product's own instance only); else created OWNER the role, TEMPLATE template0,
+#      UTF8, the collation copy.sh read from the OLD database (DB_LC_COLLATE / DB_LC_CTYPE); an existing EMPTY database
+#      (the stats bootstrap's) is restored into, its owner re-asserted.
 #   3. pg_restore --no-owner --no-acl --role=<role> --single-transaction --exit-on-error, minus the TOC entries a
 #      non-superuser cannot (and need not) replay: the plpgsql extension + its comment, schema public + its comment.
 #   4. as the role: every non-system schema owned by it, ANALYZE; then the proof — nothing in a user schema, nor the
 #      database, owned by anyone else (extension members excepted) and the role not a superuser.
 #   5. the role logs in with its password over TLS (what the services will do).
-# Environment: DB_NAME, DB_ROLE, PGHOST, PGPORT, PGSSLMODE, PGUSER + PGPASSWORD (secrets), DB_LC_COLLATE, DB_LC_CTYPE;
-#   override DROP_FIRST=<DB_NAME> (anything else = no drop).
-# Never prints a secret. Exit: 0 ok · 2 bad input · 3 RDS unreachable · 4 database not empty · 5 restore failed ·
-#   6 ownership proof failed · 7 the role cannot log in.
+# Environment: DB_NAME, DB_ROLE, PGHOST, PGPORT, PGSSLMODE, PGUSER + PGPASSWORD (the NEW master), DB_LC_COLLATE,
+#   DB_LC_CTYPE, WORK (holding dump.ok, db.dump, app.pw).
+# Never prints a secret. Exit (of the subshell): 0 ok · 2 bad input · 3 RDS unreachable · 4 database not empty ·
+#   5 restore failed · 6 ownership proof failed · 7 the role cannot log in.
 set -eu
 
 say() { printf 'restore: %s\n' "$*"; }
 die() { c="$1"; shift; printf 'restore: ERROR: %s\n' "$*" >&2; exit "$c"; }
 
+# The body is not indented: its here-documents end at column 0.
+restore_db() {
 WORK="${WORK:-/work}"
 : "${DB_NAME:?DB_NAME is not set}" "${DB_ROLE:?DB_ROLE is not set}" "${PGHOST:?PGHOST is not set}"
 : "${PGUSER:?PGUSER is not set (the master secret)}" "${PGPASSWORD:?PGPASSWORD is not set (the master secret)}"
-DROP_FIRST="${DROP_FIRST:-}"
 DB_LC_COLLATE="${DB_LC_COLLATE:-C}"
 DB_LC_CTYPE="${DB_LC_CTYPE:-en_US.UTF-8}"
 
-ident_ok() { printf '%s' "$1" | grep -Eq '^[a-z_][a-z0-9_]{0,62}$'; }
 ident_ok "$DB_NAME" || die 2 "DB_NAME '$DB_NAME' is not a plain identifier"
 ident_ok "$DB_ROLE" || die 2 "DB_ROLE '$DB_ROLE' is not a plain identifier"
 [ "$DB_ROLE" != "$PGUSER" ] || die 2 "DB_ROLE is the master user — the app role must be a separate role"
 case "$DB_NAME" in postgres | template0 | template1 | rdsadmin) die 2 "DB_NAME '$DB_NAME' is a system database" ;; esac
-[ -f "$WORK/fetch.ok" ] || die 2 "fetch did not finish ($WORK/fetch.ok missing)"
+[ -f "$WORK/dump.ok" ] || die 2 "the dump did not finish ($WORK/dump.ok missing)"
 [ -s "$WORK/db.dump" ] || die 2 "no dump in $WORK"
 [ -s "$WORK/app.pw" ] || die 2 "no app password in $WORK"
 
@@ -45,8 +50,6 @@ export PGSSLMODE="${PGSSLMODE:-require}" PGCONNECT_TIMEOUT=10 PGAPPNAME=gkoi-db-
 APP_PW="$(cat "$WORK/app.pw")"
 export APP_PW
 rm -f "$WORK/app.pw"
-
-q() { psql -X -q -At -v ON_ERROR_STOP=1 "$@"; }
 
 # --- 0. reach RDS ------------------------------------------------------------------------------------------------
 n=0
@@ -81,19 +84,13 @@ say "role $DB_ROLE: LOGIN, no superuser/createdb/createrole, password set from t
 # --- 2. the database -----------------------------------------------------------------------------------------------
 exists="$(echo "SELECT count(*) FROM pg_database WHERE datname = :'d';" | q -d postgres -v d="$DB_NAME")"
 if [ "$exists" = 1 ]; then
-  if [ "$DROP_FIRST" = "$DB_NAME" ]; then
-    say "DROP_FIRST: dropping database $DB_NAME (WITH FORCE: its sessions are ended)"
-    echo "SELECT format('DROP DATABASE %I WITH (FORCE)', :'d') \gexec" | q -d postgres -v d="$DB_NAME"
-    exists=0
-  else
-    rels="$(q -d "$DB_NAME" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'")"
-    if [ "$rels" != 0 ]; then
-      die 4 "database $DB_NAME exists and holds $rels relation(s) — nothing changed. A rehearsal re-run: --drop-first"
-    fi
-    say "database $DB_NAME exists and is empty: restoring into it"
-    echo "SELECT format('ALTER DATABASE %I OWNER TO %I', :'d', :'r') \gexec" | q -d postgres -v d="$DB_NAME" -v r="$DB_ROLE"
+  rels="$(q -d "$DB_NAME" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'")"
+  if [ "$rels" != 0 ]; then
+    die 4 "database $DB_NAME exists and holds $rels relation(s) — nothing changed (a trial left over: run reset)"
   fi
+  say "database $DB_NAME exists and is empty: restoring into it"
+  echo "SELECT format('ALTER DATABASE %I OWNER TO %I', :'d', :'r') \gexec" | q -d postgres -v d="$DB_NAME" -v r="$DB_ROLE"
 fi
 if [ "$exists" = 0 ]; then
   echo "SELECT format('CREATE DATABASE %I OWNER %I TEMPLATE template0 ENCODING %L LOCALE_PROVIDER libc LC_COLLATE %L LC_CTYPE %L',
@@ -173,3 +170,8 @@ say "sign-in as the app role: $who"
 unset APP_PW
 rm -f "$WORK/toc.all" "$WORK/toc.use"
 say "RESTORE_OK db=$DB_NAME role=$DB_ROLE"
+}
+
+ident_ok() { printf '%s' "$1" | grep -Eq '^[a-z_][a-z0-9_]{0,62}$'; }
+# psql as whatever PGHOST / PGUSER / PGPASSWORD say (restore_db's caller sets them for the NEW host + master).
+q() { psql -X -q -At -v ON_ERROR_STOP=1 "$@"; }

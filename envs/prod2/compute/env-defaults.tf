@@ -50,6 +50,8 @@ locals {
   }
 
   default_engine_env = {
+    # Unclean drop of an OBS / stream-key source: wait 120 s before ending (agreed 12-11; was the code default 15 s).
+    EXTERNAL_RECONNECT_GRACE_SEC = "120"
     APP_ENV              = "production"
     LOG_LEVEL            = "info"
     AUTH_MODE            = "gateway"
@@ -87,6 +89,10 @@ locals {
     EDGE_LIVE_ORIGIN_HOST = "origin-live.gkoi.com"
     UPSTREAM              = "127.0.0.1:3000"
     REALIP_MODE           = "alb"
+    # SPEC-PLATFORM-STREAM-QUICK-WINS-V1 Q1: the app's /ws/session/<id> socket outside the CMS allow-list (the api
+    # authenticates every upgrade itself); /ws/accounts/ stays behind it. A MIGRATION switch (rule 10): the engine
+    # release after the 1.2 minimum deletes EDGE_WS_SESSION_PUBLIC and keeps the -on block; this line goes with it.
+    EDGE_WS_SESSION_PUBLIC = "on"
   }
 
   default_fm_env = {
