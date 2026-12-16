@@ -1,0 +1,22 @@
+{
+  "built_at": "2026-12-16T00:36:19Z",
+  "codebuild_build_id": "gkoi-build-filemanager:c63eb441-f1c9-46b7-9e3c-f1ca01fb52a9",
+  "commit": "e71c3bba7ca32699be8b90b3f2ed2950b5cce6cb",
+  "images": {
+    "fm-api": {
+      "digest": "sha256:cf4f57e85a2d2f0efacf1b2a050afe60898e4b451c2cfd62ac9e9e7da88652cd",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-api@sha256:cf4f57e85a2d2f0efacf1b2a050afe60898e4b451c2cfd62ac9e9e7da88652cd"
+    },
+    "fm-web": {
+      "digest": "sha256:5a6e0f3db4b7b256b966c3b3285222c24378e7a58be9efc30d8b8b7409f0f54e",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-web@sha256:5a6e0f3db4b7b256b966c3b3285222c24378e7a58be9efc30d8b8b7409f0f54e"
+    },
+    "fm-worker": {
+      "digest": "sha256:d4be4af149f2d3e10fbc4ac13ac113c2e5f6865beb8344864dca82b9b434d04b",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-worker@sha256:d4be4af149f2d3e10fbc4ac13ac113c2e5f6865beb8344864dca82b9b434d04b"
+    }
+  },
+  "repo": "filemanager",
+  "source_sha256": "9cb2209b099b9b7d9fe4a9ee123ed90c2f38ef9dbc0e3e299d265410bf4767e1",
+  "tag": "gkoi-2026.12.16-2"
+}
