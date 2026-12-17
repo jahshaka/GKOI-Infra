@@ -54,3 +54,9 @@ variable "task_size" {
   })
   default = { cpu = 256, memory = 512 }
 }
+
+variable "db_home" {
+  description = "null (default) = envs/prod2/db-home.json (the ONE switch shared with compute, stats and db-restore). A map { cms, engine, fm } here is for the offline tests only."
+  type        = map(string)
+  default     = null
+}

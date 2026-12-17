@@ -86,8 +86,8 @@ override_resource {
   values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb" }
 }
 override_resource {
-  target = module.stack[0].aws_iam_role.exec["stats-db-copy"]
-  values = { arn = "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-stats-db-copy" }
+  target = module.stack[0].aws_iam_role.exec["db-split-stats"]
+  values = { arn = "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-db-split-stats" }
 }
 
 mock_provider "aws" {
@@ -270,15 +270,16 @@ run "stats_store_shared_home" {
   }
   # The copy task: restore.sh + copy.sh read from db-restore, the env + secret names of db-restore's copy tasks.
   assert {
-    condition     = module.stack[0].no_crossover.copy.family == "gkoi-prod2-stats-db-copy" && module.stack[0].no_crossover.copy.execution_role_arn == "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-stats-db-copy"
-    error_message = "the copy task family + its own execution role"
+    condition     = module.stack[0].no_crossover.copy.family == "gkoi-prod2-stats-db-copy" && module.stack[0].no_crossover.copy.execution_role_arn == "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-db-split-stats"
+    error_message = "the copy task family + its own execution role (gkoi-prod2-exec-db-split-stats: the split policy's PassRole pattern, audit M5)"
   }
   assert {
-    condition     = strcontains(module.stack[0].no_crossover.copy.container.command[0], "restore_db() {") && strcontains(module.stack[0].no_crossover.copy.container.command[0], "gkoi-prod2-stats-db-copy") && jsonencode(module.stack[0].no_crossover.copy.container.entryPoint) == jsonencode(["/bin/sh", "-c"])
+    condition     = strcontains(module.stack[0].no_crossover.copy.container.command[0], "restore_db() {") && strcontains(module.stack[0].no_crossover.copy.container.command[0], "do_fence()") && jsonencode(module.stack[0].no_crossover.copy.container.entryPoint) == jsonencode(["/bin/sh", "-c"])
     error_message = "the command must be db-restore/scripts/restore.sh + copy.sh"
   }
   assert {
     condition = jsonencode({ for e in module.stack[0].no_crossover.copy.container.environment : e.name => e.value }) == jsonencode({
+      DB_HOME    = "shared"
       DB_NAME    = "stats"
       DB_ROLE    = "stats_app"
       PGHOST_NEW = "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com"
@@ -290,6 +291,10 @@ run "stats_store_shared_home" {
       WORK       = "/work"
     })
     error_message = "the copy env: ${jsonencode(module.stack[0].no_crossover.copy.container.environment)}"
+  }
+  assert {
+    condition     = length(jsonencode(module.stack[0].no_crossover.copy.container)) < 56000 && !strcontains(module.stack[0].no_crossover.copy.container.command[0], "\n#")
+    error_message = "the stats copy container is ${length(jsonencode(module.stack[0].no_crossover.copy.container))} characters as JSON: under ECS's 64 KiB, comment lines stripped"
   }
   # copy.sh's host guard passes for this task (PRODUCT stats, gkoi-prod2-pg-stats.) and its local-only test switch is
   # never set by Terraform.
@@ -306,7 +311,7 @@ run "stats_store_shared_home" {
     error_message = "the copy secrets: APP_PASSWORD (DB_PASSWORD) + the NEW master; never the OLD master: ${jsonencode(module.stack[0].no_crossover.copy.container.secrets)}"
   }
   assert {
-    condition     = jsonencode(module.stack[0].exec_secrets["stats-db-copy"]) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"])) && length(module.stack[0].exec_secrets) == 4
+    condition     = jsonencode(module.stack[0].exec_secrets["db-split-stats"]) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"])) && length(module.stack[0].exec_secrets) == 4
     error_message = "the copy role reads the NEW master + DB_PASSWORD only: ${jsonencode(module.stack[0].exec_secrets)}"
   }
   assert {
@@ -353,9 +358,17 @@ run "own_home_managed_master" {
     condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify"
     error_message = "db_home = own: the app URL host is the new instance: ${module.stack[0].app_env.STATS_DATABASE_URL}"
   }
+  # Audit B1: db_home moves the APP only. The bootstrap never runs against the own instance (the copy task makes the
+  # stats database there), so the live app can never be pointed at a bootstrap-made EMPTY database.
   assert {
-    condition     = module.stack[0].no_crossover.bootstrap_pghost == "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com" && module.stack[0].no_crossover.bootstrap_master_arn == "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx" && jsonencode(module.stack[0].exec_secrets["stats-db-bootstrap"]) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"]))
-    error_message = "the bootstrap and its role move to the new host and its master only: ${jsonencode(module.stack[0].exec_secrets["stats-db-bootstrap"])}"
+    condition     = module.stack[0].no_crossover.bootstrap_pghost == "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com" && module.stack[0].no_crossover.bootstrap_master_arn == "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf" && jsonencode(module.stack[0].exec_secrets["stats-db-bootstrap"]) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"]))
+    error_message = "the bootstrap and its role stay on the SHARED host and its master: ${jsonencode(module.stack[0].exec_secrets["stats-db-bootstrap"])}"
+  }
+  # Audit M3: the copy task knows it is switched (DB_HOME = own; copy.sh then refuses copy / trial / settings / ready /
+  # reset) and so does its run config (gkoi-db-split refuses too).
+  assert {
+    condition     = { for e in module.stack[0].no_crossover.copy.container.environment : e.name => e.value }["DB_HOME"] == "own" && module.stack[0].no_crossover.copy.run_config.home == "own"
+    error_message = "the stats copy task and its run config carry DB_HOME = own"
   }
   assert {
     condition     = length(module.stack[0].no_crossover.to_rds_own) + length(module.stack[0].no_crossover.rds_from_stats_own) == 4 && alltrue([for r in module.stack[0].no_crossover.to_rds_own : r.to == "sg-pg-stats"]) && alltrue([for r in module.stack[0].no_crossover.rds_from_stats_own : r.on == "sg-pg-stats"])

@@ -67,6 +67,10 @@ override_data {
   values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/POSTGRES_APP_PASSWORD-EnEnEn" }
 }
 
+override_data {
+  target = data.aws_secretsmanager_secret.engine_redis_url[0]
+  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/REDIS_URL-RdUrLx" }
+}
 # data as TODAY: no product store yet.
 override_data {
   target = data.terraform_remote_state.data
@@ -91,8 +95,8 @@ run "no_products_adds_nothing" {
     error_message = "with no product store: no copy / keys task and no split exec role"
   }
   assert {
-    condition     = jsonencode(sort(keys(jsondecode(aws_ssm_parameter.run_config.value)))) == jsonencode(["cluster", "copy_families", "keys_families", "log_group", "networks"])
-    error_message = "the run-config keys are exactly cluster, copy_families, keys_families, log_group, networks (no restore / prune / flush families, no bucket)"
+    condition     = jsonencode(sort(keys(jsondecode(aws_ssm_parameter.run_config.value)))) == jsonencode(["cluster", "copy_families", "homes", "keys_families", "log_group", "networks"]) && jsonencode(jsondecode(aws_ssm_parameter.run_config.value).homes) == jsonencode({ cms = "shared", engine = "shared", fm = "shared" })
+    error_message = "the run-config keys are exactly cluster, copy_families, homes, keys_families, log_group, networks (no restore / prune / flush families, no bucket); homes = envs/prod2/db-home.json (all shared)"
   }
   assert {
     condition     = length(jsondecode(aws_ssm_parameter.run_config.value).networks) == 0
@@ -133,6 +137,7 @@ run "fm_only" {
   # Both hosts: the OLD shared endpoint and the product's own NEW one.
   assert {
     condition = jsonencode({ for e in jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].environment : e.name => e.value }) == jsonencode({
+      DB_HOME    = "shared"
       DB_NAME    = "filemanager"
       DB_ROLE    = "filemanager_app"
       PGHOST_NEW = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com"
@@ -179,6 +184,11 @@ run "fm_only" {
   assert {
     condition     = jsonencode(jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].mountPoints) == jsonencode([{ containerPath = "/work", readOnly = false, sourceVolume = "work" }])
     error_message = "the dump lives on the task's own volume at /work"
+  }
+  # The task definition must stay under ECS's 64 KiB: the embedded scripts go without their comment lines.
+  assert {
+    condition     = length(aws_ecs_task_definition.copy["fm"].container_definitions) < 56000 && !strcontains(jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].command[0], "\n#") && strcontains(jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].command[0], "do_fence()")
+    error_message = "the copy task definition is ${length(aws_ecs_task_definition.copy["fm"].container_definitions)} characters: it must stay well under 64 KiB, comment lines stripped, the whole script kept"
   }
   # The network: shared tasks SG (the OLD stores) + the fm product SG (its NEW stores).
   assert {
@@ -249,13 +259,13 @@ run "all_three_and_engine_keys" {
   assert {
     condition = jsonencode({ for s in jsondecode(aws_ecs_task_definition.keys[0].container_definitions)[0].secrets : s.name => s.valueFrom }) == jsonencode({
       NEW_URL = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/valkey-VkEnEn:url::"
-      OLD_URL = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx:url::"
+      OLD_URL = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/REDIS_URL-RdUrLx"
     })
-    error_message = "the key carry reads OLD_URL (the shared Valkey) and NEW_URL (the engine's own) and nothing else"
+    error_message = "the key carry reads OLD_URL = the engine's OWN REDIS_URL (with its db number, audit N9) and NEW_URL (the engine store's url) and nothing else"
   }
   assert {
-    condition     = jsonencode(sort(jsondecode(aws_iam_role_policy.keys_exec[0].policy).Statement[3].Resource)) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/valkey-VkEnEn"])) && jsonencode(jsondecode(aws_iam_role_policy.keys_exec[0].policy).Statement[1].Resource) == jsonencode(["arn:aws:ecr:us-west-2:127214190346:repository/gkoi/engine-api"])
-    error_message = "the key role reads only the two Valkey URL secrets and pulls only engine-api"
+    condition     = jsonencode(sort(jsondecode(aws_iam_role_policy.keys_exec[0].policy).Statement[3].Resource)) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/REDIS_URL-RdUrLx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/valkey-VkEnEn"])) && jsonencode(jsondecode(aws_iam_role_policy.keys_exec[0].policy).Statement[1].Resource) == jsonencode(["arn:aws:ecr:us-west-2:127214190346:repository/gkoi/engine-api"])
+    error_message = "the key role reads only the engine REDIS_URL secret and the engine store's URL secret, and pulls only engine-api"
   }
   assert {
     condition     = strcontains(jsondecode(aws_ecs_task_definition.keys[0].container_definitions)[0].command[0], "relay:registry:draining") && !strcontains(lower(jsondecode(aws_ecs_task_definition.keys[0].container_definitions)[0].command[0]), "flushdb(")
@@ -336,4 +346,47 @@ run "new_endpoint_is_the_shared_one_stops" {
   }
 
   expect_failures = [aws_ecs_task_definition.copy]
+}
+
+# --- audit M3: the SWITCHED fact. A product flipped to "own" in db-home.json reaches its copy task as DB_HOME = own
+# (copy.sh then refuses copy / trial / settings / ready / reset) and the run-config's homes (the tool refuses too).
+run "fm_switched_carries_db_home_own" {
+  command = apply
+
+  variables {
+    db_home = { cms = "shared", engine = "shared", fm = "own" }
+  }
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint          = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port              = 5432
+        db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-old-OlDoLd"
+        valkey_secret_arn    = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/valkey-VkOlDx"
+        product_db = {
+          cms = { instance_id = "gkoi-prod2-pg-cms", endpoint = "gkoi-prod2-pg-cms.x", port = 5432, security_group_id = "sg-pg-cms", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-cms-CmSnEw" }
+          fm  = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" }
+        }
+        product_valkey = {}
+      }
+    }
+  }
+
+  assert {
+    condition     = { for e in jsondecode(aws_ecs_task_definition.copy["fm"].container_definitions)[0].environment : e.name => e.value }["DB_HOME"] == "own" && { for e in jsondecode(aws_ecs_task_definition.copy["cms"].container_definitions)[0].environment : e.name => e.value }["DB_HOME"] == "shared"
+    error_message = "DB_HOME follows the switch per product: fm own, cms shared"
+  }
+  assert {
+    condition     = jsonencode(jsondecode(aws_ssm_parameter.run_config.value).homes) == jsonencode({ cms = "shared", engine = "shared", fm = "own" })
+    error_message = "the run-config's homes carry the switch for gkoi-db-split"
+  }
+}
+
+run "db_home_bad_value_refused" {
+  command = plan
+  variables {
+    db_home = { cms = "shared", engine = "mine", fm = "shared" }
+  }
+  expect_failures = [var.db_home]
 }

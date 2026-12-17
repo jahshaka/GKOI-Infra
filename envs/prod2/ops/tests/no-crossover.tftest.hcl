@@ -145,6 +145,21 @@ run "b3_shared_own_networks" {
 run "b3_fm_own_host" {
   command = plan
 
+  # db-home.json says fm is own (here the test override; the data stack holds the fm store at that host).
+  variables {
+    db_home = { cms = "shared", engine = "shared", fm = "own" }
+  }
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port     = 5432
+        product_db  = { fm = { endpoint = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5433 } }
+      }
+    }
+  }
+
   override_data {
     target = data.terraform_remote_state.compute
     values = {
@@ -186,5 +201,95 @@ run "b3_fm_own_host" {
   assert {
     condition     = { for e in jsondecode(aws_ecs_task_definition.psql["fm"].container_definitions)[0].environment : e.name => e.value }["PGDATABASE"] == "filemanager" && { for e in jsondecode(aws_ecs_task_definition.psql["fm"].container_definitions)[0].environment : e.name => e.value }["PGUSER"] == "filemanager_app"
     error_message = "the fm task still connects as its own role to its own database"
+  }
+}
+
+# --- audit M4: the psql host must equal the product's CURRENT home (db-home.json) — the plan refuses otherwise ------
+# (1) db-home.json flipped fm to own, compute NOT yet applied with it (still the shared host): ops refuses, so the order
+#     compute -> ops is forced and the psql task can never keep the old host once ops is planned.
+run "home_flipped_compute_not_applied_refused" {
+  command = plan
+
+  variables {
+    db_home = { cms = "shared", engine = "shared", fm = "own" }
+  }
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port     = 5432
+        product_db  = { fm = { endpoint = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5432 } }
+      }
+    }
+  }
+  override_data {
+    target = data.terraform_remote_state.compute
+    values = {
+      outputs = {
+        cluster_name     = "gkoi-prod2"
+        run_task_network = { subnets = ["subnet-p1", "subnet-p2"], securityGroups = ["sg-tasks"], assignPublicIp = "DISABLED" }
+        app_db = {
+          cms    = { host = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com", port = 5432 }
+          engine = { host = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com", port = 5432 }
+          fm     = { host = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com", port = 5432 }
+        }
+        secrets_to_fill = {
+          "gkoi/prod2/cms/DB_PASSWORD"              = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/cms/DB_PASSWORD-AbCdEf"
+          "gkoi/prod2/engine/POSTGRES_APP_PASSWORD" = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/POSTGRES_APP_PASSWORD-AbCdEf"
+          "gkoi/prod2/fm/POSTGRES_APP_PASSWORD"     = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/POSTGRES_APP_PASSWORD-AbCdEf"
+        }
+      }
+    }
+  }
+
+  expect_failures = [aws_ecs_task_definition.psql["fm"]]
+}
+
+# (2) the reverse: compute was applied with fm own, db-home.json still says shared (a rollback of the file not yet
+#     applied to compute): refused as well.
+run "compute_own_but_home_shared_refused" {
+  command = plan
+
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port     = 5432
+        product_db  = { fm = { endpoint = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5432 } }
+      }
+    }
+  }
+  override_data {
+    target = data.terraform_remote_state.compute
+    values = {
+      outputs = {
+        cluster_name     = "gkoi-prod2"
+        run_task_network = { subnets = ["subnet-p1", "subnet-p2"], securityGroups = ["sg-tasks"], assignPublicIp = "DISABLED" }
+        app_db = {
+          cms    = { host = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com", port = 5432 }
+          engine = { host = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com", port = 5432 }
+          fm     = { host = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5432 }
+        }
+        secrets_to_fill = {
+          "gkoi/prod2/cms/DB_PASSWORD"              = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/cms/DB_PASSWORD-AbCdEf"
+          "gkoi/prod2/engine/POSTGRES_APP_PASSWORD" = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/POSTGRES_APP_PASSWORD-AbCdEf"
+          "gkoi/prod2/fm/POSTGRES_APP_PASSWORD"     = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/fm/POSTGRES_APP_PASSWORD-AbCdEf"
+        }
+      }
+    }
+  }
+
+  expect_failures = [aws_ecs_task_definition.psql["fm"]]
+}
+
+# (3) the committed db-home.json (all shared) with compute as today: every PGHOST is the home, and output homes says so.
+run "homes_output_matches_the_committed_file" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(output.homes) == jsonencode({ cms = { home = "shared", pghost = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com" }, engine = { home = "shared", pghost = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com" }, fm = { home = "shared", pghost = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com" } })
+    error_message = "ops' PGHOST equals each product's current home (envs/prod2/db-home.json): ${jsonencode(output.homes)}"
   }
 }

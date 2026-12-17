@@ -29,7 +29,7 @@ locals {
   # bootstrap log group, and exactly the NEW (own) master and DB_PASSWORD. Never the OLD master: the copy reaches the
   # shared instance only as stats_app, read-only.
   exec_split = { for k, v in {
-    stats-db-copy = {
+    db-split-stats = {
       repos   = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres"]
       logs    = [aws_cloudwatch_log_group.stats["stats-db-bootstrap"].arn]
       secrets = compact([local.own_master_secret_arn, local.secret_arn["DB_PASSWORD"]])
@@ -47,12 +47,12 @@ locals {
       logs    = [aws_cloudwatch_log_group.stats["stats-app"].arn]
       secrets = [for n in ["FORWARD_KEY", "DB_PASSWORD", "ADMIN_INITIAL_PASSWORD"] : local.secret_arn[n]]
     }
-    # The bootstrap: the RDS-managed MASTER secret of the db_home instance (to create the role + database) and the
+    # The bootstrap: the RDS-managed MASTER secret of the SHARED instance (to create the role + database) and the
     # stats_app password it sets.
     stats-db-bootstrap = {
       repos   = ["arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi/ci-postgres"]
       logs    = [aws_cloudwatch_log_group.stats["stats-db-bootstrap"].arn]
-      secrets = compact([local.db_home.master_secret_arn, local.secret_arn["DB_PASSWORD"]])
+      secrets = [local.bootstrap_home.master_secret_arn, local.secret_arn["DB_PASSWORD"]]
     }
   }
 }

@@ -42,20 +42,27 @@ variable "app_parked" {
 # -----------------------------------------------------------------------------------------------------------------
 
 variable "db_home" {
-  description = "MIGRATION SWITCH, deleted by B8 of SPEC-PROD-NO-CROSSOVER-V1 (rule 10). shared = the app, the bootstrap and its IAM use the old shared instance gkoi-prod2-pg; own = the data stack product_db.stats instance (gkoi-prod2-pg-stats). own needs that store to exist."
+  description = <<-EOT
+    MIGRATION SWITCH, deleted by B8 of SPEC-PROD-NO-CROSSOVER-V1 (rule 10). null (default) = the "stats" entry of
+    envs/prod2/db-home.json, the ONE switch shared with compute, ops, db-restore and tools/gkoi-db-split; a value here is
+    for the offline tests only. shared = the stats APP uses the old shared instance gkoi-prod2-pg; own = the data stack
+    product_db.stats instance (gkoi-prod2-pg-stats). It moves the app only: the one-off bootstrap ALWAYS targets the
+    shared instance (revision 5 audit B1: the own instance's stats database is made by the copy task alone, so the live
+    app can never be pointed at a bootstrap-made EMPTY database). own needs that store and its managed master.
+  EOT
   type        = string
-  default     = "shared"
+  default     = null
   validation {
-    condition     = contains(["shared", "own"], var.db_home)
-    error_message = "db_home is shared or own."
+    condition     = contains(["shared", "own"], coalesce(var.db_home, jsondecode(file("${path.module}/../db-home.json")).stats))
+    error_message = "db_home (or db-home.json's stats) is shared or own."
   }
   validation {
-    condition     = var.db_home == "shared" || can(data.terraform_remote_state.data.outputs.product_db["stats"].endpoint)
+    condition     = coalesce(var.db_home, jsondecode(file("${path.module}/../db-home.json")).stats) != "own" || can(data.terraform_remote_state.data.outputs.product_db["stats"].endpoint)
     error_message = "db_home = own needs the data stack output product_db.stats (apply envs/prod2/data with products.stats.create = true first)."
   }
   # Revision 5: the own instance is created EMPTY with an RDS-managed master; the home is never reached with the old one.
   validation {
-    condition     = var.db_home == "shared" || try(data.terraform_remote_state.data.outputs.product_db["stats"].master_secret_arn != null, false)
+    condition     = coalesce(var.db_home, jsondecode(file("${path.module}/../db-home.json")).stats) != "own" || try(data.terraform_remote_state.data.outputs.product_db["stats"].master_secret_arn != null, false)
     error_message = "db_home = own needs product_db.stats.master_secret_arn (the own instance's RDS-managed master)."
   }
 }

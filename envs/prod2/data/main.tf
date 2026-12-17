@@ -10,6 +10,22 @@ data "terraform_remote_state" "network" {
   }
 }
 
+# The media stack's state, read ONLY for the usw2 home box's security group (audit M1): the engine's own Valkey admits it
+# from THIS stack, created together with the engine store, so the box reaches the new Valkey with no media apply (the
+# spokes come in by peer CIDR, below). The media stack no longer holds a rule on the engine store. defaults: a state
+# without boxes (no media box) adds no rule.
+data "terraform_remote_state" "media" {
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "prod2/media/terraform.tfstate"
+    region = "us-west-2"
+  }
+  defaults = {
+    boxes = {}
+  }
+}
+
 locals {
   net      = data.terraform_remote_state.network.outputs
   tasks_sg = local.net.ecs_tasks_security_group_id
@@ -405,8 +421,9 @@ module "store" {
   valkey_parameter_family = var.valkey_parameter_family
   # The engine store ALWAYS takes every peered edge VPC (Singapore included once enabled); it never reads
   # var.valkey_peer_cidrs, which only feeds the OLD shared SG above. The usw2 media box comes from the media stack (B7).
-  valkey_peer_cidrs      = each.key == "engine" ? values(local.net.edge_cidrs) : []
-  valkey_peer_sg_ids     = []
+  valkey_peer_cidrs = each.key == "engine" ? values(local.net.edge_cidrs) : []
+  # The usw2 home media box (same VPC: an SG reference), engine only (audit M1; was the media stack's B7 rule).
+  valkey_peer_sg_ids     = each.key == "engine" ? compact([try(data.terraform_remote_state.media.outputs.boxes.usw2.security_group_id, null)]) : []
   notification_topic_arn = local.any_valkey_on ? data.aws_sns_topic.alerts[0].arn : null
 
   secret_recovery_days = var.secret_recovery_days

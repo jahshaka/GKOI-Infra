@@ -69,13 +69,13 @@ output "no_crossover" {
     db_home              = var.db_home
     db_endpoint          = local.db_home.endpoint
     bootstrap_pghost     = one([for e in jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].environment : e.value if e.name == "PGHOST"])
-    bootstrap_master_arn = local.db_home.master_secret_arn
+    bootstrap_master_arn = local.bootstrap_home.master_secret_arn
     to_rds_own           = { for k, r in aws_vpc_security_group_egress_rule.to_rds_own : k => { from = r.security_group_id, to = r.referenced_security_group_id, port = r.from_port } }
     rds_from_stats_own   = { for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats_own : k => { on = r.security_group_id, from = r.referenced_security_group_id, port = r.from_port } }
     capacity             = local.capacity
     copy = length(aws_ecs_task_definition.copy) == 0 ? null : {
       family             = aws_ecs_task_definition.copy[0].family
-      execution_role_arn = aws_iam_role.exec["stats-db-copy"].arn
+      execution_role_arn = aws_iam_role.exec["db-split-stats"].arn
       container          = jsondecode(aws_ecs_task_definition.copy[0].container_definitions)[0]
       run_config_name    = aws_ssm_parameter.copy_run_config[0].name
       run_config         = jsondecode(aws_ssm_parameter.copy_run_config[0].value)

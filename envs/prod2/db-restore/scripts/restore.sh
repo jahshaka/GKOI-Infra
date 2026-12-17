@@ -14,8 +14,11 @@
 #   2. the database: refused when it exists and holds relations (exit 4: nothing is ever dropped here — copy.sh's
 #      `reset` is the one drop, on the product's own instance only); else created OWNER the role, TEMPLATE template0,
 #      UTF8, the collation copy.sh read from the OLD database (DB_LC_COLLATE / DB_LC_CTYPE); an existing EMPTY database
-#      (the stats bootstrap's) is restored into, its owner re-asserted.
-#   3. pg_restore --no-owner --no-acl --role=<role> --single-transaction --exit-on-error, minus the TOC entries a
+#      (left by an earlier step) is restored into, its owner re-asserted. Every step stops the run on its own failure
+#      (`|| die`): restore_db runs in a subshell under `||`, where `set -e` is OFF (audit S3).
+#   3. pg_restore --no-owner --role=<role> --single-transaction --exit-on-error WITH the grants (table / sequence /
+#      schema / function grants and default privileges: audit S1; a grantee missing on the NEW instance fails the
+#      restore, loudly), minus the TOC entries a
 #      non-superuser cannot (and need not) replay: the plpgsql extension + its comment, schema public + its comment.
 #   4. as the role: every non-system schema owned by it, ANALYZE; then the proof — nothing in a user schema, nor the
 #      database, owned by anyone else (extension members excepted) and the role not a superuser.
@@ -62,7 +65,7 @@ q -d postgres -c 'SELECT 1' >/dev/null || die 3 "cannot sign in to $PGHOST as th
 say "connected: $(q -d postgres -c "SELECT current_user || ' on PostgreSQL ' || current_setting('server_version') || ', ssl ' || CASE WHEN (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) THEN 'on' ELSE 'OFF' END")"
 
 # --- 1. the role ---------------------------------------------------------------------------------------------------
-q -d postgres -v r="$DB_ROLE" <<'SQL'
+q -d postgres -v r="$DB_ROLE" <<'SQL' || die 5 "the role step failed (a superuser app role is refused): nothing was restored"
 \getenv pw APP_PW
 SELECT format('CREATE ROLE %I LOGIN', :'r')
  WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'r') \gexec
@@ -82,20 +85,22 @@ SQL
 say "role $DB_ROLE: LOGIN, no superuser/createdb/createrole, password set from the secret"
 
 # --- 2. the database -----------------------------------------------------------------------------------------------
-exists="$(echo "SELECT count(*) FROM pg_database WHERE datname = :'d';" | q -d postgres -v d="$DB_NAME")"
+exists="$(echo "SELECT count(*) FROM pg_database WHERE datname = :'d';" | q -d postgres -v d="$DB_NAME")" || die 3 "reading pg_database failed"
 if [ "$exists" = 1 ]; then
   rels="$(q -d "$DB_NAME" -c "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'")"
+           WHERE n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'")" || die 3 "reading $DB_NAME failed"
   if [ "$rels" != 0 ]; then
     die 4 "database $DB_NAME exists and holds $rels relation(s) — nothing changed (a trial left over: run reset)"
   fi
   say "database $DB_NAME exists and is empty: restoring into it"
-  echo "SELECT format('ALTER DATABASE %I OWNER TO %I', :'d', :'r') \gexec" | q -d postgres -v d="$DB_NAME" -v r="$DB_ROLE"
+  echo "SELECT format('ALTER DATABASE %I OWNER TO %I', :'d', :'r') \gexec" | q -d postgres -v d="$DB_NAME" -v r="$DB_ROLE" \
+    || die 5 "ALTER DATABASE $DB_NAME OWNER failed: nothing was restored"
 fi
 if [ "$exists" = 0 ]; then
   echo "SELECT format('CREATE DATABASE %I OWNER %I TEMPLATE template0 ENCODING %L LOCALE_PROVIDER libc LC_COLLATE %L LC_CTYPE %L',
                    :'d', :'r', 'UTF8', :'co', :'ct') \gexec" \
-    | q -d postgres -v d="$DB_NAME" -v r="$DB_ROLE" -v co="$DB_LC_COLLATE" -v ct="$DB_LC_CTYPE"
+    | q -d postgres -v d="$DB_NAME" -v r="$DB_ROLE" -v co="$DB_LC_COLLATE" -v ct="$DB_LC_CTYPE" \
+    || die 5 "CREATE DATABASE $DB_NAME failed: nothing was restored"
   say "database $DB_NAME created (owner $DB_ROLE, UTF8, collate $DB_LC_COLLATE, ctype $DB_LC_CTYPE)"
 fi
 
@@ -109,7 +114,7 @@ total="$(grep -Ec '^[0-9]+;' "$WORK/toc.all" || true)"
 kept="$(grep -Ec '^[0-9]+;' "$WORK/toc.use" || true)"
 say "archive: $(grep -E '^;[[:space:]]+(Dumped from database version|Archive created at|Format)' "$WORK/toc.all" | sed 's/^;[[:space:]]*//' | tr '\n' ' ')"
 say "restoring $kept of $total TOC entries as $DB_ROLE (single transaction)"
-pg_restore --dbname="$DB_NAME" --no-owner --no-acl --role="$DB_ROLE" --single-transaction --exit-on-error \
+pg_restore --dbname="$DB_NAME" --no-owner --role="$DB_ROLE" --single-transaction --exit-on-error \
   --use-list="$WORK/toc.use" "$WORK/db.dump" || die 5 "pg_restore FAILED — the transaction rolled back; $DB_NAME is empty"
 say "pg_restore ok"
 

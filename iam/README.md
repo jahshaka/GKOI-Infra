@@ -49,18 +49,20 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 ```
 
 - `gkoi-orchestrator-db-split.json` — what the orchestrator needs to run the no-crossover split's one-off tasks
-  (SPEC-PROD-NO-CROSSOVER-V1 revision 5, stack `envs/prod2/db-restore`, through `tools/gkoi-db-split`):
-  `ssm:GetParameter` on `/gkoi/prod2/db-restore/run-config` (its `copy_families` / `keys_families` and
-  `networks.<family>`); `ecs:RunTask` on `gkoi-prod2-db-copy-{cms,engine,fm}` and `gkoi-prod2-valkey-keys-engine` only,
-  only in cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-db-split-*` only (one execution role per copy
-  task, `…-engine-keys` for the key carry; the tasks have NO task role), only to ECS tasks; `ecs:DescribeTasks` in that
-  cluster (the exit code); `logs:GetLogEvents` on `/gkoi/prod2/ecs/db-restore`. **The same risk as the stats bootstrap
-  below:** a RunTask caller may override a container's command, and these execution roles inject each product's NEW
-  RDS master, the app passwords and both engine Valkey URLs (with their auth tokens; the OLD one is the shared node's);
-  with the log read, the holder of this policy can read all of them. (No task carries the OLD RDS master any more.)
-  **Attached for the build + switch only (R5.2 Stages A–C: from the db-restore apply through the trial copies and the
-  switch), detached right after**; never left attached after the switch. Not validated with Access Analyzer (no AWS
-  call when written). Attach it AFTER `envs/prod2/db-restore` is applied:
+  (SPEC-PROD-NO-CROSSOVER-V1 revision 5, through `tools/gkoi-db-split`), and NOTHING else: `ssm:GetParameter` on the two
+  run configs `/gkoi/prod2/db-restore/run-config` and `/gkoi/prod2/stats/db-copy-run-config`; `ecs:RunTask` on
+  `gkoi-prod2-db-copy-{cms,engine,fm}`, `gkoi-prod2-stats-db-copy` and `gkoi-prod2-valkey-keys-engine` only, only in
+  cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-db-split-*` only (one execution role per copy task —
+  `…-cms`, `…-engine`, `…-fm`, `…-stats` — and `…-engine-keys` for the key carry; the tasks have NO task role), only to
+  ECS tasks; `ecs:DescribeTasks` in that cluster (the exit code); `logs:GetLogEvents` on `/gkoi/prod2/ecs/db-restore` and
+  on the `copy/*` streams of `/gkoi/prod2/ecs/stats-db-bootstrap`. The split never needs the stats-bootstrap policy
+  below (audit M5: the copy task makes the stats database; the bootstrap never runs on the own instance). **The risk:**
+  a RunTask caller may override a container's command, and these execution roles inject each product's NEW RDS master,
+  the app passwords and the engine's two Valkey URLs (with their auth tokens); with the log read, the holder of this
+  policy can read all of them. (No task carries the OLD RDS master.) **Attached for the build + switch only (R5.2
+  Stages A–C: from the db-restore apply through the trial copies, the switch and the fence), detached right after**;
+  never left attached after the switch. Not validated with Access Analyzer (no AWS call when written). Attach it AFTER
+  `envs/prod2/db-restore` is applied:
 
 ```bash
 aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-db-split \
@@ -73,26 +75,20 @@ aws iam delete-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orch
 aws iam list-role-policies --role-name gkoi-orchestrator
 ```
 
-- `gkoi-orchestrator-stats-bootstrap.json` — **attached for the build + switch only (as db-split above), detached
-  right after.** Attached, it lets its holder read the stats instance's RDS master password (the shared one with
-  `db_home = shared`, the own one with `own`) and `stats_app`'s password via RunTask overrides plus the log. (A RunTask
-  caller may override the container's command — e.g. to print `PGPASSWORD`, which the execution roles inject from the
-  RDS-managed master secret — and this policy also grants reading the tasks' log.) Outside the split, the stats
-  stack's ONE-OFF database bootstrap (`envs/prod2/stats/README.md` "Apply order" step 5) is run by the OPERATOR's own
-  AWS user (PowerUserAccess + the /gkoi/ roles), as the apply is. What the file grants: `ssm:GetParameter` on
-  `/gkoi/prod2/stats/db-bootstrap-run-config` and `/gkoi/prod2/stats/db-copy-run-config`; `ecs:RunTask` on the
-  `gkoi-prod2-stats-db-bootstrap` and `gkoi-prod2-stats-db-copy` families only (the copy: `tools/gkoi-db-split <mode>
-  stats`), only in cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-stats-db-bootstrap` and
-  `/gkoi/gkoi-prod2-exec-stats-db-copy` only (the tasks have NO task role), only to ECS tasks; `ecs:DescribeTasks` in
-  that cluster (the exit code); `logs:GetLogEvents` on `/gkoi/prod2/ecs/stats-db-bootstrap`. At the start of the build:
+- `gkoi-orchestrator-stats-bootstrap.json` — **not attached; attaching it would let its holder read the RDS master
+  password via RunTask overrides plus the log; only for a future orchestrator-run bootstrap, after that risk is
+  accepted.** (A RunTask caller may override the container's command — e.g. to print `PGPASSWORD`, which the task's
+  execution role injects from the RDS-managed master secret — and this policy also grants reading the task's log.) The
+  stats stack's ONE-OFF database bootstrap (`envs/prod2/stats/README.md` "Apply order" step 5) is run by the OPERATOR's
+  own AWS user (PowerUserAccess + the /gkoi/ roles), as the apply is. What the file would grant: `ssm:GetParameter` on
+  `/gkoi/prod2/stats/db-bootstrap-run-config`; `ecs:RunTask` on the `gkoi-prod2-stats-db-bootstrap` family only, only in
+  cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-stats-db-bootstrap` only (the task has NO task role),
+  only to ECS tasks; `ecs:DescribeTasks` in that cluster (the exit code); `logs:GetLogEvents` on
+  `/gkoi/prod2/ecs/stats-db-bootstrap`. Should that risk ever be accepted:
 
 ```bash
 aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-stats-bootstrap \
   --policy-document file://iam/gkoi-orchestrator-stats-bootstrap.json
 # check from the dev box (prints the run config JSON, no AccessDenied):
 gkoi-aws ssm get-parameter --name /gkoi/prod2/stats/db-bootstrap-run-config --query Parameter.Value --output text
-# detach right after the switch:
-aws iam delete-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-stats-bootstrap
-# then check the name is ABSENT. These are INLINE policies: list-attached-role-policies never shows them.
-aws iam list-role-policies --role-name gkoi-orchestrator
 ```

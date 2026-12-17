@@ -50,30 +50,52 @@ override_data {
   }
 }
 
-# 1. Defaults: no store, no new rule, no new read. valkey_peer_cidrs stays null (main a6a6d61, R5.1): the OLD Valkey
-# admits every peered edge VPC from the network stack.
-run "defaults_create_nothing" {
+# The media stack's state: the usw2 home box's SG (audit M1: the engine store admits it from THIS stack).
+override_data {
+  target = data.terraform_remote_state.media
+  values = {
+    outputs = {
+      boxes = { usw2 = { security_group_id = "sg-0mediausw2" }, euc1 = { security_group_id = "sg-0mediaeuc1" } }
+    }
+  }
+}
+
+# 1. The committed defaults (audit N2: the audited tree is the applied tree): ALL FOUR stores are created, empty, with
+# D1's sizes; no other new rule; valkey_peer_cidrs stays null (main a6a6d61, R5.1): the OLD Valkey admits every peered
+# edge VPC from the network stack.
+run "defaults_create_the_four_stores" {
   command = plan
 
   assert {
-    condition     = length(module.store) == 0
-    error_message = "with defaults no product store is planned"
+    condition     = sort(keys(module.store)) == tolist(["cms", "engine", "fm", "stats"])
+    error_message = "the committed defaults plan the four product stores"
   }
   assert {
-    condition     = length(output.product_db) == 0 && length(output.product_valkey) == 0
-    error_message = "with defaults product_db and product_valkey are empty maps"
+    condition     = sort(keys(output.product_db)) == tolist(["cms", "engine", "fm", "stats"]) && sort(keys(output.product_valkey)) == tolist(["cms", "engine", "fm"])
+    error_message = "four instances, three Valkey groups (stats has none)"
+  }
+  assert {
+    condition = alltrue([for k, m in module.store : (
+      m.shape.db_instance_class == "db.t4g.small" && m.shape.db_multi_az && m.shape.db_username == "gkoi_admin" && m.shape.db_managed_master &&
+      m.shape.db_deletion_protection && m.shape.db_final_snapshot_id == "gkoi-prod2-pg-${k}-final"
+    )])
+    error_message = "D1: db.t4g.small Multi-AZ, the shared master's user name with an RDS-managed password, protected, a final snapshot each"
+  }
+  assert {
+    condition     = alltrue([for k in ["cms", "engine", "fm"] : module.store[k].shape.valkey.num_cache_clusters == 2 && module.store[k].shape.valkey.automatic_failover_enabled && module.store[k].shape.valkey.multi_az_enabled])
+    error_message = "D1: each Valkey is cache.t4g.small with one replica, failover and Multi-AZ"
+  }
+  assert {
+    condition     = alltrue([for p in values(var.products) : p.create && p.allocated_storage == 20]) && var.db_max_allocated_storage == 100 && var.db_backup_retention_days == 7
+    error_message = "D1: gp3 20 -> 100 GiB, 7-day backups"
   }
   assert {
     condition     = length(aws_vpc_security_group_ingress_rule.efs_from_cms_tasks) == 0
     error_message = "with defaults no EFS rule from the cms product SG"
   }
   assert {
-    condition     = length(data.aws_sns_topic.alerts) == 0
-    error_message = "with no Valkey store the alerts topic is not read"
-  }
-  assert {
-    condition     = sort(keys(var.products)) == tolist(["cms", "engine", "fm", "stats"]) && alltrue([for p in values(var.products) : !p.create])
-    error_message = "the default products map has the four keys, every one create = false"
+    condition     = sort(keys(var.products)) == tolist(["cms", "engine", "fm", "stats"])
+    error_message = "the default products map has the four keys"
   }
   assert {
     condition     = var.valkey_peer_cidrs == null
@@ -86,6 +108,51 @@ run "defaults_create_nothing" {
   assert {
     condition     = aws_db_instance.pg.identifier == "gkoi-prod2-pg" && aws_elasticache_replication_group.valkey.replication_group_id == "gkoi-prod2-valkey"
     error_message = "the shared stores are unchanged"
+  }
+  # Audit M1: the engine's own Valkey admits the usw2 home media box from THIS stack (with the store), nothing else does.
+  assert {
+    condition     = module.store["engine"].shape.valkey.ingress_sg_ids == tolist(["sg-0engine", "sg-0mediausw2"])
+    error_message = "the engine Valkey admits the engine product SG and the usw2 media box SG (and no other region's box: spokes come by CIDR)"
+  }
+  assert {
+    condition     = module.store["cms"].shape.valkey.ingress_sg_ids == tolist(["sg-0cms"]) && module.store["fm"].shape.valkey.ingress_sg_ids == tolist(["sg-0fm"])
+    error_message = "no other product store admits the media box"
+  }
+}
+
+# M1: a media state with no usw2 box (or no boxes output at all: the defaults) adds no box rule, and fails nothing.
+run "engine_without_media_box" {
+  command = plan
+
+  variables {
+    products = { engine = { create = true } }
+  }
+  override_data {
+    target = data.terraform_remote_state.media
+    values = { outputs = { boxes = {} } }
+  }
+
+  assert {
+    condition     = module.store["engine"].shape.valkey.ingress_sg_ids == tolist(["sg-0engine"])
+    error_message = "no usw2 box: only the engine product SG"
+  }
+}
+
+# The data stack with no store at all (create = false everywhere): nothing new is planned or read.
+run "no_store_creates_nothing" {
+  command = plan
+
+  variables {
+    products = { cms = { create = false }, engine = { create = false }, fm = { create = false }, stats = { create = false } }
+  }
+
+  assert {
+    condition     = length(module.store) == 0 && length(output.product_db) == 0 && length(output.product_valkey) == 0
+    error_message = "create = false everywhere: no product store"
+  }
+  assert {
+    condition     = length(data.aws_sns_topic.alerts) == 0
+    error_message = "with no Valkey store the alerts topic is not read"
   }
 }
 
@@ -179,8 +246,8 @@ run "engine_on" {
   }
 
   assert {
-    condition     = module.store["engine"].shape.valkey.ingress_sg_ids == tolist(["sg-0engine"])
-    error_message = "the engine Valkey has exactly one SG rule, from the engine product SG"
+    condition     = module.store["engine"].shape.valkey.ingress_sg_ids == tolist(["sg-0engine", "sg-0mediausw2"])
+    error_message = "the engine Valkey has two SG rules: the engine product SG and the usw2 media box (audit M1)"
   }
   assert {
     condition     = module.store["engine"].shape.valkey.ingress_cidrs == tolist(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"])

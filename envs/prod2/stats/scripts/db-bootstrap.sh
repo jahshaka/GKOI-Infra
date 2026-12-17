@@ -11,7 +11,8 @@
 #     the master connect). The app creates its own tables at start (its migrations).
 # Then proves it: stats_app signs in over TLS to stats with its own password.
 # Never prints a secret: the password travels in the ENVIRONMENT only (psql \getenv), never on an argv or in a log line.
-# Exit: 0 ok · 2 bad input · 3 RDS unreachable · 5 a statement failed · 7 stats_app cannot sign in.
+# Exit: 0 ok · 2 bad input (incl. a product instance host: never there, the copy task makes that database) · 3 RDS
+#   unreachable · 5 a statement failed · 7 stats_app cannot sign in.
 set -eu
 
 say() { printf 'db-bootstrap: %s\n' "$*"; }
@@ -25,6 +26,11 @@ DB=stats
 [ -n "${STATS_APP_PASSWORD:-}" ] || die 2 "STATS_APP_PASSWORD is empty (put a value in gkoi/prod2/stats/DB_PASSWORD)"
 [ "${#STATS_APP_PASSWORD}" -ge 24 ] || die 2 "gkoi/prod2/stats/DB_PASSWORD is shorter than 24 characters"
 [ "$PGUSER" != "$ROLE" ] || die 2 "the master user is $ROLE: refusing"
+# SPEC-PROD-NO-CROSSOVER-V1 revision 5 (audit B1): never on a product's OWN instance. There the stats database is made
+# by the split's copy task alone (with its data); an empty one made here could become the live app's database.
+case "$(printf '%s' "$PGHOST" | tr '[:upper:]' '[:lower:]')" in
+  gkoi-prod2-pg-*) die 2 "PGHOST '$PGHOST' is a product's own instance: the bootstrap runs on the shared instance only (the copy task makes the stats database there)" ;;
+esac
 
 export PGSSLMODE="${PGSSLMODE:-require}" PGCONNECT_TIMEOUT=10 PGAPPNAME=gkoi-stats-db-bootstrap
 q() { psql -X -q -At -v ON_ERROR_STOP=1 "$@"; }

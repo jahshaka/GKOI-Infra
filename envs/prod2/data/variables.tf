@@ -122,8 +122,8 @@ variable "secret_recovery_days" {
 
 variable "products" {
   description = <<-EOT
-    One entry per product store: cms, engine, fm and stats. Every entry is create = false by default, so this stack
-    plans no new store until one is switched on. A created store is EMPTY (revision 5, R5.2 Stage A): the master is
+    One entry per product store: cms, engine, fm and stats. The committed default CREATES all four (R5.2 Stage A, audit N2:
+    the audited tree is the applied tree); create = false removes one. A created store is EMPTY (revision 5): the master is
     db_master_username with an RDS-managed password; the product's own database is copied in later by the copy task
     (db-restore; stats: the stats stack). Sizes are fixed in main.tf (D1 = A2: db.t4g.small Multi-AZ, cache.t4g.small
     with one replica); stats gets no Valkey. admit = the product task SG key (cms, engine, fm) or "none"; null = the
@@ -137,10 +137,10 @@ variable "products" {
     deletion_protection = optional(bool, true)
   }))
   default = {
-    cms    = {}
-    engine = {}
-    fm     = {}
-    stats  = {}
+    cms    = { create = true }
+    engine = { create = true }
+    fm     = { create = true }
+    stats  = { create = true }
   }
 
   validation {

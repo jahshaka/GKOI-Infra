@@ -65,6 +65,13 @@ locals {
     local.compute.run_task_network_by_app[app],
     local.compute.run_task_network,
   ) }
+
+  # Audit M4 (revision 5): the psql host must equal the product's CURRENT home, the one envs/prod2/db-home.json names
+  # (the same switch compute, stats and db-restore read; var.db_home overrides it for the offline tests only). ops reads
+  # compute's APPLIED app_db, so a db-home.json change makes this plan REFUSE until compute is applied with it: the
+  # order compute → ops is forced, and ops can never keep pointing at the old host once ops is planned.
+  db_home       = var.db_home != null ? var.db_home : { for app in keys(var.apps) : app => jsondecode(file("${path.module}/../db-home.json"))[app] }
+  home_expected = { for app in keys(var.apps) : app => local.db_home[app] == "own" ? try(local.data.product_db[app].endpoint, "UNRESOLVED-product-db-${app}") : local.data.db_endpoint }
 }
 
 data "aws_ecr_image" "postgres" {
@@ -184,6 +191,13 @@ resource "aws_ecs_task_definition" "psql" {
   }
 
   tags = { Name = "gkoi-prod2-ops-psql-${each.key}", service = "ops-psql" }
+
+  lifecycle {
+    precondition {
+      condition     = local.app_db[each.key].host == local.home_expected[each.key]
+      error_message = "ops-psql-${each.key}: compute's applied host for ${each.key} is ${local.app_db[each.key].host}, but envs/prod2/db-home.json says ${local.db_home[each.key]} (${local.home_expected[each.key]}). Apply compute first; the order per part is db-restore -> compute -> stats -> ops (tools/README.md)."
+    }
+  }
 }
 
 # What prod-psql.sh needs to start a task (no secret in it). networks.<app> is that app's own run-task network

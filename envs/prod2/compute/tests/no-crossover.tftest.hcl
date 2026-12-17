@@ -104,6 +104,12 @@ override_data {
 
 # (1) Defaults: every app on the shared instance, the final env exactly today's, every task SG list = [shared, own].
 run "defaults_shared_env_and_two_sgs" {
+  # Revision 5 audit M3/M4: with no var.db_home, the homes come from envs/prod2/db-home.json (the ONE switch the copy
+  # task's DB_HOME, stats and ops also read), committed all shared.
+  assert {
+    condition     = var.db_home == null && jsonencode(local.db_home) == jsonencode({ cms = "shared", engine = "shared", fm = "shared" })
+    error_message = "the default homes are envs/prod2/db-home.json's, all shared: ${jsonencode(local.db_home)}"
+  }
   command = apply
   assert {
     condition = (

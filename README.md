@@ -435,12 +435,12 @@ aws secretsmanager put-secret-value --secret-id gkoi/prod2/engine/VAULT_MASTER_K
 (from a file you delete afterwards, never on a command line that lands in shell history). One value shared by two apps is
 ONE secret: the CMS's `GATEWAY_SHARED_SECRET` IS `engine/GATEWAY_SHARED_SECRET`, its `FILES_SHARED_SECRET` IS
 `fm/GATEWAY_SHARED_SECRET`. The engine's and the FM's `POSTGRES_PASSWORD` read their `POSTGRES_APP_PASSWORD` (their
-schemas require the admin pair, and the RDS master never reaches a task — it stays RDS-managed). Each product's Redis URL
-is ITS OWN Valkey (SPEC-PROD-NO-CROSSOVER-V1): the data stack's `gkoi/prod2/<p>/valkey` (key `url`) plus that product's
-database number — `engine/REDIS_URL` = `gkoi/prod2/engine/valkey` …`:6379/0`, `fm/REDIS_URL` = `gkoi/prod2/fm/valkey`
-…`:6379/1`, `cms/RATE_LIMIT_REDIS_URL` = `gkoi/prod2/cms/valkey` …`:6379/2` (`rediss://`, TLS). A Valkey auth-token
-rotation is per product: it changes only that product's URL secret. Until B8, the shared `gkoi/prod2/valkey` (the old
-node all three used before the switch) is the rollback target only. The engine edge reads the existing
+schemas require the admin pair, and the RDS master never reaches a task — it stays RDS-managed). The three Redis URLs are
+TODAY the data stack's shared Valkey (`gkoi/prod2/valkey`, key `url`) with a database number each — `engine/REDIS_URL`
+…`:6379/0`, `fm/REDIS_URL` …`:6379/1`, `cms/RATE_LIMIT_REDIS_URL` …`:6379/2` (`rediss://`, TLS) — so a shared-Valkey
+auth-token rotation updates all three. The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1) moves each one, in its switch
+part, to the product's OWN Valkey (`gkoi/prod2/<p>/valkey`, key `url`, plus the same database number); from then on a
+rotation is per product and the shared node is only the rollback target until B8. The engine edge reads the existing
 `gkoi/edge/live-origin` (the ALB's lock reads the same one).
 
 Per app: `cms` DB_PASSWORD, AUTH_ENCRYPTION_KEY, APP_API_SECRET, LABS_SUB_KEY, COMMERCE_PAYOUT_KEY, RATE_LIMIT_REDIS_URL,
@@ -463,7 +463,7 @@ servers were retired on 2026-11-17).
 Migrators run as ONE one-off task BEFORE the service update, never inside every task (the engine and FM migrators take no
 lock). Same image and env as the service, and that app's OWN network — compute's `run_task_network_by_app.<app>`
 (`cms-migrate` → `cms`, `engine-migrate` → `engine`, `fm-migrate` → `fm`): the shared tasks SG plus the app's product SG,
-without which the migrator cannot reach the app's own instance once `db_home.<app> = "own"` (SPEC-PROD-NO-CROSSOVER-V1):
+without which the migrator cannot reach the app's own instance once that app is switched to it (`envs/prod2/db-home.json`, SPEC-PROD-NO-CROSSOVER-V1):
 
 ```
 aws ecs run-task --cluster gkoi-prod2 --launch-type FARGATE --task-definition gkoi-prod2-engine-migrate \

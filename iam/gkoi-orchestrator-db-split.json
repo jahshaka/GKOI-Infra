@@ -2,10 +2,13 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ReadDbRestoreRunConfig",
+      "Sid": "ReadSplitRunConfigs",
       "Effect": "Allow",
       "Action": "ssm:GetParameter",
-      "Resource": "arn:aws:ssm:us-west-2:127214190346:parameter/gkoi/prod2/db-restore/run-config"
+      "Resource": [
+        "arn:aws:ssm:us-west-2:127214190346:parameter/gkoi/prod2/db-restore/run-config",
+        "arn:aws:ssm:us-west-2:127214190346:parameter/gkoi/prod2/stats/db-copy-run-config"
+      ]
     },
     {
       "Sid": "RunSplitTasksOnly",
@@ -15,7 +18,8 @@
         "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-copy-cms:*",
         "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-copy-engine:*",
         "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-db-copy-fm:*",
-        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-valkey-keys-engine:*"
+        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-valkey-keys-engine:*",
+        "arn:aws:ecs:us-west-2:127214190346:task-definition/gkoi-prod2-stats-db-copy:*"
       ],
       "Condition": {
         "ArnEquals": {
@@ -41,10 +45,13 @@
       "Resource": "arn:aws:ecs:us-west-2:127214190346:task/gkoi-prod2/*"
     },
     {
-      "Sid": "ReadDbRestoreLog",
+      "Sid": "ReadSplitLogs",
       "Effect": "Allow",
       "Action": "logs:GetLogEvents",
-      "Resource": "arn:aws:logs:us-west-2:127214190346:log-group:/gkoi/prod2/ecs/db-restore:log-stream:*"
+      "Resource": [
+        "arn:aws:logs:us-west-2:127214190346:log-group:/gkoi/prod2/ecs/db-restore:log-stream:*",
+        "arn:aws:logs:us-west-2:127214190346:log-group:/gkoi/prod2/ecs/stats-db-bootstrap:log-stream:copy/*"
+      ]
     }
   ]
 }

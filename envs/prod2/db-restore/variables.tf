@@ -61,3 +61,19 @@ variable "task_size" {
   })
   default = { cpu = 512, memory = 1024 }
 }
+
+variable "engine_redis_url_secret" {
+  description = "The secret holding the engine's REDIS_URL (with its db number), created by the compute stack. The key carry's OLD side (audit N9)."
+  type        = string
+  default     = "gkoi/prod2/engine/REDIS_URL"
+}
+
+variable "db_home" {
+  description = "null (default) = envs/prod2/db-home.json (the ONE switch, shared with compute, stats, ops and tools/gkoi-db-split). A map { cms, engine, fm } here is for the offline tests only."
+  type        = map(string)
+  default     = null
+  validation {
+    condition     = var.db_home == null ? true : (jsonencode(sort(keys(var.db_home))) == jsonencode(["cms", "engine", "fm"]) && alltrue([for v in values(var.db_home) : contains(["shared", "own"], v)]))
+    error_message = "db_home: null or exactly cms, engine, fm; each shared or own."
+  }
+}

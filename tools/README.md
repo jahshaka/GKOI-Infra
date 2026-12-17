@@ -6,7 +6,7 @@
 | `gkoi-release <repo> <tag> [--dry-run] …` | zip the tag from the local checkout → S3 → CodeBuild gate + build + push → `envs/prod2/releases/<repo>.json` |
 | `gkoi-infra-run <stack> plan\|apply\|destroy …` (destroy: `loadtest` only) | zip this repo → S3 → the `gkoi-infra-runner` CodeBuild project → stream its log |
 | `gkoi-db-dump <cms\|engine\|fm> [--check] [--no-upload]` | **RETIRED 2026-11-17 with the Lightsail servers (refuses to run without an explicit `GKOI_DB_DUMP_HOST`).** Was: read-only `pg_dump -Fc --no-owner --no-acl` inside the prod box's postgres container → here (0600, sha256) → `s3://gkoi-prod2-db-transit-127214190346/<app>/<stamp>/<db>.dump` |
-| `gkoi-db-split <trial\|copy\|settings\|verify\|reset\|reach> <cms\|engine\|fm\|stats> [--yes] [--dry-run] [--network bootstrap\|app] [--targets … --expect-open …]` · `gkoi-db-split keys engine <check\|copy-keys> [--yes]` | the no-crossover split's one-off tasks (SPEC-PROD-NO-CROSSOVER-V1 revision 5): `gkoi-prod2-db-copy-<p>` / `gkoi-prod2-stats-db-copy` (the product's own database, shared instance → its own, verified table by table) and `gkoi-prod2-valkey-keys-engine` (the two engine keys). Overrides MODE only (reach also REACH_TARGETS/EXPECT_OPEN); network from `networks[family]`; copy, reset and copy-keys need `--yes`; `--dry-run` prints the RunTask request; prints every log page and the phase times; exits with the container's code. Offline test: `tools/tests/db-split/run.sh` |
+| `gkoi-db-split <trial\|copy\|settings\|verify\|ready\|reset\|fence\|unfence\|reach> <cms\|engine\|fm\|stats> [--yes] [--freshness T] [--dry-run] [--network bootstrap\|app] [--targets … --expect-open …]` · `gkoi-db-split keys engine <check\|copy-keys> [--yes]` | the no-crossover split's one-off tasks (SPEC-PROD-NO-CROSSOVER-V1 revision 5): `gkoi-prod2-db-copy-<p>` / `gkoi-prod2-stats-db-copy` (the product's own database, shared instance → its own, verified table by table) and `gkoi-prod2-valkey-keys-engine` (the two engine keys). Overrides MODE only (+ reach's targets, ready's freshness); network from `networks[family]`; copy, reset, fence, unfence and copy-keys need `--yes`; refuses the write modes once a product is switched (`envs/prod2/db-home.json` and the applied run config); `--dry-run` prints the RunTask request; prints every log page, the phase times and the FRESHNESS token; exits with the container's code. Offline test: `tools/tests/db-split/run.sh` |
 | `gkoi-rehearsal [--only K,K] [--seconds N] [--parallel] [--config F] [--dry-run]` | the private go-live rehearsal: the one-off ECS task `gkoi-prod2-rehearsal-driver` (stack `rehearsal`) — every media region: session, 60 s RTMPS publish, live + LL-HLS via the origin and the engine, recording + thumbnails + MP4 in the scratch bucket; follows the log, exits with the driver's PASS/FAIL code |
 | `gkoi-origin-header check\|set\|stage\|push\|promote\|abort\|repair\|remove\|wait [--dry-run]` | the `X-Origin-Verify` origin header of the hand-managed CloudFront distributions www / cdn / labs and the secret `gkoi/prod2/edge/site-origin` behind it (edge-alb's site-origin lock — the root README has the order of the roll-out and of a rotation); never prints the value; refuses every step that would 403 the site. Offline test: `tools/tests/origin-header/run.sh` |
 | `gkoi-upgrade-page on [--message TEXT]\|off\|status [--dry-run]` | the "down for maintenance" switch of www + labs: writes the CloudFront KeyValueStore `gkoi-upgrade` (stack `upgrade-page`; its README has the morning step that attaches the function) — `on` keeps an existing start time, `off` clears it; one `update-keys` with If-Match. Offline test: `tools/tests/upgrade-page/run.sh` |
@@ -93,26 +93,39 @@ README). Offline test of the build step itself: `tools/tests/tf-run/run.sh` (fak
 ## Databases: the no-crossover split (`gkoi-db-split`, stack `envs/prod2/db-restore`)
 
 > **HISTORY.** The 2026-11 Lightsail → RDS move (P1–P4, done 2026-11-11) used `gkoi-db-dump` (RETIRED 2026-11-17 with
-> the Lightsail servers; it refuses its default hosts) and `gkoi-db-restore` + the `gkoi-prod2-db-restore-<app>` tasks.
-> Those tasks wrote to the SHARED instance as its master with `--drop-first`; revision 5 of SPEC-PROD-NO-CROSSOVER-V1
-> REMOVED them with `gkoi-db-restore` and `fetch.sh`. The transit bucket is kept (its removal is a separate decision).
+> the Lightsail servers; it refuses its default hosts) and the since-REMOVED `gkoi-db-restore` + `gkoi-prod2-db-restore-<app>`
+> tasks (they wrote to the SHARED instance as its master with `--drop-first`). The transit bucket is kept (its removal is
+> a separate decision).
 
-The split's method (R5.2): the product stores are created EMPTY; the copy task dumps ONE product's own database from
-the shared instance AS ITS APP ROLE (read-only sessions; the task holds no shared master) and restores it into the
-product's own instance as that instance's RDS-managed master (`restore.sh`: the role with the SAME password, the
-database with the OLD collation, `pg_restore` in one transaction, the ownership proof, the app's sign-in).
+The method (R5.2): the product stores are created EMPTY (data stack, `products.*.create = true`); the copy task dumps ONE
+product's own database from the shared instance AS ITS APP ROLE (read-only sessions; the task holds no shared master)
+and restores it into the product's own instance as that instance's RDS-managed master (`restore.sh`: the role with the
+SAME password, the database with the OLD collation, `pg_restore` WITH the grants in one transaction, the ownership proof,
+the app's sign-in). `envs/prod2/db-home.json` is the ONE switch: compute, stats (the app only — its bootstrap never leaves
+the shared instance), ops and the copy task's `DB_HOME` all read it.
+
+"Parked" is checked IN the database (the task sees every session of every role on the OLD database), which is stronger
+than an ECS task count: a forgotten psql, migrator or worker stops a copy too.
 
 ```
-tools/gkoi-db-split trial fm                # Stage B, site up: copy -> settings -> verify -> times -> reset
-tools/gkoi-db-split copy fm --yes           # Stage C, product PARKED (the task refuses otherwise, exit 9)
-tools/gkoi-db-split settings fm             # role / database settings + PUBLIC's CONNECT, OLD -> NEW
-tools/gkoi-db-split verify fm               # every table: exact count + checksum; sequences, settings, owners
-tools/gkoi-db-split reset fm --yes          # drop fm's database on ITS instance (refused while anyone is connected)
-tools/gkoi-db-split keys engine check       # C2: the two engine Valkey keys + DBSIZE, OLD vs NEW
-tools/gkoi-db-split keys engine copy-keys --yes
-tools/gkoi-db-split verify stats --dry-run  # print the RunTask request only
+tools/gkoi-db-split trial fm                     # Stage B, site up: copy -> settings -> verify -> times -> reset
+# Stage C, one part (C1: cms + fm + stats together; C2: the engine alone, nobody live):
+#   park the product (compute parked_services / stats app_parked; the maintenance page for C1), then:
+tools/gkoi-db-split copy fm --yes                # refused (exit 9) while ANY session is on the OLD db, or a write lands meanwhile
+tools/gkoi-db-split settings fm                  # role / database settings + PUBLIC's CONNECT, OLD -> NEW, attributes compared
+tools/gkoi-db-split verify fm                    # every table: exact count + checksum; sequences, LOs, grants, owners -> FRESHNESS T
+tools/gkoi-db-split keys engine copy-keys --yes  # C2 only (then write gkoi/prod2/engine/REDIS_URL = the engine store's url + /0)
+tools/gkoi-db-split ready fm --freshness T       # THE GATE: still equal, no write since that verify, no session on OLD or NEW
+#   flip fm to "own" in envs/prod2/db-home.json, then apply IN THIS ORDER:
+#     db-restore  (the copy task's DB_HOME = own: copy / trial / settings / ready / reset are refused from now on)
+#     compute     (still parked: the app's host = its own instance)
+#     stats       (C1: the stats app's URL)
+#     ops         (its plan REFUSES until compute is applied with the flip: the psql host = the new home; output homes)
+#   unpark, run the part's checks, then:
+tools/gkoi-db-split fence fm --yes               # the OLD database refuses the app role; a straggler fails loudly
+tools/gkoi-db-split unfence fm --yes             # the rollback of fence (with db-home.json flipped back + the same applies)
 ```
 
 Exit codes are the task's (`envs/prod2/db-restore/scripts/copy.sh`, `valkey-keys.sh` list them). The policy the
-orchestrator needs (`iam/gkoi-orchestrator-db-split.json`, and `…-stats-bootstrap.json` for stats) is attached for the
-build + switch only (`iam/README.md`).
+orchestrator needs is `iam/gkoi-orchestrator-db-split.json` only (stats included), attached for the build + switch only
+(`iam/README.md`).

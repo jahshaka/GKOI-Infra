@@ -171,8 +171,12 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
 locals {
   # product -> its app in var.apps (the database, role and password secret it carries).
   split_products = ["cms", "engine", "fm"]
-  copy_products  = toset([for p in local.split_products : p if contains(keys(local.data.product_db), p)])
-  keys_on        = contains(keys(local.data.product_valkey), "engine")
+  # Where each product's database lives NOW: envs/prod2/db-home.json, the same switch compute, stats and ops read (var.db_home
+  # overrides it for the offline tests only). It reaches each copy task as DB_HOME and the run-config as homes; with "own"
+  # the task refuses copy / trial / settings / ready / reset (audit M3): after the switch only verify, reach, fence, unfence.
+  db_home       = var.db_home != null ? var.db_home : { for p in local.split_products : p => jsondecode(file("${path.module}/../db-home.json"))[p] }
+  copy_products = toset([for p in local.split_products : p if contains(keys(local.data.product_db), p)])
+  keys_on       = contains(keys(local.data.product_valkey), "engine")
 
   product_db     = local.data.product_db
   product_valkey = local.data.product_valkey
@@ -204,9 +208,11 @@ locals {
     data.aws_secretsmanager_secret.split_app_pw[p].arn,
   ]) }
   # The key carry: the OLD shared Valkey URL secret and the engine's own; nothing else.
-  keys_secret_arns = local.keys_on ? [local.data.valkey_secret_arn, local.product_valkey["engine"].secret_arn] : []
+  keys_secret_arns = local.keys_on ? [data.aws_secretsmanager_secret.engine_redis_url[0].arn, local.product_valkey["engine"].secret_arn] : []
 
-  copy_command = join("\n", [file("${path.module}/scripts/restore.sh"), file("${path.module}/scripts/copy.sh")])
+  # restore.sh (the library) + copy.sh, WITHOUT their comment lines: an ECS task definition may not exceed 64 KiB, and
+  # the scripts with their comments are ~62 KB as JSON (the SQL inside holds no line that starts with "#").
+  copy_command = join("\n", [for l in split("\n", join("\n", [file("${path.module}/scripts/restore.sh"), file("${path.module}/scripts/copy.sh")])) : l if !startswith(trimspace(l), "#")])
 }
 
 # The app password secrets' full ARNs (an ECS valueFrom needs the full ARN; var.apps holds names). Read only for the
@@ -214,6 +220,14 @@ locals {
 data "aws_secretsmanager_secret" "split_app_pw" {
   for_each = local.copy_products
   name     = var.apps[each.key].pw_secret
+}
+
+# The URL the ENGINE itself uses today (gkoi/prod2/engine/REDIS_URL, written by the orchestrator; it carries the db
+# number, "/0"): the key carry's OLD side reads the same URL, so the db number is never assumed (audit N9). Once C2
+# writes the new store's URL there, OLD = NEW and copy-keys refuses.
+data "aws_secretsmanager_secret" "engine_redis_url" {
+  count = local.keys_on ? 1 : 0
+  name  = var.engine_redis_url_secret
 }
 
 resource "aws_iam_role" "split_exec" {
@@ -262,6 +276,7 @@ resource "aws_ecs_task_definition" "copy" {
     command    = [local.copy_command]
     environment = [for k, v in {
       PRODUCT    = each.key
+      DB_HOME    = local.db_home[each.key]
       DB_NAME    = var.apps[each.key].db
       DB_ROLE    = var.apps[each.key].role
       PGHOST_OLD = local.data.db_endpoint
@@ -311,6 +326,10 @@ resource "aws_ecs_task_definition" "copy" {
       condition     = lower(local.product_db[each.key].endpoint) != lower(local.data.db_endpoint)
       error_message = "db-copy-${each.key}: the NEW endpoint is the OLD shared instance's; refusing."
     }
+    precondition {
+      condition     = contains(["shared", "own"], local.db_home[each.key])
+      error_message = "db-copy-${each.key}: envs/prod2/db-home.json must say \"shared\" or \"own\" for ${each.key}."
+    }
   }
 }
 
@@ -359,7 +378,7 @@ resource "aws_ecs_task_definition" "keys" {
     command     = [file("${path.module}/scripts/valkey-keys.sh")]
     environment = [{ name = "PRODUCT", value = "engine" }]
     secrets = [
-      { name = "OLD_URL", valueFrom = "${local.data.valkey_secret_arn}:url::" },
+      { name = "OLD_URL", valueFrom = data.aws_secretsmanager_secret.engine_redis_url[0].arn },
       { name = "NEW_URL", valueFrom = "${local.product_valkey["engine"].secret_arn}:url::" },
     ]
     logConfiguration = {
@@ -400,6 +419,7 @@ resource "aws_ssm_parameter" "run_config" {
     cluster       = var.cluster_name
     log_group     = aws_cloudwatch_log_group.restore.name
     copy_families = { for k, t in aws_ecs_task_definition.copy : k => t.family }
+    homes         = local.db_home
     keys_families = { for t in aws_ecs_task_definition.keys : "engine" => t.family }
     networks = merge(
       { for k, t in aws_ecs_task_definition.copy : t.family => local.split_network[k] },

@@ -4,26 +4,35 @@
 # print its log and its phase times.
 #
 #   gkoi-db-split trial    <product>            copy -> settings -> verify -> times -> reset, site UP (Stage B)
-#   gkoi-db-split copy     <product> --yes      the switch's copy (refused by the task unless the product is parked)
-#   gkoi-db-split settings <product>            role / database settings, OLD -> NEW, then compared
-#   gkoi-db-split verify   <product>            every table's count + checksum, sequences, settings, owners: OLD vs NEW
+#   gkoi-db-split copy     <product> --yes      the switch's copy (the task refuses unless NO session is on the OLD db)
+#   gkoi-db-split settings <product>            role / database settings, OLD -> NEW, then compared (attributes too)
+#   gkoi-db-split verify   <product>            tables, sequences, large objects, grants, settings, owners: OLD vs NEW;
+#                                               prints FRESHNESS <token>
+#   gkoi-db-split ready    <product> --freshness <token>   THE SWITCH GATE: still equal, no write since that verify,
+#                                               no session on OLD or NEW. Flip envs/prod2/db-home.json only after it.
 #   gkoi-db-split reset    <product> --yes      drop the product's database on its NEW instance (never the shared one)
+#   gkoi-db-split fence    <product> --yes      after the switch + its checks: the OLD database refuses the app role
+#   gkoi-db-split unfence  <product> --yes      undo fence (a rollback)
 #   gkoi-db-split reach    <product> --targets "h:p ..." --expect-open "h:p ..." [--network bootstrap|app]   (V2)
 #   gkoi-db-split keys engine check             the two engine Valkey keys + DBSIZE, OLD vs NEW (read-only)
 #   gkoi-db-split keys engine copy-keys --yes   carry the two keys OLD -> NEW (never a flush)
 #
 #   <product>   cms | engine | fm (db-restore's copy tasks) · stats (the stats stack's copy task)
-#   --yes       required by copy, reset and keys copy-keys outside a trial (they write to the NEW store)
+#   --yes       required by copy, reset, fence, unfence and keys copy-keys
 #   --dry-run   print the RunTask request (read from the run config) and start nothing
 #   --network   stats only: the run-config network, bootstrap (default) or app (reach only: V2 under the app's SG)
 #   --targets / --expect-open   reach only, both required (--expect-open "" = every target must be BLOCKED)
 #
+# The SWITCHED fact (audit M3): the product's home is read twice — envs/prod2/db-home.json in this checkout (what is
+# about to be applied) and the run config's homes / home (what the copy task's DB_HOME says as applied). trial, copy,
+# settings, ready and reset run only when BOTH say "shared"; fence only when both say "own"; verify, reach, unfence and
+# keys in either. When the two disagree (db-restore not re-applied after a flip) every write mode is refused. The task
+# repeats the same refusal from its own DB_HOME (exit 15). "Parked" is the task's IN-DATABASE check (no session of any
+# role on the OLD database), stronger than an ECS task count (audit S7).
 # The task's hosts, secrets and database names are its task definition's own: the run overrides MODE (and, for reach,
-# REACH_TARGETS / EXPECT_OPEN) and nothing else — never a host, never a secret. The task itself refuses a copy while
-# the product's app role holds a session on the OLD database (not parked) and a reset while anyone is connected to the
-# NEW database; it never writes to the shared instance (see envs/prod2/db-restore/scripts/copy.sh).
-# Reads the run config from SSM: /gkoi/prod2/db-restore/run-config (copy_families / keys_families, networks.<family>)
-# or, for stats, /gkoi/prod2/stats/db-copy-run-config (family, networks.<bootstrap|app>).
+# REACH_TARGETS / EXPECT_OPEN; for ready, READY_FRESHNESS) and nothing else — never a host, never a secret.
+# Reads the run config from SSM: /gkoi/prod2/db-restore/run-config (copy_families / keys_families / homes,
+# networks.<family>) or, for stats, /gkoi/prod2/stats/db-copy-run-config (family, home, networks.<bootstrap|app>).
 # Exit: the task container's exit code (copy.sh / valkey-keys.sh list them), 1 on a tool error, 2 on usage.
 # The task's log carries no secret; it is printed as is.
 set -euo pipefail
@@ -32,7 +41,7 @@ GKOI_TOOL=gkoi-db-split
 # shellcheck source=lib/gkoi-tools.sh disable=SC1091 # resolved at run time from the script folder
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 2 ] || usage
 CMD="$1" PRODUCT="$2"; shift 2
 KEYS_MODE=""
@@ -40,7 +49,7 @@ if [ "$CMD" = keys ]; then
   [ $# -ge 1 ] || die "keys needs a mode: check | copy-keys"
   KEYS_MODE="$1"; shift
 fi
-YES=0 DRY=0 NETWORK="" TARGETS="" EXPECT="" HAVE_TARGETS=0 HAVE_EXPECT=0
+YES=0 DRY=0 NETWORK="" TARGETS="" EXPECT="" HAVE_TARGETS=0 HAVE_EXPECT=0 FRESH=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --yes) YES=1; shift ;;
@@ -48,18 +57,19 @@ while [ $# -gt 0 ]; do
     --network) [ $# -ge 2 ] || die "--network needs a value"; NETWORK="$2"; shift 2 ;;
     --targets) [ $# -ge 2 ] || die "--targets needs a value"; TARGETS="$2"; HAVE_TARGETS=1; shift 2 ;;
     --expect-open) [ $# -ge 2 ] || die "--expect-open needs a value"; EXPECT="$2"; HAVE_EXPECT=1; shift 2 ;;
+    --freshness) [ $# -ge 2 ] || die "--freshness needs a value"; FRESH="$2"; shift 2 ;;
     -h|--help) usage ;;
     *) die "unknown argument $1" ;;
   esac
 done
 
 case "$CMD" in
-  trial|copy|settings|verify|reset|reach) KIND=copy MODE="$CMD" ;;
+  trial|copy|settings|verify|ready|reset|fence|unfence|reach) KIND=copy MODE="$CMD" ;;
   keys)
     KIND=keys
     case "$KEYS_MODE" in check|copy-keys) MODE="$KEYS_MODE" ;; *) die "unknown keys mode '$KEYS_MODE' (check | copy-keys)" ;; esac
     ;;
-  *) die "unknown mode '$CMD' (trial | copy | settings | verify | reset | reach | keys)" ;;
+  *) die "unknown mode '$CMD' (trial | copy | settings | verify | ready | reset | fence | unfence | reach | keys)" ;;
 esac
 case "$PRODUCT" in
   cms|engine|fm|stats) ;;
@@ -67,7 +77,7 @@ case "$PRODUCT" in
 esac
 [ "$KIND" != keys ] || [ "$PRODUCT" = engine ] || die "keys is for the engine only (the other products' Valkey starts empty)"
 case "$MODE" in
-  copy|reset|copy-keys) [ "$YES" = 1 ] || die "$MODE writes to the NEW $PRODUCT store: add --yes to run it (a trial needs none)" ;;
+  copy|reset|fence|unfence|copy-keys) [ "$YES" = 1 ] || die "$MODE changes a $PRODUCT store: add --yes to run it (a trial needs none)" ;;
 esac
 if [ -n "$NETWORK" ]; then
   [ "$PRODUCT" = stats ] || die "--network is for stats only (db-restore's tasks use networks.<family>)"
@@ -91,6 +101,17 @@ if [ "$MODE" = reach ]; then
 else
   if [ "$HAVE_TARGETS" = 1 ] || [ "$HAVE_EXPECT" = 1 ]; then die "--targets / --expect-open are for reach only"; fi
 fi
+if [ "$MODE" = ready ]; then
+  [[ "$FRESH" =~ ^ins=[0-9]+,upd=[0-9]+,del=[0-9]+,sha=[0-9a-f]{16}$ ]] \
+    || die "ready needs --freshness <the token a verify printed: ins=…,upd=…,del=…,sha=<16 hex>>"
+else
+  [ -z "$FRESH" ] || die "--freshness is for ready only"
+fi
+
+# The home in THIS checkout (what is about to be applied). GKOI_DB_HOME_FILE: the offline test's stand-in only.
+HOME_FILE="${GKOI_DB_HOME_FILE:-$GKOI_INFRA/envs/prod2/db-home.json}"
+FILE_HOME="$(jq -r --arg p "$PRODUCT" '.[$p] // empty' "$HOME_FILE" 2>/dev/null)" || true
+case "$FILE_HOME" in shared|own) ;; *) die "cannot read $PRODUCT's home from $HOME_FILE (shared | own)" ;; esac
 
 GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/gkoi-db-split.XXXXXX")"
 trap 'rm -rf "$GKOI_WORK"' EXIT
@@ -128,15 +149,35 @@ jq -e '(.subnets | type == "array" and length > 0) and (.securityGroups | type =
 CLUSTER="$(jq -r '.cluster // empty' <<<"$cfg")" GROUP="$(jq -r '.log_group // empty' <<<"$cfg")"
 if [ -z "$CLUSTER" ] || [ -z "$GROUP" ]; then die "the run config $PARAM lacks its cluster / log_group"; fi
 
-# The only override: MODE (+ the reach inputs). Built from a fixed name list, so no other variable can be sent.
+# The home as APPLIED (the copy task's DB_HOME). Both homes must agree for a write; the mode decides which one.
+if [ "$PRODUCT" = stats ]; then APPLIED_HOME="$(jq -r '.home // empty' <<<"$cfg")"
+else APPLIED_HOME="$(jq -r --arg p "$PRODUCT" '.homes[$p] // empty' <<<"$cfg")"; fi
+case "$APPLIED_HOME" in shared|own) ;; *) die "the run config $PARAM has no home for $PRODUCT (apply its stack with this build)" ;; esac
+if [ "$KIND" = copy ]; then
+  case "$MODE" in
+    trial|copy|settings|ready|reset)
+      [ "$FILE_HOME" = shared ] && [ "$APPLIED_HOME" = shared ] \
+        || die "$MODE: $PRODUCT is switched or switching (db-home.json: $FILE_HOME, applied: $APPLIED_HOME): only verify, reach, fence and unfence run now" ;;
+    fence)
+      [ "$FILE_HOME" = own ] && [ "$APPLIED_HOME" = own ] \
+        || die "fence: $PRODUCT is not switched (db-home.json: $FILE_HOME, applied: $APPLIED_HOME): fencing would cut the live product off" ;;
+    *) [ "$FILE_HOME" = "$APPLIED_HOME" ] || say "WARNING: db-home.json says $FILE_HOME but the applied task says $APPLIED_HOME: apply db-restore / stats with this checkout" ;;
+  esac
+fi
+
+# The only override: MODE (+ the reach inputs; + READY_FRESHNESS for ready). Built from a fixed name list, so no other
+# variable can be sent.
 jq -n --arg cluster "$CLUSTER" --argjson net "$NET" --arg fam "$FAMILY" --arg c "$KIND" --arg mode "$MODE" \
-      --arg reach "$([ "$MODE" = reach ] && echo 1 || echo 0)" --arg targets "$TARGETS" --arg expect "$EXPECT" '
+      --arg reach "$([ "$MODE" = reach ] && echo 1 || echo 0)" --arg targets "$TARGETS" --arg expect "$EXPECT" \
+      --arg fresh "$FRESH" '
   def e($n; $v): {name: $n, value: $v};
   { cluster: $cluster, taskDefinition: $fam, launchType: "FARGATE", platformVersion: "LATEST", count: 1,
     startedBy: "gkoi-db-split",
     networkConfiguration: { awsvpcConfiguration: { subnets: $net.subnets, securityGroups: $net.securityGroups, assignPublicIp: "DISABLED" } },
     overrides: { containerOverrides: [
-      { name: $c, environment: ([e("MODE"; $mode)] + (if $reach == "1" then [e("REACH_TARGETS"; $targets), e("EXPECT_OPEN"; $expect)] else [] end)) } ] } }' \
+      { name: $c, environment: ([e("MODE"; $mode)]
+          + (if $reach == "1" then [e("REACH_TARGETS"; $targets), e("EXPECT_OPEN"; $expect)] else [] end)
+          + (if $mode == "ready" then [e("READY_FRESHNESS"; $fresh)] else [] end)) } ] } }' \
   > "$GKOI_WORK/run-task.json"
 
 if [ "$DRY" = 1 ]; then
@@ -185,6 +226,7 @@ done
 if [ -s "$GKOI_WORK/log.txt" ]; then cat "$GKOI_WORK/log.txt"; else say "(no log stream: the container did not start)"; fi
 say "--- times: task wall clock $((t_end - t_start))s (start + run + stop)"
 grep -E 'TIMES|TIME ' "$GKOI_WORK/log.txt" | sed 's/^/  /' || say "  (no TIME lines in the log)"
+if grep -q 'FRESHNESS ' "$GKOI_WORK/log.txt"; then say "--- freshness (give it to: gkoi-db-split ready $PRODUCT --freshness <token>): $(sed -n 's/.*FRESHNESS //p' "$GKOI_WORK/log.txt" | tail -1)"; fi
 rc="$(jq -r --arg c "$KIND" '.tasks[0].containers[] | select(.name == $c) | .exitCode // empty' <<<"$d")"
 if [ "$rc" = 0 ]; then say "OK: $MODE ($PRODUCT) exit 0"; exit 0; fi
 say "ERROR: $MODE ($PRODUCT) did not succeed ($KIND exit ${rc:-none})" >&2

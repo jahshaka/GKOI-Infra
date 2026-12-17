@@ -59,7 +59,7 @@ nothing reads it; destroy it after the window).
 
 The driver signs as `cmsUserId = rehearsal-p2-driver` (`canStream: true`; variable `cms_user_id`). The engine
 JIT-creates its account row on first sight — in the **rehearsal copy** of the engine database restored into RDS on
-2026-11-11, which the window's own restore (`gkoi-db-restore engine … --drop-first`) replaces. Why a new identity and not
+2026-11-11, which the window's own restore (the since-removed `gkoi-db-restore`) replaced. Why a new identity and not
 a real user from the copy: the CMS's user ids are numeric, so this id can never be a real account's (the variable
 refuses an all-digit value); nothing of a real user changes (no device, session or recording appears in anyone's
 studio); the engine stores no person data for it (the gateway row is an id + entitlements). The CMS database is not
