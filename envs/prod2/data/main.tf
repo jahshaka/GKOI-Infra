@@ -65,6 +65,9 @@ resource "aws_db_parameter_group" "pg16" {
   parameter {
     name  = "rds.force_ssl"
     value = "1"
+    # 2026-12-17: recorded in state as pending-reboot (how it was first applied); named here so a data apply (the
+    # no-crossover stores) shows NO change on the shared instance's parameter group. Same value either way.
+    apply_method = "pending-reboot"
   }
   parameter {
     name  = "log_min_duration_statement"
@@ -79,8 +82,9 @@ resource "aws_db_parameter_group" "pg16" {
     value = "10240" # kB: log temp files over 10 MB
   }
   parameter {
-    name  = "log_autovacuum_min_duration"
-    value = "10000"
+    name         = "log_autovacuum_min_duration"
+    value        = "10000"
+    apply_method = "pending-reboot" # as recorded in state (see rds.force_ssl above)
   }
   parameter {
     name  = "log_connections"
