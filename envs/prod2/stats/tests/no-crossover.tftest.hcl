@@ -7,6 +7,12 @@
 # The remote states are mocked with the B1 / B2 output shapes. The data state starts as TODAY (no product_db output at
 # all); runs override it with product_db = { fm } (B2 applied, no stats store) and with product_db.stats.
 
+# The offline runs mean "today's home" unless a run names another one: the default (null) reads envs/prod2/db-home.json,
+# which is flipped to own at the switch, and these mocked states carry no product store for it.
+variables {
+  db_home = "shared"
+}
+
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }

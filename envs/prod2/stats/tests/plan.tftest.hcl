@@ -12,6 +12,12 @@
 #   - THE ADMIN HOST: open access for now (operator 2026-11-30) — no source_ip condition, the app's sign-in only.
 #   - statd.json / the app's env as the kit (statd 0.5.0 / app 0.4.0) needs them; no secret value anywhere.
 
+# The offline runs mean "today's home" unless a run names another one: the default (null) reads envs/prod2/db-home.json,
+# which is flipped to own at the switch, and these mocked states carry no product store for it.
+variables {
+  db_home = "shared"
+}
+
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
