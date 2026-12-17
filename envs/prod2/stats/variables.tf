@@ -34,7 +34,7 @@ variable "parked" {
 variable "app_parked" {
   description = "true = ONLY the stats app at 0 tasks; statd keeps running, takes intake and buffers it to its EFS until the app is back (README, what breaks: up to 1 GiB matchd / 256 MiB page / 256 MiB GKOI Live). An operating control, kept after the no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6, X2). parked = true still holds both at 0."
   type        = bool
-  default     = true # C1 of the database split (2026-12-17): parked for the copy; back to false at the unpark
+  default     = false
 }
 
 # -----------------------------------------------------------------------------------------------------------------

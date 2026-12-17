@@ -389,7 +389,7 @@ variable "parked_services" {
     false = []).
   EOT
   type        = set(string)
-  default     = ["cms", "fm-api", "fm-worker", "fm-web"] # C1 of the database split (2026-12-17): parked for the copy; back to [] at the unpark
+  default     = []
   validation {
     condition     = alltrue([for s in var.parked_services : contains(["cms", "engine-api", "engine-worker", "fm-api", "fm-worker", "fm-web"], s)])
     error_message = "parked_services names services: cms, engine-api, engine-worker, fm-api, fm-worker, fm-web."

@@ -1,7 +1,7 @@
 {
   "_comment": "SPEC-PROD-NO-CROSSOVER-V1 R5.2: the ONE switch of where each product's database lives (shared = the old gkoi-prod2-pg, own = gkoi-prod2-pg-<product>). Read by compute (app hosts), stats (app host), ops (psql host check), db-restore (the copy task's DB_HOME) and tools/gkoi-db-split. Flip a product to own only after `gkoi-db-split ready <product>` passed; then apply db-restore (locks the copy task: DB_HOME), compute, stats, ops in that order (tools/README.md). Deleted by B8 with the shared instance.",
-  "cms": "shared",
+  "cms": "own",
   "engine": "shared",
-  "fm": "shared",
-  "stats": "shared"
+  "fm": "own",
+  "stats": "own"
 }
