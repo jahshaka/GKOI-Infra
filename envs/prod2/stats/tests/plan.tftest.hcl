@@ -355,8 +355,9 @@ run "full_parked" {
 run "unparked" {
   command = apply
   variables {
-    stage  = "full"
-    parked = false
+    stage      = "full"
+    parked     = false
+    app_parked = false
   }
   assert {
     condition     = output.services.statd.running && output.services["stats-app"].running

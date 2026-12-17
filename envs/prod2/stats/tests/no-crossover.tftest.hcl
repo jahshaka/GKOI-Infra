@@ -156,6 +156,9 @@ override_data {
 # ---------------------------------------------------------------------------------------------------------------
 run "defaults_today" {
   command = apply
+  variables {
+    app_parked = false # the default is true only inside a switch window (C1 park)
+  }
 
   assert {
     condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify"
