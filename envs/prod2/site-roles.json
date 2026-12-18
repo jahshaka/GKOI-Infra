@@ -3,7 +3,7 @@
   "door": true,
   "api_paths": true,
   "split": true,
-  "frontend_role": "all",
+  "frontend_role": "frontend",
   "worker": { "min": 2, "max": 2 },
-  "cms_size": { "cpu": 1024, "memory": 2048 }
+  "cms_size": { "cpu": 2048, "memory": 4096 }
 }
