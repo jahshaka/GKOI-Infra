@@ -1,6 +1,6 @@
 {
   "_comment": "THE SITE ROLES' SWITCHES (GKOIBuilder SPEC-SITE-ROLES-V1 §6; docs/runbooks/SITE-ROLES-PROD-SWITCH.md) — the ONE place a step of the switch is made: edit, commit, plan, apply. Read by edge-alb (door, api_paths) and compute (split, frontend_role, worker, cms_size) with jsondecode(file()); a stack variable of the same meaning set explicitly still wins (the offline tests pin their own values and never read this file's content). Current state: step A1 done (2026-12-18 10:56Z).",
-  "door": false,
+  "door": true,
   "api_paths": false,
   "split": false,
   "frontend_role": "all",
