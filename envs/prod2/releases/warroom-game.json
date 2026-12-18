@@ -1,14 +1,14 @@
 {
-  "built_at": "2026-12-17T10:50:29Z",
-  "codebuild_build_id": "gkoi-build-warroom-game:2a8aceba-5a6a-45de-a693-11c87167dea2",
-  "commit": "3f4c51b248a83887f87898a12af418032ee7fae3",
+  "built_at": "2026-12-18T13:03:54Z",
+  "codebuild_build_id": "gkoi-build-warroom-game:417e932d-b346-4bbb-9dc6-5bd729188211",
+  "commit": "4118e55e0bbe376a45f2a4d06e76273dd3cb4d4b",
   "images": {
     "warroom-game": {
-      "digest": "sha256:fd32f7273025796507aa8e96836f5f23309f2b7495aa4989f6972fd04a994cc2",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/warroom-game@sha256:fd32f7273025796507aa8e96836f5f23309f2b7495aa4989f6972fd04a994cc2"
+      "digest": "sha256:2d4d22682b8b928cba5fd588391e17a773110ecdff832b1a887deb380a8840cd",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/warroom-game@sha256:2d4d22682b8b928cba5fd588391e17a773110ecdff832b1a887deb380a8840cd"
     }
   },
   "repo": "warroom-game",
-  "source_sha256": "20c1dd53667227ea04de12288e1e7069d35dadf9a2a5f97e3427f4a79905d5cc",
-  "tag": "2.0.3.0-h1"
+  "source_sha256": "d2ea91327cd29bb5d647bc13d708aaa433cfe37d499577f708c01ce54a75765b",
+  "tag": "2.0.3.1-h1"
 }
