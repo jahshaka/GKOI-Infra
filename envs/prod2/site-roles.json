@@ -4,6 +4,6 @@
   "api_paths": true,
   "split": true,
   "frontend_role": "all",
-  "worker": { "min": 1, "max": 1 },
+  "worker": { "min": 2, "max": 2 },
   "cms_size": { "cpu": 1024, "memory": 2048 }
 }
