@@ -192,8 +192,8 @@ module "cms" {
   cluster_arn  = aws_ecs_cluster.this.arn
   cluster_name = aws_ecs_cluster.this.name
 
-  cpu    = var.sizes["cms"].cpu
-  memory = var.sizes["cms"].memory
+  cpu    = local.cms_size.cpu
+  memory = local.cms_size.memory
 
   # Today's three containers while cms_frontend_role = "all"; the FRONT END's at STEP D (cms-roles.tf).
   container_definitions = local.cms_frontend_containers_json

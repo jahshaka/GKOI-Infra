@@ -141,8 +141,22 @@ override_resource {
 }
 
 # The internal ALB exists (its default); everything else at the stack's defaults.
+# The site roles' mocks (2026-12-18): the api target group's ARN and the door secret's value, so a run with
+# site_roles_door = true is a real test in every file (a mock ARN would otherwise be refused, an empty value too).
+override_resource {
+  target = aws_lb_target_group.svc["cms-api"]
+  values = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/gkoi-p2-cms-api/0000000000000000" }
+}
+override_data {
+  target = data.aws_secretsmanager_secret_version.site_roles_door
+  values = { secret_string = "door0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab" }
+}
+
 variables {
   create_engine_internal_alb = true
+  # The site roles' switches, pinned (never envs/prod2/site-roles.json's current step): off unless a run turns one on.
+  site_roles_door      = false
+  site_roles_api_paths = false
 }
 
 # Flag off (the default): NOTHING new, and what exists is today's.

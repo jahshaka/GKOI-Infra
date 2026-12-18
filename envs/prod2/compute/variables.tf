@@ -68,13 +68,12 @@ variable "wait_for_steady_state" {
 # =================================================================================================================
 
 variable "sizes" {
-  description = "Fargate task size per task family (cpu units / MiB)."
+  description = "Fargate task size per task family (cpu units / MiB). NOT the cms service's: that is envs/prod2/site-roles.json cms_size (var.cms_size in tests)."
   type = map(object({
     cpu    = number
     memory = number
   }))
   default = {
-    cms            = { cpu = 1024, memory = 2048 } # the FRONT END once cms_frontend_role = "frontend": 2048 / 4096 then (STEP D, the same commit — the preflight refuses less than 4096)
     cms-api        = { cpu = 2048, memory = 4096 } # SPEC-SITE-ROLES-V1 (operator 2026-12-18: 2 vCPU / 4 GB each; 4 GiB also gives V8 the full young generation — cms-roles.tf "MEMORY")
     cms-worker     = { cpu = 2048, memory = 4096 } # the same (ffmpeg encodes run here)
     engine-api     = { cpu = 512, memory = 1024 }  # 2026-11-18: was 1024 / 2048; 7-day max CPU 26.9 %, memory 6.9 % (transport audit §4.8-C)
@@ -85,6 +84,10 @@ variable "sizes" {
     cms-migrate    = { cpu = 512, memory = 1024 }
     engine-migrate = { cpu = 512, memory = 1024 }
     fm-migrate     = { cpu = 256, memory = 512 }
+  }
+  validation {
+    condition     = !contains(keys(var.sizes), "cms")
+    error_message = "sizes: the cms service's size is envs/prod2/site-roles.json cms_size (var.cms_size), not sizes[\"cms\"]."
   }
 }
 
@@ -104,7 +107,7 @@ variable "engine_worker_ephemeral_gib" {
 }
 
 variable "worker_capacity" {
-  description = "min/max of the services WITHOUT a target group. The load-balanced ones read theirs from edge-alb's outputs (raise them there)."
+  description = "min/max of the services WITHOUT a target group. The load-balanced ones read theirs from edge-alb's outputs (raise them there). NOT cms-worker's: that is envs/prod2/site-roles.json worker (var.cms_worker_capacity in tests)."
   type = map(object({
     min = number
     max = number
@@ -112,11 +115,10 @@ variable "worker_capacity" {
   default = {
     engine-worker = { min = 1, max = 1 }
     fm-worker     = { min = 1, max = 1 }
-    # The site's worker (SPEC-SITE-ROLES-V1): max 1 by design — only the timers-lock holder works, so a second task would
-    # only idle as a standby (and CPU target tracking would add one exactly when the leader is busy). A warm standby
-    # (failover in ~2 s instead of an ECS replacement) is min = max = 2: safe, the lock decides — the runbook sets it for
-    # the leader hand-over (step D0) and back to 1 / 1 at step E.
-    cms-worker = { min = 1, max = 1 }
+  }
+  validation {
+    condition     = !contains(keys(var.worker_capacity), "cms-worker")
+    error_message = "worker_capacity: cms-worker's is envs/prod2/site-roles.json worker (var.cms_worker_capacity), not worker_capacity[\"cms-worker\"]."
   }
 }
 
@@ -517,7 +519,7 @@ variable "cms_split" {
     (ECS cannot register a service in a target group no listener rule uses). Undo: false (deletes the two services).
   EOT
   type        = bool
-  default     = false
+  default     = null # null = envs/prod2/site-roles.json `split` decides
 }
 
 variable "cms_frontend_role" {
@@ -529,9 +531,9 @@ variable "cms_frontend_role" {
     and leads beside the worker (the lock decides).
   EOT
   type        = string
-  default     = "all"
+  default     = null # null = envs/prod2/site-roles.json `frontend_role` decides
   validation {
-    condition     = contains(["all", "frontend"], var.cms_frontend_role)
+    condition     = contains(["all", "frontend"], coalesce(var.cms_frontend_role, "all")) # null = the file (checked in the preflight)
     error_message = "cms_frontend_role: all or frontend."
   }
 }
@@ -560,4 +562,22 @@ variable "site_release_path" {
   description = "TEST SEAM: the site's release file the per-role pins are read from (null = envs/prod2/releases/aisolver-www.json). The offline tests point it at a fixture; never set it for a plan."
   type        = string
   default     = null
+}
+
+variable "cms_size" {
+  description = "The cms service's (the FRONT END's from step D) task size. null = envs/prod2/site-roles.json `cms_size` (2048 / 4096 from step D: the preflight refuses less than 4096 for the front end). Set only in tests."
+  type = object({
+    cpu    = number
+    memory = number
+  })
+  default = null
+}
+
+variable "cms_worker_capacity" {
+  description = "cms-worker's min / max. null = envs/prod2/site-roles.json `worker`: 1 / 1 by design (only the timers-lock holder works; a second task idles as a standby, and CPU target tracking would add one exactly when the leader is busy); 2 / 2 = a warm standby — the runbook's step D0, back to 1 / 1 at E. Set only in tests."
+  type = object({
+    min = number
+    max = number
+  })
+  default = null
 }

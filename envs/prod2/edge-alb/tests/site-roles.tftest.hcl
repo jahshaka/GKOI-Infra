@@ -114,6 +114,9 @@ override_data {
 
 variables {
   create_engine_internal_alb = false
+  # The site roles' switches, pinned (never envs/prod2/site-roles.json's current step): off unless a run turns one on.
+  site_roles_door      = false
+  site_roles_api_paths = false
 }
 
 # STEP A1 (the defaults of this commit): the target group gkoi-p2-cms-api-8080 and the EMPTY door secret are added; the
@@ -369,5 +372,18 @@ run "compute_without_the_roles_output_reads_as_all" {
   assert {
     condition     = local.site_roles_compute_frontend_role == "all"
     error_message = "no cms_roles output = all (today's compute state)"
+  }
+}
+
+# The switches come from envs/prod2/site-roles.json when the variables are unset (null) — whatever step the file is at.
+run "the_switches_come_from_the_committed_file" {
+  command = plan
+  variables {
+    site_roles_door      = null
+    site_roles_api_paths = null
+  }
+  assert {
+    condition     = local.site_roles_door_sw == jsondecode(file("../site-roles.json")).door && local.site_roles_paths_sw == jsondecode(file("../site-roles.json")).api_paths
+    error_message = "with the variables unset, the door and the api paths are envs/prod2/site-roles.json's"
   }
 }

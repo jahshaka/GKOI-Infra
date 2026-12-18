@@ -97,6 +97,11 @@ override_data {
 
 variables {
   db_home = { cms = "shared", engine = "shared", fm = "shared" }
+  # The site roles' switches, pinned (never envs/prod2/site-roles.json's current step): today's shape before the split.
+  cms_split           = false
+  cms_frontend_role   = "all"
+  cms_size            = { cpu = 1024, memory = 2048 }
+  cms_worker_capacity = { min = 1, max = 1 }
 }
 
 # Today (edge-alb without cms-api): nothing of the roles; the cms task is exactly the pre-roles one.
@@ -107,7 +112,7 @@ run "defaults_change_nothing" {
     error_message = "cms keeps today's three containers, byte for byte"
   }
   assert {
-    condition     = length(module.cms_api) == 0 && length(module.cms_worker) == 0 && var.sizes["cms"].cpu == 1024 && var.sizes["cms"].memory == 2048
+    condition     = length(module.cms_api) == 0 && length(module.cms_worker) == 0 && local.cms_size.cpu == 1024 && local.cms_size.memory == 2048
     error_message = "no api / worker service; cms stays 1 vCPU / 2 GB"
   }
   assert {
@@ -144,7 +149,7 @@ run "step_a_adds_two_services_cms_untouched" {
     }
   }
   assert {
-    condition     = local.cms_frontend_containers_json == jsonencode([local.cms_cache_init, local.cms_server, local.cms_nginx]) && var.sizes["cms"].memory == 2048
+    condition     = local.cms_frontend_containers_json == jsonencode([local.cms_cache_init, local.cms_server, local.cms_nginx]) && local.cms_size.memory == 2048
     error_message = "ADD-ONLY: cms's containers and size are exactly today's"
   }
   assert {
@@ -241,19 +246,7 @@ run "step_d_front_end" {
   variables {
     cms_split         = true
     cms_frontend_role = "frontend"
-    sizes = {
-      cms            = { cpu = 2048, memory = 4096 }
-      cms-api        = { cpu = 2048, memory = 4096 }
-      cms-worker     = { cpu = 2048, memory = 4096 }
-      engine-api     = { cpu = 512, memory = 1024 }
-      engine-worker  = { cpu = 1024, memory = 2048 }
-      fm-api         = { cpu = 512, memory = 1024 }
-      fm-worker      = { cpu = 512, memory = 2048 }
-      fm-web         = { cpu = 256, memory = 512 }
-      cms-migrate    = { cpu = 512, memory = 1024 }
-      engine-migrate = { cpu = 512, memory = 1024 }
-      fm-migrate     = { cpu = 256, memory = 512 }
-    }
+    cms_size          = { cpu = 2048, memory = 4096 }
   }
   override_data {
     target = data.terraform_remote_state.edge
@@ -321,19 +314,7 @@ run "front_end_refused_before_the_api_paths_move" {
   variables {
     cms_split         = true
     cms_frontend_role = "frontend"
-    sizes = {
-      cms            = { cpu = 2048, memory = 4096 }
-      cms-api        = { cpu = 2048, memory = 4096 }
-      cms-worker     = { cpu = 2048, memory = 4096 }
-      engine-api     = { cpu = 512, memory = 1024 }
-      engine-worker  = { cpu = 1024, memory = 2048 }
-      fm-api         = { cpu = 512, memory = 1024 }
-      fm-worker      = { cpu = 512, memory = 2048 }
-      fm-web         = { cpu = 256, memory = 512 }
-      cms-migrate    = { cpu = 512, memory = 1024 }
-      engine-migrate = { cpu = 512, memory = 1024 }
-      fm-migrate     = { cpu = 256, memory = 512 }
-    }
+    cms_size          = { cpu = 2048, memory = 4096 }
   }
   override_data {
     target = data.terraform_remote_state.edge
@@ -359,19 +340,7 @@ run "front_end_refused_without_the_split" {
   command = plan
   variables {
     cms_frontend_role = "frontend"
-    sizes = {
-      cms            = { cpu = 2048, memory = 4096 }
-      cms-api        = { cpu = 2048, memory = 4096 }
-      cms-worker     = { cpu = 2048, memory = 4096 }
-      engine-api     = { cpu = 512, memory = 1024 }
-      engine-worker  = { cpu = 1024, memory = 2048 }
-      fm-api         = { cpu = 512, memory = 1024 }
-      fm-worker      = { cpu = 512, memory = 2048 }
-      fm-web         = { cpu = 256, memory = 512 }
-      cms-migrate    = { cpu = 512, memory = 1024 }
-      engine-migrate = { cpu = 512, memory = 1024 }
-      fm-migrate     = { cpu = 256, memory = 512 }
-    }
+    cms_size          = { cpu = 2048, memory = 4096 }
   }
   override_data {
     target = data.terraform_remote_state.edge
@@ -473,19 +442,7 @@ run "parking_the_worker_refuses_the_front_end_role" {
     cms_split         = true
     cms_frontend_role = "frontend"
     parked_services   = ["cms-worker"]
-    sizes = {
-      cms            = { cpu = 2048, memory = 4096 }
-      cms-api        = { cpu = 2048, memory = 4096 }
-      cms-worker     = { cpu = 2048, memory = 4096 }
-      engine-api     = { cpu = 512, memory = 1024 }
-      engine-worker  = { cpu = 1024, memory = 2048 }
-      fm-api         = { cpu = 512, memory = 1024 }
-      fm-worker      = { cpu = 512, memory = 2048 }
-      fm-web         = { cpu = 256, memory = 512 }
-      cms-migrate    = { cpu = 512, memory = 1024 }
-      engine-migrate = { cpu = 512, memory = 1024 }
-      fm-migrate     = { cpu = 256, memory = 512 }
-    }
+    cms_size          = { cpu = 2048, memory = 4096 }
   }
   override_data {
     target = data.terraform_remote_state.edge
@@ -713,4 +670,50 @@ run "pin_rule_before_the_split_full_ok" {
     condition     = length(local.role_pin_problems) == 0
     error_message = "the pin rule: ${join("; ", local.role_pin_problems)}"
   }
+}
+
+# The switches come from envs/prod2/site-roles.json when the variables are unset (null) — whatever step the file is at
+# (edge-alb's state here is the switch fully on, so every step's file passes the preflight).
+run "the_switches_come_from_the_committed_file" {
+  command = plan
+  variables {
+    cms_split           = null
+    cms_frontend_role   = null
+    cms_size            = null
+    cms_worker_capacity = null
+  }
+  override_data {
+    target = data.terraform_remote_state.edge
+    values = {
+      outputs = {
+        target_groups = {
+          cms        = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms/1", min_capacity = 1, max_capacity = 1 }
+          cms-api    = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms-api/1", min_capacity = 1, max_capacity = 1 }
+          engine-api = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/engine/1", min_capacity = 1, max_capacity = 1 }
+          fm-api     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fm/1", min_capacity = 1, max_capacity = 1 }
+          fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
+        }
+        engine_internal  = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+        private_services = { files_url = "http://internal-gkoi-prod2-engine-internal.example:3200", engine_url = "http://internal-gkoi-prod2-engine-internal.example:3100", fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1" }
+        site_roles       = { door = true, api_paths = true, api_tg_routed = true }
+      }
+    }
+  }
+  assert {
+    condition = (
+      local.cms_split == jsondecode(file("../site-roles.json")).split &&
+      local.cms_frontend_role == jsondecode(file("../site-roles.json")).frontend_role &&
+      jsonencode(local.cms_size) == jsonencode(jsondecode(file("../site-roles.json")).cms_size) &&
+      jsonencode(local.cms_worker_capacity) == jsonencode(jsondecode(file("../site-roles.json")).worker)
+    )
+    error_message = "with the variables unset, the split, the role, the size and the worker bounds are envs/prod2/site-roles.json's"
+  }
+}
+
+run "a_cms_key_in_sizes_is_refused" {
+  command = plan
+  variables {
+    sizes = { cms = { cpu = 1024, memory = 2048 } }
+  }
+  expect_failures = [var.sizes]
 }

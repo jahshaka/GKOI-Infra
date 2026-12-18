@@ -111,9 +111,9 @@ output "listener_rule_max_values" {
 output "site_roles" {
   description = "The site roles on this ALB (site-roles.tf): the switches as applied, the vendored list's site commit, the generated rule count. compute reads api_tg_routed (cms-api may register only once a rule forwards to its target group) and api_paths (the front end may stop serving api paths only after they move). No secret."
   value = {
-    door           = var.site_roles_door
-    api_paths      = var.site_roles_api_paths
-    api_tg_routed  = local.site_roles_has_api_tg && (var.site_roles_door || var.site_roles_api_paths)
+    door           = local.site_roles_door_sw
+    api_paths      = local.site_roles_paths_sw
+    api_tg_routed  = local.site_roles_has_api_tg && (local.site_roles_door_sw || local.site_roles_paths_sw)
     door_header    = var.site_roles_door_header
     door_secret    = local.site_roles_has_api_tg ? aws_secretsmanager_secret.site_roles_door[0].name : null
     source_commit  = local.site_roles_source.commit

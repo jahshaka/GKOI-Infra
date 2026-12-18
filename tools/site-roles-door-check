@@ -4,11 +4,18 @@
 #
 #   site-roles-door-check put-secret [--dry-run]   make a random 48-character door value, store it in the EMPTY secret
 #                                                  gkoi/prod2/edge/site-roles-door (edge-alb made it), read it back and
-#                                                  print its LENGTH only. Refuses when the secret already has a value.
-#   site-roles-door-check door [--from-secret]     STEP B: every check through the PRIVATE DOOR (edge-alb rule 140) —
+#                                                  print its LENGTH only. Refuses when the secret already has a version
+#                                                  (describe-secret — no read right needed). If this identity may store
+#                                                  but not read (no iam/gkoi-orchestrator-site-roles-door.json): exit 0
+#                                                  with "stored; read-back not permitted for this identity" — check the
+#                                                  length with an identity that may read (the AWS MCP).
+#   site-roles-door-check door [--from-secret | --value-file F]
+#                                                  STEP B: every check through the PRIVATE DOOR (edge-alb rule 140) —
 #                                                  straight to the ALB (curl --resolve www.gkoi.com:443:<ALB>; never
-#                                                  through CloudFront, whose cache could answer instead), header value
-#                                                  from $GKOI_ROLES_DOOR (or --from-secret: read here, never printed).
+#                                                  through CloudFront, whose cache could answer instead). The header
+#                                                  value, never printed: $GKOI_ROLES_DOOR, or --value-file F (a file of
+#                                                  this user, mode 0600 or 0400, the value alone — a trailing newline is
+#                                                  dropped), or --from-secret (read here with this identity).
 #   site-roles-door-check paths                    STEP C / D: the same addresses WITHOUT the door, through the real
 #                                                  public path (https://www.gkoi.com): the api paths must now be
 #                                                  answered by the api role, the pages by the front end.
@@ -23,15 +30,16 @@ GKOI_TOOL=site-roles-door-check
 # shellcheck source=lib/gkoi-tools.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
 
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
 ACTION="$1"
 shift
-DRY=0 FROM_SECRET=0
+DRY=0 FROM_SECRET=0 VALUE_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
     --from-secret) FROM_SECRET=1; shift ;;
+    --value-file) VALUE_FILE="$2"; shift 2 ;;
     -h|--help) usage ;;
     *) die "unknown argument $1" ;;
   esac
@@ -49,9 +57,12 @@ read_secret() { # → stdout (callers capture; never echoed)
 }
 
 if [ "$ACTION" = put-secret ]; then
-  if cur="$(read_secret)" && [ -n "$cur" ] && [ "$cur" != None ]; then
-    die "$SECRET already has a value (${#cur} characters): refusing to replace it (a door rule may already use it)"
-  fi
+  # Already a value? Asked of the secret's METADATA (describe-secret: its versions) — an identity that may store but not
+  # read would otherwise see "empty" and replace a value a door rule already uses.
+  # shellcheck disable=SC2016  # the backticks are a JMESPath literal
+  nver="$(awsc secretsmanager describe-secret --secret-id "$SECRET" --query 'length(keys(VersionIdsToStages || `{}`))' --output text)" \
+    || die "cannot describe $SECRET (does it exist — edge-alb step A1?)"
+  [ "$nver" = 0 ] || die "$SECRET already has $nver version(s): refusing to replace it (a door rule may already use it)"
   # 48 characters of [A-Za-z0-9_-] (edge-alb requires 32–128 of that set; the ALB compares byte for byte)
   VAL="$(head -c 512 /dev/urandom | tr -dc 'A-Za-z0-9_-' | head -c 48)"
   [ "${#VAL}" = 48 ] || die "could not make a value"
@@ -63,9 +74,15 @@ if [ "$ACTION" = put-secret ]; then
   awsc secretsmanager put-secret-value --secret-id "$SECRET" --secret-string file://v --query VersionId --output text >/dev/null \
     || die "put-secret-value on $SECRET failed (is edge-alb applied with services.cms-api — does the secret exist?)"
   rm -f "$GKOI_WORK/v"
-  back="$(read_secret)" || die "cannot read $SECRET back (attach iam/gkoi-orchestrator-site-roles-door.json)"
+  if ! back="$(read_secret)"; then
+    unset VAL
+    say "stored; read-back not permitted for this identity (no iam/gkoi-orchestrator-site-roles-door.json). NOTE: confirm"
+    say "with an identity that may read (e.g. the AWS MCP) that $SECRET has ONE AWSCURRENT version of 48 characters"
+    exit 0
+  fi
   [ "$back" = "$VAL" ] || die "the stored value does not read back byte for byte (${#back} characters)"
-  say "stored and read back: $SECRET holds ${#back} characters of [A-Za-z0-9_-]; next: edge-alb site_roles_door = true"
+  unset VAL back
+  say "stored and read back: $SECRET holds 48 characters of [A-Za-z0-9_-]; next: edge-alb's door (envs/prod2/site-roles.json door = true)"
   exit 0
 fi
 
@@ -103,8 +120,13 @@ CHECKS_PATHS=(
 
 if [ "$ACTION" = door ]; then
   DOOR="${GKOI_ROLES_DOOR:-}"
+  if [ -z "$DOOR" ] && [ -n "$VALUE_FILE" ]; then
+    [ -f "$VALUE_FILE" ] && [ -O "$VALUE_FILE" ] || { say "--value-file $VALUE_FILE: not a file of this user"; exit 3; }
+    case "$(stat -c %a "$VALUE_FILE")" in 600|400) ;; *) say "--value-file $VALUE_FILE: mode $(stat -c %a "$VALUE_FILE"), want 0600 or 0400"; exit 3 ;; esac
+    DOOR="$(head -c 256 "$VALUE_FILE" | tr -d '\r\n')"
+  fi
   if [ -z "$DOOR" ] && [ "$FROM_SECRET" = 1 ]; then DOOR="$(read_secret)" || DOOR=""; fi
-  [ -n "$DOOR" ] && [ "$DOOR" != None ] || { say "no door value: export GKOI_ROLES_DOOR (or --from-secret)"; exit 3; }
+  [ -n "$DOOR" ] && [ "$DOOR" != None ] || { say "no door value: export GKOI_ROLES_DOOR, or --value-file F, or --from-secret"; exit 3; }
   [[ "$DOOR" =~ ^[A-Za-z0-9_-]{32,128}$ ]] || { say "the door value is not 32–128 of [A-Za-z0-9_-] (${#DOOR} characters)"; exit 3; }
   ALB_IP="$(getent ahostsv4 "$ALB_NAME" | awk 'NR == 1 { print $1 }')"
   [ -n "$ALB_IP" ] || { say "cannot resolve $ALB_NAME (the ALB)"; exit 3; }

@@ -98,6 +98,11 @@ override_data {
 # the switch itself). Added 2026-12-18: without it every run here stopped at the db_home preflight (red on main).
 variables {
   db_home = { cms = "shared", engine = "shared", fm = "shared" }
+  # The site roles' switches, pinned (never envs/prod2/site-roles.json's current step): today's shape before the split.
+  cms_split           = false
+  cms_frontend_role   = "all"
+  cms_size            = { cpu = 1024, memory = 2048 }
+  cms_worker_capacity = { min = 1, max = 1 }
 }
 
 run "release_118_secrets" {

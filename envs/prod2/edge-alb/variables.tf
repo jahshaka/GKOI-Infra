@@ -340,6 +340,8 @@ variable "engine_internal_idle_timeout" {
 
 variable "site_roles_door" {
   description = <<-EOT
+    THE VALUE COMES FROM envs/prod2/site-roles.json (`door`): a step of the switch is an edit of that file, a commit,
+    a plan, an apply — never this default (the offline tests set this variable explicitly).
     The PRIVATE DOOR (spec §6 (3)): true = one rule (priority 140) on the site hosts (www / origin-www) that forwards a
     request carrying site_roles_door_header = the secret site_roles_door_secret_name to the cms-api target group, ahead
     of every site rule. Nothing else reaches the API service through it; it is how the new service is proven on PROD
@@ -348,7 +350,7 @@ variable "site_roles_door" {
     the plan reads it and stops when it is empty or malformed. Removed (false) as its own step after the switch.
   EOT
   type        = bool
-  default     = true
+  default     = null # null = envs/prod2/site-roles.json decides (the committed step); set only in tests
 }
 
 variable "site_roles_door_header" {
@@ -369,6 +371,8 @@ variable "site_roles_door_secret_name" {
 
 variable "site_roles_api_paths" {
   description = <<-EOT
+    THE VALUE COMES FROM envs/prod2/site-roles.json (`api_paths`): a step of the switch is an edit of that file, a commit,
+    a plan, an apply — never this default (the offline tests set this variable explicitly).
     THE SWITCH (spec §6 (4)): true = the site's API PATHS go to the cms-api target group — rules GENERATED from the
     vendored site-roles/service-paths.json (the site's front-end exceptions 150–159 → cms first, the api patterns
     160–189 → cms-api; hosts www + origin-www; with the site-origin lock on they also demand the secret, one path per
@@ -377,5 +381,5 @@ variable "site_roles_api_paths" {
     (today). Undo = false + apply (the generated rules are deleted: --allow-destroy).
   EOT
   type        = bool
-  default     = false
+  default     = null # null = envs/prod2/site-roles.json decides (the committed step); set only in tests
 }

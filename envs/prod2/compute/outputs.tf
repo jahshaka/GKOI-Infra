@@ -25,12 +25,12 @@ output "services" {
 output "cms_roles" {
   description = "The site's three roles as applied (SPEC-SITE-ROLES-V1): the switches, per role its service, SERVER_ROLE, the site commit and the images it runs (release pins), and the task size. No secret."
   value = {
-    split         = var.cms_split
-    frontend_role = var.cms_frontend_role
+    split         = local.cms_split
+    frontend_role = local.cms_frontend_role
     roles = {
-      frontend = { service = "cms", server_role = var.cms_frontend_role, commit = local.cms_role_commit.frontend, images = local.cms_role_image.frontend, cpu = var.sizes["cms"].cpu, memory = var.sizes["cms"].memory }
-      api      = var.cms_split ? { service = "cms-api", server_role = "api", commit = local.cms_role_commit.api, images = local.cms_role_image.api, cpu = var.sizes["cms-api"].cpu, memory = var.sizes["cms-api"].memory } : null
-      worker   = var.cms_split ? { service = "cms-worker", server_role = "worker", commit = local.cms_role_commit.worker, images = local.cms_role_image.worker, cpu = var.sizes["cms-worker"].cpu, memory = var.sizes["cms-worker"].memory } : null
+      frontend = { service = "cms", server_role = local.cms_frontend_role, commit = local.cms_role_commit.frontend, images = local.cms_role_image.frontend, cpu = local.cms_size.cpu, memory = local.cms_size.memory }
+      api      = local.cms_split ? { service = "cms-api", server_role = "api", commit = local.cms_role_commit.api, images = local.cms_role_image.api, cpu = var.sizes["cms-api"].cpu, memory = var.sizes["cms-api"].memory } : null
+      worker   = local.cms_split ? { service = "cms-worker", server_role = "worker", commit = local.cms_role_commit.worker, images = local.cms_role_image.worker, cpu = var.sizes["cms-worker"].cpu, memory = var.sizes["cms-worker"].memory } : null
     }
     migrate_image = local.cms_role_image.worker["cms-server"]
   }
@@ -89,6 +89,6 @@ output "rehearsal" {
   value = {
     enabled       = var.rehearsal
     engine_bucket = local.engine_bucket
-    running       = sort([for n, p in local.is_parked : n if !p && (n != "fm-web" || var.fm_web_enabled) && (!contains(["cms-api", "cms-worker"], n) || var.cms_split)])
+    running       = sort([for n, p in local.is_parked : n if !p && (n != "fm-web" || var.fm_web_enabled) && (!contains(["cms-api", "cms-worker"], n) || local.cms_split)])
   }
 }

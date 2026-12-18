@@ -23,19 +23,25 @@ the only one that changes the running `cms` task.
 ## The steps at a glance (counts DERIVED: the real PROD plan for A1 / observability; the others by `terraform test
 -verbose` step runs that carry the state from one step to the next — see "How the counts were derived")
 
-| Step | Stack (commit) | `== plan summary` must be | Verify | Undo |
+**HOW A STEP IS MADE (fixed 2026-12-18 after the A3 attempt): edit `envs/prod2/site-roles.json` to the step's values,
+commit, `tools/gkoi-infra-run <stack> plan`, read it, `apply`.** NEVER a variable's default: the stacks read the switches
+from that one file (the db-home.json pattern); the offline tests pin their own values and pass with the file at ANY step
+(`tools/tests/site-roles/steps.sh` runs them once per step). The file's values per step are in the table (door / paths /
+split / role / worker / cms size); an undo is the previous step's values.
+
+| Step | `site-roles.json` → stack | `== plan summary` must be | Verify | Undo |
 |---|---|---|---|---|
 | 0 | — | — | §0 checks all pass | — |
-| A1 | edge-alb (this commit) | 3 create, 0 update, 0 replace, 0 delete | target group exists, 30 rules | not needed |
-| A2 | — (`site-roles-door-check put-secret`) | — | "holds 48 characters" | not needed |
-| A3 | edge-alb `site_roles_door = true` | 1 create, 0, 0, 0 | 31 rules (140) | door false: 0, 0, 0, 1 delete |
-| A4 | compute `cms_split = true` | 8 create, 0, 0, 0 | `rollout-check cms-worker cms-api`; `worker-check before-d` | split false: 0, 0, 0, 8 delete |
-| A5 | observability (this commit) | 6 create, 1 update, 0, 0 | alarms OK (none red) | not needed |
-| B | — (`site-roles-door-check door --from-secret`) | — | every line PASS | A4 then A3 |
-| C | edge-alb `site_roles_api_paths = true` | 8 create, 1 update, 0, 0 | `door-check paths` | paths false: 0, 1 update, 0, 8 delete (only while cms is `all`) |
-| D0 | compute `worker_capacity["cms-worker"] = 2 / 2` | 0, 1 update, 0, 0 | `worker-check before-d --db` (2 workers, none leads) | 1 / 1 |
-| D | compute `cms_frontend_role = "frontend"` + `sizes.cms = 2048 / 4096` | 0, 1 update, 1 replace, 0 | `rollout-check`; `worker-check after-d --db`; `/health` role frontend | role `all`: 0, 1 update, 1 replace, 0 |
-| E | edge-alb `site_roles_door = false`; compute `worker_capacity["cms-worker"] = 1 / 1` | edge 0, 0, 0, 1 delete; compute 0, 1 update, 0, 0 | 38 rules; `rollout-check` | not needed |
+| A1 ✔ applied 10:56Z | (`door false, paths false, split false, all, 1/1, 1024/2048`) → edge-alb | 3 create, 0 update, 0 replace, 0 delete | target group exists, 30 rules | not needed |
+| A2 ✔ stored | — (`site-roles-door-check put-secret`) | — | 1 AWSCURRENT version, 48 characters (read through the AWS MCP if the orchestrator cannot read) | not needed |
+| A3 | `door: true` → edge-alb | 1 create, 0, 0, 0 | 31 rules (140) | door false: 0, 0, 0, 1 delete |
+| A4 | `split: true` → compute | 8 create, 0, 0, 0 | `rollout-check cms-worker cms-api`; `worker-check before-d` | split false: 0, 0, 0, 8 delete |
+| A5 | (no change to the file) → observability | 6 create, 1 update, 0, 0 | alarms OK (none red) | not needed |
+| B | — (`site-roles-door-check door --value-file F` / `--from-secret`) | — | every line PASS | A4 then A3 |
+| C | `api_paths: true` → edge-alb | 8 create, 1 update, 0, 0 | `door-check paths` | paths false: 0, 1 update, 0, 8 delete (only while cms is `all`) |
+| D0 | `worker: {min 2, max 2}` → compute | 0, 1 update, 0, 0 | `worker-check before-d --db` (2 workers, none leads) | 1 / 1 |
+| D | `frontend_role: "frontend"`, `cms_size: {cpu 2048, memory 4096}` → compute | 0, 1 update, 1 replace, 0 | `rollout-check`; `worker-check after-d --db`; `/health` role frontend | role `all`: 0, 1 update, 1 replace, 0 |
+| E | `door: false` → edge-alb; `worker: {min 1, max 1}` → compute (one commit, two plans) | edge 0, 0, 0, 1 delete; compute 0, 1 update, 0, 0 | 38 rules; `rollout-check` | not needed |
 
 A plan that shows ANY resource not listed for its step (the resource lists below) is not applied: stop and find out why.
 After EVERY compute apply run `tools/site-roles-rollout-check` (see "Why the rollout check").
@@ -71,7 +77,7 @@ The running `cms` stays exactly as it is: `SERVER_ROLE` unset (= `all`), the lea
 - *(ii) May an `api` process run beside `all`?* Yes: `timerLockPlan` gives it `off` (it never opens the lock's
   connection); it serves only its own routes; everything it shares goes through the database and the buses (stage 0).
 
-**A1 — edge-alb: the api target group + the EMPTY door secret** (this commit's defaults).
+**A1 — edge-alb: the api target group + the EMPTY door secret** (the file at its A1 values). DONE 2026-12-18 10:56Z.
 ```
 tools/gkoi-infra-run edge-alb plan
 #   + aws_lb_target_group.svc["cms-api"]  + aws_secretsmanager_secret.site_roles_door[0]  + terraform_data.site_roles
@@ -80,16 +86,22 @@ tools/gkoi-infra-run edge-alb apply
 ```
 Verify: `gkoi-aws elbv2 describe-target-groups --names gkoi-p2-cms-api-8080` (no targets); the listener has 30 rules.
 
-**A2 — fill the door secret** (never printed; refuses to overwrite): `tools/site-roles-door-check put-secret`.
+**A2 — fill the door secret** (never printed; refuses to overwrite — it asks describe-secret whether a version exists):
+`tools/site-roles-door-check put-secret`. An identity that may store but not read (no
+`iam/gkoi-orchestrator-site-roles-door.json`) gets exit 0 and "stored; read-back not permitted for this identity": confirm
+one AWSCURRENT version of 48 characters with an identity that can read (the AWS MCP). DONE 2026-12-18 (48 characters).
+**Who reads it at plan time:** the runner (CodeBuild `gkoi-infra-runner`, role `/gkoi/gkoi-infra-apply`: PowerUserAccess,
+no Deny, the secret has no resource policy and the AWS-managed key — checked 2026-12-18), as it already reads
+`gkoi/edge/live-origin` on every edge-alb plan. No IAM change is needed for A3.
 
-**A3 — edge-alb: the private door (rule 140).** Commit `site_roles_door = true`.
+**A3 — edge-alb: the private door (rule 140).** `envs/prod2/site-roles.json`: `"door": true`; commit; plan; apply.
 ```
 #   + aws_lb_listener_rule.site_roles_door[0]   (140: hosts www + origin-www, X-Gkoi-Roles-Door = (sensitive) → cms-api)
 #   == plan summary: 1 to create, 0 to update, 0 to replace, 0 to delete
 ```
-Undo: `site_roles_door = false`, `apply --allow-destroy` → 1 to delete.
+Undo: `site-roles.json` `"door": false`, commit, `apply --allow-destroy` → 1 to delete.
 
-**A4 — compute: the two services.** Commit `cms_split = true`. The preflight refuses it unless edge-alb has the target
+**A4 — compute: the two services.** `site-roles.json`: `"split": true`; commit; plan; apply. The preflight refuses it unless edge-alb has the target
 group AND a rule to it (A1 + A3).
 ```
 #   + module.cms_api[0]: aws_ecs_task_definition.this, aws_ecs_service.this, aws_appautoscaling_target.this, aws_appautoscaling_policy.cpu
@@ -100,7 +112,7 @@ tools/site-roles-rollout-check cms-worker cms-api        # MUST pass (see "Why t
 tools/site-roles-worker-check before-d                   # the worker is up, healthy, booted as worker, has NOT armed the timers
 curl -s https://www.gkoi.com/health | jq '{role, timerLockHeld}'   # {"role":"all","timerLockHeld":true}: cms still leads
 ```
-Undo: `cms_split = false`, `compute apply --allow-destroy` → 8 to delete (`cms` untouched).
+Undo: `"split": false`, commit, `compute apply --allow-destroy` → 8 to delete (`cms` untouched).
 
 **A5 — observability** (this commit; AFTER A4 — before it, cms-api's no-healthy-target alarm, missing data = breaching,
 would be red):
@@ -112,7 +124,8 @@ would be red):
 
 ## STEP B — the door check (prove the API service on PROD; reads only)
 
-`tools/site-roles-door-check door --from-secret` — straight to the ALB (`--resolve www.gkoi.com:443:<origin-www's
+`tools/site-roles-door-check door --value-file <0600 file>` (or `GKOI_ROLES_DOOR` in the environment, or
+`--from-secret` with an identity that may read it; never printed) — straight to the ALB (`--resolve www.gkoi.com:443:<origin-www's
 address>`, never through CloudFront's cache). It first checks that the answering build sends `x-gkoi-role` (exit 4
 otherwise). Every line must PASS: `/health`, `/api/v1/readyz` from `x-gkoi-role: api`; `/api/v1/app/me` 401; labs regions
 200; jwks with `"keys"`; `/api/v1/app-updates/tool/info` 200; an update check without a key 401; both commerce webhooks
@@ -121,7 +134,7 @@ Fail → undo A4 then A3: nothing else changed.
 
 ## STEP C — the switch: the api paths move to cms-api (`cms` still `all`)
 
-Commit `site_roles_api_paths = true`. Zero-risk order: `cms` is still `all` and answers anything still sent to it.
+`site-roles.json`: `"api_paths": true`; commit; plan; apply. Zero-risk order: `cms` is still `all` and answers anything still sent to it.
 ```
 #   + site_roles_frontend["150"] (/api/v1/labs/fights → cms)   + site_roles_api["160"] … ["166"] (3 paths each → cms-api)
 #   ~ cms_cdn_media["/api/v1/characters/0x* GET"] (190: cms → cms-api, in place)
@@ -130,11 +143,11 @@ Commit `site_roles_api_paths = true`. Zero-risk order: `cms` is still `all` and 
 Rules: 31 → 39 of the ALB's 100. Open connections on `cms` (WebSockets, `/events`) stay until they reconnect.
 Verify: `tools/site-roles-door-check paths` (`/events` from the api role, `/health` from `all`, the front-end exception
 `/api/v1/labs/fights` WITHOUT `x-gkoi-role-miss`), GKOI Live's quick check (link / sync / update check), one War Room
-game identity. Undo (ONLY while `cms` is `all`): `site_roles_api_paths = false` → 0 create, 1 update, 0, 8 delete.
+game identity. Undo (ONLY while `cms` is `all`): `"api_paths": false` (edge-alb REFUSES it while compute runs cms as the front end) → 0 create, 1 update, 0, 8 delete.
 
 ## BEFORE D — the worker must be alive and waiting (D0)
 
-Commit `worker_capacity["cms-worker"] = { min = 2, max = 2 }` (compute/variables.tf): a WARM STANDBY for the hand-over
+`site-roles.json`: `"worker": { "min": 2, "max": 2 }`; commit; plan; apply — a WARM STANDBY for the hand-over
 (if one worker task dies just as it takes the lock, the other takes it 2 s later). Plan: `~
 module.cms_worker[0].aws_appautoscaling_target.this` (min / max 2) — 0 create, 1 update, 0, 0. Apply; Application Auto
 Scaling raises the service to its new minimum (2 tasks; not verified on this account — the check below proves it).
@@ -151,7 +164,7 @@ D0 → E takes).
 
 ## STEP D — `cms` becomes the front end (the leader moves to the worker)
 
-One commit, two lines: `cms_frontend_role = "frontend"` AND `sizes.cms = { cpu = 2048, memory = 4096 }`. The preflight
+`site-roles.json`, one commit, two values: `"frontend_role": "frontend"` AND `"cms_size": { "cpu": 2048, "memory": 4096 }`. The preflight
 refuses the role without the split, without edge-alb's api paths on, with the worker parked, or below 4096 MiB.
 ```
 #   -/+ module.cms.aws_ecs_task_definition.this (a new revision: SERVER_ROLE=frontend, 2048 / 4096, reservations 512 / 128)
@@ -173,11 +186,12 @@ tools/site-roles-door-check paths
 Heap check (once, read-only, ECS Exec into each web task):
 `node -e "const v=require('v8');console.log(v.getHeapStatistics().heap_size_limit>>20, v.getHeapSpaceStatistics().find(s=>s.space_name==='new_space').space_size>>20)"`
 — expected at 4 GiB ≈ 2048+ MiB heap limit (DEV: the 32 MB young generation); today's 2 GB task ≈ 1024 (16 MB).
-Undo: `cms_frontend_role = "all"` (the size may stay) → 0 create, 1 update, 1 replace, 0 delete; then rollout-check.
+Undo: `"frontend_role": "all"` (the size may stay), commit, compute plan + apply --allow-destroy → 0 create, 1 update, 1 replace, 0 delete; then rollout-check.
 
 ## STEP E — remove the door; the worker back to one
 
-Commit `site_roles_door = false` (edge-alb) and `worker_capacity["cms-worker"] = { min = 1, max = 1 }` (compute).
+`site-roles.json`, one commit: `"door": false` and `"worker": { "min": 1, "max": 1 }`; then edge-alb plan + apply and
+compute plan + apply.
 edge-alb: `- aws_lb_listener_rule.site_roles_door[0]` → 0, 0, 0, 1 delete (`apply --allow-destroy --yes`; 38 rules).
 compute: `~ module.cms_worker[0].aws_appautoscaling_target.this` → 0, 1 update, 0, 0; rollout-check. The operator
 detaches `gkoi-orchestrator-site-roles-door`. The secret stays (unused).

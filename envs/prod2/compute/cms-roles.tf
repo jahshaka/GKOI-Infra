@@ -31,7 +31,7 @@
 # is ≈ 170–270 MB), nginx 128 — so nginx's share is named and the rest is the server's. cache-init is a one-shot.
 
 locals {
-  cms_frontend_split = var.cms_frontend_role == "frontend"
+  cms_frontend_split = local.cms_frontend_role == "frontend"
 
   cms_role_env = { for r in local.cms_roles : r => merge(
     r == "worker" ? { for k, v in local.cms_server_env : k => v if k != "NGINX_CACHE_DIR" } : local.cms_server_env,
@@ -88,7 +88,7 @@ locals {
 
 module "cms_api" {
   source       = "../../../modules/ecs-service"
-  count        = var.cms_split ? 1 : 0
+  count        = local.cms_split ? 1 : 0
   name         = "cms-api"
   cluster_arn  = aws_ecs_cluster.this.arn
   cluster_name = aws_ecs_cluster.this.name
@@ -128,7 +128,7 @@ module "cms_api" {
 
 module "cms_worker" {
   source       = "../../../modules/ecs-service"
-  count        = var.cms_split ? 1 : 0
+  count        = local.cms_split ? 1 : 0
   name         = "cms-worker"
   cluster_arn  = aws_ecs_cluster.this.arn
   cluster_name = aws_ecs_cluster.this.name
@@ -151,8 +151,8 @@ module "cms_worker" {
 
   # No load balancer: ECS judges the task by the container health check (/health on 8090). A deploy surges (100 / 200):
   # the new worker boots, polls the timers lock every 2 s and arms nothing until the old one has drained and exited.
-  min_capacity          = local.is_parked["cms-worker"] ? 0 : var.worker_capacity["cms-worker"].min
-  max_capacity          = local.is_parked["cms-worker"] ? 0 : var.worker_capacity["cms-worker"].max
+  min_capacity          = local.is_parked["cms-worker"] ? 0 : local.cms_worker_capacity.min
+  max_capacity          = local.is_parked["cms-worker"] ? 0 : local.cms_worker_capacity.max
   cpu_target_percent    = var.cpu_target_percent
   wait_for_steady_state = var.wait_for_steady_state || var.cms_roll_order_wait
 

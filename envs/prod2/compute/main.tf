@@ -129,6 +129,14 @@ locals {
     )
   }
 
+  # --- THE SITE ROLES' SWITCHES: envs/prod2/site-roles.json (the committed step of the runbook), unless the variable is
+  # set (the offline tests pin their own values and never depend on the file's content) -------------------------
+  site_roles_switches = jsondecode(file("${path.module}/../site-roles.json"))
+  cms_split           = var.cms_split != null ? var.cms_split : local.site_roles_switches.split
+  cms_frontend_role   = var.cms_frontend_role != null ? var.cms_frontend_role : local.site_roles_switches.frontend_role
+  cms_size            = var.cms_size != null ? var.cms_size : local.site_roles_switches.cms_size
+  cms_worker_capacity = var.cms_worker_capacity != null ? var.cms_worker_capacity : local.site_roles_switches.worker
+
   # --- the site's per-SERVICE pins (SPEC-SITE-ROLES-V1 §6 (5); tools/gkoi-release --only) ------------------------
   # releases/aisolver-www.json `roles.<frontend|api|worker>.images.<cms-server|cms-nginx>.digest`: the image each
   # service runs. A role without a pin (or a file without `roles`) runs the file's top-level images — the last full
@@ -166,7 +174,7 @@ locals {
       try(local.site_pin_is_top.frontend, false) ? "" : "only = frontend but roles.frontend is not the top level",
       jsonencode(try(local.site_role_pins.api, null)) == jsonencode(try(local.site_role_pins.worker, null)) ? "" : "only = frontend but roles.api and roles.worker differ (they must run the same code)",
     ] : [],
-    var.cms_split ? [] : [for r, ok in local.site_pin_is_top : ok ? "" : "cms_split is off but roles.${r} is not the top level (it would roll cms to ${try(local.site_pin_of[r].tag, "?")})"],
+    local.cms_split ? [] : [for r, ok in local.site_pin_is_top : ok ? "" : "cms_split is off but roles.${r} is not the top level (it would roll cms to ${try(local.site_pin_of[r].tag, "?")})"],
   ))
   # Per role, the site commit it runs (the release file's; a role without a pin = the top-level commit).
   cms_role_commit = { for r in local.cms_roles : r => try(local.site_role_pins[r].commit, try(local.site_release.commit, "unknown")) }
@@ -174,14 +182,14 @@ locals {
   # --- the site roles on edge-alb (its output site_roles; absent until edge-alb is applied with it) -------------
   edge_roles      = try(local.edge.site_roles, { door = false, api_paths = false, api_tg_routed = false })
   edge_has_api_tg = contains(keys(local.tg), "cms-api")
-  cms_split_missing = var.cms_split ? compact([
+  cms_split_missing = local.cms_split ? compact([
     local.edge_has_api_tg ? "" : "edge-alb has no target group cms-api (apply edge-alb with services.cms-api first)",
     local.edge_roles.api_tg_routed ? "" : "no edge-alb rule forwards to cms-api yet (apply edge-alb with site_roles_door = true first)",
   ]) : []
-  cms_frontend_missing = var.cms_frontend_role == "frontend" ? compact([
-    var.cms_split ? "" : "cms_split is off (no worker would hold the timers lock, no api service would answer the api paths)",
+  cms_frontend_missing = local.cms_frontend_role == "frontend" ? compact([
+    local.cms_split ? "" : "cms_split is off (no worker would hold the timers lock, no api service would answer the api paths)",
     local.edge_roles.api_paths ? "" : "edge-alb's api paths are not on (site_roles_api_paths): the front end would be sent the api paths it no longer serves",
-    var.sizes["cms"].memory >= 4096 ? "" : "sizes.cms.memory is ${var.sizes["cms"].memory}: the front end needs >= 4096 (below it V8 halves its young generation — cms-roles.tf \"MEMORY\")",
+    local.cms_size.memory >= 4096 ? "" : "cms_size.memory (site-roles.json) is ${local.cms_size.memory}: the front end needs >= 4096 (below it V8 halves its young generation — cms-roles.tf \"MEMORY\")",
     local.is_parked["cms-worker"] ? "cms-worker is parked: nothing would lead" : "",
   ]) : []
 
@@ -209,7 +217,7 @@ locals {
   is_parked     = { for n in local.service_names : n => contains(var.parked_services, n) }
   # Running beside the engine in rehearsal mode would put a live-bucket service next to a scratch-bucket engine.
   # cms-api / cms-worker only when they exist (cms_split).
-  rehearsal_must_park = [for n in concat(["cms", "fm-api", "fm-worker", "fm-web"], var.cms_split ? ["cms-api", "cms-worker"] : []) : n if !local.is_parked[n]]
+  rehearsal_must_park = [for n in concat(["cms", "fm-api", "fm-worker", "fm-web"], local.cms_split ? ["cms-api", "cms-worker"] : []) : n if !local.is_parked[n]]
   # The data stack's scratch bucket (null until data is applied with it).
   rehearsal_bucket = try(local.data.rehearsal_vods_bucket.name, null)
   # S3_BUCKET of the engine: the scratch bucket in rehearsal mode, else the live one.
@@ -385,6 +393,10 @@ resource "terraform_data" "preflight" {
       error_message = "db_home = \"own\" needs network's product_task_security_group_ids entry for: ${join(", ", local.db_home_missing_sg)} (apply network first): without it the task cannot reach its own instance."
     }
     # The site's three roles (SPEC-SITE-ROLES-V1 §6; docs/runbooks/SITE-ROLES-PROD-SWITCH.md).
+    precondition {
+      condition     = contains(["all", "frontend"], local.cms_frontend_role) && local.cms_worker_capacity.min >= 0 && local.cms_worker_capacity.max >= local.cms_worker_capacity.min && local.cms_size.cpu >= 256 && local.cms_size.memory >= 512
+      error_message = "envs/prod2/site-roles.json (or the cms_* variables): frontend_role all | frontend, worker 0 <= min <= max, cms_size a Fargate size."
+    }
     precondition {
       condition     = length(local.cms_split_missing) == 0
       error_message = "cms_split = true: ${join("; ", local.cms_split_missing)}."

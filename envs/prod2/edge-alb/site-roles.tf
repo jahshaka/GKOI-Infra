@@ -25,6 +25,11 @@
 # 500–509 included).
 
 locals {
+  # THE SWITCHES: envs/prod2/site-roles.json (the committed step), unless the variable is set (tests).
+  site_roles_switches = jsondecode(file("${path.module}/../site-roles.json"))
+  site_roles_door_sw  = var.site_roles_door != null ? var.site_roles_door : local.site_roles_switches.door
+  site_roles_paths_sw = var.site_roles_api_paths != null ? var.site_roles_api_paths : local.site_roles_switches.api_paths
+
   site_roles_list   = jsondecode(file("${path.module}/site-roles/service-paths.json"))
   site_roles_source = jsondecode(file("${path.module}/site-roles/source.json"))
   # The vendored bytes are the recorded ones (a hand edit of the list is refused, as tools/site-roles-paths-check does).
@@ -33,7 +38,7 @@ locals {
   site_roles_has_api_tg = contains(keys(var.services), "cms-api")
   site_roles_api_tg     = local.site_roles_has_api_tg ? aws_lb_target_group.svc["cms-api"].arn : null
   # The door / the api rules exist only with the target group (terraform_data.site_roles refuses the switch without it).
-  site_roles_door_on = var.site_roles_door && local.site_roles_has_api_tg
+  site_roles_door_on = local.site_roles_door_sw && local.site_roles_has_api_tg
 
   # Values a generated rule spends besides its paths: the site hosts + (lock on) room for two secret values.
   site_roles_other_values   = length(local.cms_open_fqdns) + (local.site_lock ? 2 : 0)
@@ -44,10 +49,10 @@ locals {
   site_roles_api_chunks   = chunklist(local.site_roles_api_all, local.site_roles_paths_per_rule)
   site_roles_fe_chunks    = chunklist(local.site_roles_frontend_all, local.site_roles_paths_per_rule)
 
-  site_roles_api_rules = var.site_roles_api_paths && local.site_roles_has_api_tg ? {
+  site_roles_api_rules = local.site_roles_paths_sw && local.site_roles_has_api_tg ? {
     for i, g in local.site_roles_api_chunks : tostring(160 + i) => g
   } : {}
-  site_roles_frontend_rules = var.site_roles_api_paths && local.site_roles_has_api_tg ? {
+  site_roles_frontend_rules = local.site_roles_paths_sw && local.site_roles_has_api_tg ? {
     for i, g in local.site_roles_fe_chunks : tostring(150 + i) => g
   } : {}
 
@@ -59,7 +64,7 @@ locals {
   site_roles_bad_text = [for p in concat(local.site_roles_api_all, local.site_roles_frontend_all) : p if !(length(p) <= 128 && can(regex("^/[A-Za-z0-9_.$/~\"'@:+&*?-]*$", p)))]
 
   # The rules that carry ONLY api paths today and so follow the switch (main.tf cms_cdn_media / cms_origin_open).
-  site_roles_api_only_tg = var.site_roles_api_paths && local.site_roles_has_api_tg ? aws_lb_target_group.svc["cms-api"].arn : aws_lb_target_group.svc["cms"].arn
+  site_roles_api_only_tg = local.site_roles_paths_sw && local.site_roles_has_api_tg ? aws_lb_target_group.svc["cms-api"].arn : aws_lb_target_group.svc["cms"].arn
 
   site_roles_door_value = local.site_roles_door_on ? data.aws_secretsmanager_secret_version.site_roles_door[0].secret_string : ""
 }
@@ -104,7 +109,7 @@ resource "terraform_data" "site_roles" {
     # M1: undoing the switch while `cms` is the front end would send every app / game / webhook / Studio path to a
     # process that no longer serves them. Undo step D first (compute cms_frontend_role = "all", applied and steady).
     precondition {
-      condition     = var.site_roles_api_paths || local.site_roles_compute_frontend_role != "frontend"
+      condition     = local.site_roles_paths_sw || local.site_roles_compute_frontend_role != "frontend"
       error_message = "site_roles_api_paths = false while compute runs cms as the FRONT END (cms_roles.frontend_role = \"frontend\"): every api path would hit a process that does not serve it. UNDO ORDER: step D first (compute cms_frontend_role = \"all\", apply, steady), then this (docs/runbooks/SITE-ROLES-PROD-SWITCH.md)."
     }
     precondition {
@@ -112,7 +117,7 @@ resource "terraform_data" "site_roles" {
       error_message = "site-roles/service-paths.json is not the file source.json records (edited by hand?): re-vendor with tools/site-roles-paths-check update <site ref>."
     }
     precondition {
-      condition     = !(var.site_roles_door || var.site_roles_api_paths) || local.site_roles_has_api_tg
+      condition     = !(local.site_roles_door_sw || local.site_roles_paths_sw) || local.site_roles_has_api_tg
       error_message = "site_roles_door / site_roles_api_paths need the cms-api target group: services must hold \"cms-api\"."
     }
     precondition {
