@@ -79,17 +79,34 @@ data "aws_secretsmanager_secret_version" "site_roles_door" {
   secret_id = aws_secretsmanager_secret.site_roles_door[0].id
 }
 
-# The checks every plan makes (whatever the switches): the list is the vendored one, fits the quotas, and the
-# switches have what they need.
-resource "terraform_data" "site_roles" {
-  input = {
-    source_commit  = local.site_roles_source.commit
-    door           = var.site_roles_door
-    api_paths      = var.site_roles_api_paths
-    paths_per_rule = local.site_roles_paths_per_rule
+# What compute has made the `cms` service (audit of c5cab21, M1): its output cms_roles.frontend_role. Read only for the
+# check below; "all" while compute has no such output (before the roles commit is applied there).
+data "terraform_remote_state" "compute" {
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "prod2/compute/terraform.tfstate"
+    region = "us-west-2"
   }
+}
+
+locals {
+  site_roles_compute_frontend_role = try(data.terraform_remote_state.compute.outputs.cms_roles.frontend_role, "all")
+}
+
+# The checks every plan makes (whatever the switches): the list is the vendored one, fits the quotas, and the
+# switches have what they need. Its input is CONSTANT on purpose: a switch changes rules, never this resource, so a
+# step's plan lists exactly the rules it moves (the runbook's counts).
+resource "terraform_data" "site_roles" {
+  input = "the site roles' checks (site-roles.tf)"
 
   lifecycle {
+    # M1: undoing the switch while `cms` is the front end would send every app / game / webhook / Studio path to a
+    # process that no longer serves them. Undo step D first (compute cms_frontend_role = "all", applied and steady).
+    precondition {
+      condition     = var.site_roles_api_paths || local.site_roles_compute_frontend_role != "frontend"
+      error_message = "site_roles_api_paths = false while compute runs cms as the FRONT END (cms_roles.frontend_role = \"frontend\"): every api path would hit a process that does not serve it. UNDO ORDER: step D first (compute cms_frontend_role = \"all\", apply, steady), then this (docs/runbooks/SITE-ROLES-PROD-SWITCH.md)."
+    }
     precondition {
       condition     = local.site_roles_vendored_ok
       error_message = "site-roles/service-paths.json is not the file source.json records (edited by hand?): re-vendor with tools/site-roles-paths-check update <site ref>."

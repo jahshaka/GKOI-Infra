@@ -158,11 +158,11 @@ run "step_a_adds_two_services_cms_untouched" {
   assert {
     condition = (
       { for e in local.cms_web_containers.api[1].environment : e.name => e.value }["SERVER_ROLE"] == "api" &&
-      { for e in local.cms_web_containers.api[1].environment : e.name => e.value }["DB_POOL_SIZE"] == "8" &&
+      { for e in local.cms_web_containers.api[1].environment : e.name => e.value }["DB_POOL_SIZE"] == "12" &&
       { for e in local.cms_web_containers.api[1].environment : e.name => e.value }["NGINX_CACHE_DIR"] == "/data/nginx-cache" &&
       { for e in local.cms_web_containers.api[1].environment : e.name => e.value }["PORT"] == "8090"
     )
-    error_message = "api server: SERVER_ROLE=api, DB_POOL_SIZE 8, its own page cache dir, port 8090"
+    error_message = "api server: SERVER_ROLE=api, DB_POOL_SIZE 12 (4 go-live slots), its own page cache dir, port 8090"
   }
   assert {
     condition     = [for c in local.cms_web_containers.api : c.name] == ["cache-init", "server", "nginx"] && !contains([for e in local.cms_web_containers.api[2].environment : e.name], "CMS_API_UPSTREAM")
@@ -513,4 +513,204 @@ run "role_env_may_not_set_server_role" {
     cms_role_env = { api = { SERVER_ROLE = "all" } }
   }
   expect_failures = [var.cms_role_env]
+}
+
+# ---------- THE PIN RULE (audit of c5cab21, B1; compute main.tf) ----------
+
+# A full release (only = all): every pin = the top level.
+run "pin_rule_full_release_ok" {
+  command = plan
+  variables {
+    cms_split         = true
+    site_release_path = "tests/fixtures/aisolver-www.full.json"
+  }
+  override_data {
+    target = data.terraform_remote_state.edge
+    values = {
+      outputs = {
+        target_groups = {
+          cms        = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms/1", min_capacity = 1, max_capacity = 1 }
+          cms-api    = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms-api/1", min_capacity = 1, max_capacity = 1 }
+          engine-api = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/engine/1", min_capacity = 1, max_capacity = 1 }
+          fm-api     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fm/1", min_capacity = 1, max_capacity = 1 }
+          fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
+        }
+        engine_internal  = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+        private_services = { files_url = "http://i.example:3200", engine_url = "http://i.example:3100", fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1" }
+        site_roles       = { door = true, api_paths = false, api_tg_routed = true }
+      }
+    }
+  }
+  assert {
+    condition     = length(local.role_pin_problems) == 0
+    error_message = "the pin rule: ${join("; ", local.role_pin_problems)}"
+  }
+}
+
+# B1: a full release whose worker pin is older than the top level (a merged old roles block) — the migrator would run old code.
+run "pin_rule_full_release_with_a_stale_worker_refused" {
+  command = plan
+  variables {
+    cms_split         = true
+    site_release_path = "tests/fixtures/aisolver-www.full-stale-worker.json"
+  }
+  override_data {
+    target = data.terraform_remote_state.edge
+    values = {
+      outputs = {
+        target_groups = {
+          cms        = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms/1", min_capacity = 1, max_capacity = 1 }
+          cms-api    = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms-api/1", min_capacity = 1, max_capacity = 1 }
+          engine-api = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/engine/1", min_capacity = 1, max_capacity = 1 }
+          fm-api     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fm/1", min_capacity = 1, max_capacity = 1 }
+          fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
+        }
+        engine_internal  = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+        private_services = { files_url = "http://i.example:3200", engine_url = "http://i.example:3100", fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1" }
+        site_roles       = { door = true, api_paths = false, api_tg_routed = true }
+      }
+    }
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+# A page-only release (only = frontend): the front end = the top level, api = worker.
+run "pin_rule_page_only_ok" {
+  command = plan
+  variables {
+    cms_split         = true
+    site_release_path = "tests/fixtures/aisolver-www.page-only.json"
+  }
+  override_data {
+    target = data.terraform_remote_state.edge
+    values = {
+      outputs = {
+        target_groups = {
+          cms        = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms/1", min_capacity = 1, max_capacity = 1 }
+          cms-api    = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms-api/1", min_capacity = 1, max_capacity = 1 }
+          engine-api = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/engine/1", min_capacity = 1, max_capacity = 1 }
+          fm-api     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fm/1", min_capacity = 1, max_capacity = 1 }
+          fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
+        }
+        engine_internal  = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+        private_services = { files_url = "http://i.example:3200", engine_url = "http://i.example:3100", fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1" }
+        site_roles       = { door = true, api_paths = false, api_tg_routed = true }
+      }
+    }
+  }
+  assert {
+    condition     = length(local.role_pin_problems) == 0
+    error_message = "the pin rule: ${join("; ", local.role_pin_problems)}"
+  }
+}
+
+# only = frontend, but the api and the worker run different code.
+run "pin_rule_page_only_with_api_and_worker_apart_refused" {
+  command = plan
+  variables {
+    cms_split         = true
+    site_release_path = "tests/fixtures/aisolver-www.page-only-split-pins.json"
+  }
+  override_data {
+    target = data.terraform_remote_state.edge
+    values = {
+      outputs = {
+        target_groups = {
+          cms        = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms/1", min_capacity = 1, max_capacity = 1 }
+          cms-api    = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms-api/1", min_capacity = 1, max_capacity = 1 }
+          engine-api = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/engine/1", min_capacity = 1, max_capacity = 1 }
+          fm-api     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fm/1", min_capacity = 1, max_capacity = 1 }
+          fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
+        }
+        engine_internal  = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+        private_services = { files_url = "http://i.example:3200", engine_url = "http://i.example:3100", fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1" }
+        site_roles       = { door = true, api_paths = false, api_tg_routed = true }
+      }
+    }
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+# S1: the only partial release is page-only.
+run "pin_rule_only_api_refused" {
+  command = plan
+  variables {
+    cms_split         = true
+    site_release_path = "tests/fixtures/aisolver-www.only-api.json"
+  }
+  override_data {
+    target = data.terraform_remote_state.edge
+    values = {
+      outputs = {
+        target_groups = {
+          cms        = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms/1", min_capacity = 1, max_capacity = 1 }
+          cms-api    = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms-api/1", min_capacity = 1, max_capacity = 1 }
+          engine-api = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/engine/1", min_capacity = 1, max_capacity = 1 }
+          fm-api     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fm/1", min_capacity = 1, max_capacity = 1 }
+          fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
+        }
+        engine_internal  = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+        private_services = { files_url = "http://i.example:3200", engine_url = "http://i.example:3100", fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1" }
+        site_roles       = { door = true, api_paths = false, api_tg_routed = true }
+      }
+    }
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+# B1: before the split no pin may differ from the top level (it would roll cms to the old pin).
+run "pin_rule_before_the_split_page_only_refused" {
+  command = plan
+  variables {
+    cms_split         = false
+    site_release_path = "tests/fixtures/aisolver-www.page-only.json"
+  }
+  override_data {
+    target = data.terraform_remote_state.edge
+    values = {
+      outputs = {
+        target_groups = {
+          cms        = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms/1", min_capacity = 1, max_capacity = 1 }
+          cms-api    = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms-api/1", min_capacity = 1, max_capacity = 1 }
+          engine-api = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/engine/1", min_capacity = 1, max_capacity = 1 }
+          fm-api     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fm/1", min_capacity = 1, max_capacity = 1 }
+          fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
+        }
+        engine_internal  = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+        private_services = { files_url = "http://i.example:3200", engine_url = "http://i.example:3100", fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1" }
+        site_roles       = { door = true, api_paths = false, api_tg_routed = true }
+      }
+    }
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+# Before the split a full release's pins (all = the top level) are fine.
+run "pin_rule_before_the_split_full_ok" {
+  command = plan
+  variables {
+    cms_split         = false
+    site_release_path = "tests/fixtures/aisolver-www.full.json"
+  }
+  override_data {
+    target = data.terraform_remote_state.edge
+    values = {
+      outputs = {
+        target_groups = {
+          cms        = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms/1", min_capacity = 1, max_capacity = 1 }
+          cms-api    = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/cms-api/1", min_capacity = 1, max_capacity = 1 }
+          engine-api = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/engine/1", min_capacity = 1, max_capacity = 1 }
+          fm-api     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fm/1", min_capacity = 1, max_capacity = 1 }
+          fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
+        }
+        engine_internal  = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+        private_services = { files_url = "http://i.example:3200", engine_url = "http://i.example:3100", fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1" }
+        site_roles       = { door = true, api_paths = false, api_tg_routed = true }
+      }
+    }
+  }
+  assert {
+    condition     = length(local.role_pin_problems) == 0
+    error_message = "the pin rule: ${join("; ", local.role_pin_problems)}"
+  }
 }

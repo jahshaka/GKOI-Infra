@@ -513,6 +513,54 @@ resource "aws_cloudwatch_dashboard" "prod2" {
   })
 }
 
+# The site's web target groups (audit of c5cab21, S3): NO healthy target is the outage the unhealthy-host alarm above
+# cannot see (0 unhealthy of 0 targets is "fine"). Missing data = BREACHING: a group with no healthy target reports
+# nothing. cms-api's group exists from edge-alb step A1 but gets its first target only at compute step A4 — apply
+# this stack AFTER A4 (the runbook), or this alarm is red in between. And each group's own 5xx (the ALB-wide alarm above
+# cannot say which role is failing).
+locals {
+  site_web_tgs = { for k, v in local.edge.target_groups : k => v if contains(var.site_role_target_groups, k) }
+}
+
+resource "aws_cloudwatch_metric_alarm" "site_no_healthy_target" {
+  for_each            = local.site_web_tgs
+  alarm_name          = "gkoi-prod2-${each.key}-no-healthy-target"
+  alarm_description   = "${each.key}: no healthy target for 3 minutes (the site role behind it is down)"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HealthyHostCount"
+  dimensions          = { LoadBalancer = local.edge.alb_arn_suffix, TargetGroup = each.value.arn_suffix }
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 3
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "site_target_5xx" {
+  for_each            = local.site_web_tgs
+  alarm_name          = "gkoi-prod2-${each.key}-target-5xx"
+  alarm_description   = "${each.key}: more than ${var.alb_5xx_per_5min} target 5xx in 5 minutes"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HTTPCode_Target_5XX_Count"
+  dimensions          = { LoadBalancer = local.edge.alb_arn_suffix, TargetGroup = each.value.arn_suffix }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = var.alb_5xx_per_5min
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# NOT observable from AWS: "the worker task runs but nobody holds the timers lock" (or the leader is wedged). The site
+# watches that itself from EVERY process (aisolver-www lib/leader-watch.ts: `no_leader` > 60 s, `leader_stalled` > 90 s)
+# and raises its standing `site.health_alert` — the notifications page's Admin tab for every active admin and red on
+# Admin → Servers (lib/health-alerts.ts). It does not reach this SNS topic.
+#
 # The site's worker has no target group, so no unhealthy-target alarm: its running task count instead (Container
 # Insights is on in the cluster). Missing data = OK (before the service exists). The site raises its own "no leader for
 # > 60 s" alert from every web process too.

@@ -14,7 +14,7 @@
 # /gkoi/prod2/ecs/cms-server and cms-nginx (one stream PREFIX per service, below: a Logs Insights query reads every role
 # in one group, e.g. the sidecar's `api paths sha256` beside the server's `servicePathsSha256`).
 #
-# Per role (cms_role_env): SERVER_ROLE; DB_POOL_SIZE as DEV's shape (front end 10 = the default, api 8, worker 8); the
+# Per role (cms_role_env): SERVER_ROLE; DB_POOL_SIZE front end 10 (the default), api 12 (4 go-live slots), worker 8; the
 # worker has no NGINX_CACHE_DIR (no page cache of its own; the site still ANNOUNCES purges from it — F6).
 #
 # THE SIDECAR in each web task forwards EVERY path to its own task's server: CMS_API_UPSTREAM is not set (the sidecar's

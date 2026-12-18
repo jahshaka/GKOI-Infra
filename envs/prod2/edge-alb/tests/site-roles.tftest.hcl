@@ -61,6 +61,12 @@ override_resource {
   values = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/gkoi-p2-fm-web/0000000000000000" }
 }
 
+# compute's state (site-roles.tf M1 check): cms still "all" — the shape before the switch. Added 2026-12-18 (mock only).
+override_data {
+  target = data.terraform_remote_state.compute
+  values = { outputs = { cms_roles = { frontend_role = "all" } } }
+}
+
 override_data {
   target = data.terraform_remote_state.network
   values = {
@@ -326,5 +332,42 @@ run "without_cms_api_nothing_is_added" {
   assert {
     condition     = length(aws_secretsmanager_secret.site_roles_door) == 0 && !contains(keys(aws_lb_target_group.svc), "cms-api") && length(output.listener_rule_table) == 21
     error_message = "nothing of the roles without cms-api"
+  }
+}
+
+# M1 (audit of c5cab21): the switch may not be undone while compute runs cms as the front end — undo D first.
+run "paths_off_refused_while_cms_is_the_front_end" {
+  command = plan
+  override_data {
+    target = data.terraform_remote_state.compute
+    values = { outputs = { cms_roles = { frontend_role = "frontend" } } }
+  }
+  expect_failures = [terraform_data.site_roles]
+}
+
+run "paths_on_allowed_while_cms_is_the_front_end" {
+  command = plan
+  variables {
+    site_roles_api_paths = true
+  }
+  override_data {
+    target = data.terraform_remote_state.compute
+    values = { outputs = { cms_roles = { frontend_role = "frontend" } } }
+  }
+  assert {
+    condition     = length(aws_lb_listener_rule.site_roles_api) == 7
+    error_message = "the paths stay on"
+  }
+}
+
+run "compute_without_the_roles_output_reads_as_all" {
+  command = plan
+  override_data {
+    target = data.terraform_remote_state.compute
+    values = { outputs = {} }
+  }
+  assert {
+    condition     = local.site_roles_compute_frontend_role == "all"
+    error_message = "no cms_roles output = all (today's compute state)"
   }
 }

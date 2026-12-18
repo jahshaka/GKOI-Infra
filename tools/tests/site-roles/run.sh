@@ -18,21 +18,33 @@ expect_rc() { # <name> <want rc> <got rc> [<want text> <got text>]
 . "$TOOLS/lib/site-roles.sh"
 
 # ---------- a throwaway site repo ----------
+# views/reached.ts is imported by lib/x.ts (api / worker code can run it); views/home.ts by no lib / wire / api router.
 S="$W/site"
 git init -q -b main "$S"
 gc() { git -C "$S" -c user.name=t -c user.email=t@t commit -q -m "$1"; git -C "$S" rev-parse HEAD; }
-mkdir -p "$S/apps/server/src/views" "$S/apps/server/src/lib" "$S/apps/server/src/db/migrations" "$S/packages/theme-aisolver" "$S/infra/roles" "$S/packages/labs/src/migrations"
-echo a > "$S/apps/server/src/views/home.ts"; echo a > "$S/apps/server/src/lib/x.ts"; echo '{}' > "$S/infra/roles/service-paths.json"
+mkdir -p "$S/apps/server/src/views" "$S/apps/server/src/lib" "$S/apps/server/src/routes" "$S/apps/server/src/db/migrations" "$S/packages/theme-aisolver" "$S/infra/roles" "$S/packages/labs/src/migrations"
+echo "export const a = 1;" > "$S/apps/server/src/views/home.ts"
+echo "export const r = 1;" > "$S/apps/server/src/views/reached.ts"
+echo "export const d = 1;" > "$S/apps/server/src/views/deep.ts"
+echo "import { d } from './deep.js'; export const v = d;" > "$S/apps/server/src/views/via.ts"
+echo "import { r } from '../views/reached.js'; export const x = r;" > "$S/apps/server/src/lib/x.ts"
+echo "import { a } from '../views/home.js'; export const page = a;" > "$S/apps/server/src/routes/site.ts"
+echo "import { v } from '../views/via.js'; app.get('/api/v1/app/me', () => v);" > "$S/apps/server/src/routes/app-api.ts"
+printf '{"api":["/api/v1/app","/api/v1/app/*","/events"],"frontendExceptions":[]}\n' > "$S/infra/roles/service-paths.json"
 git -C "$S" add -A; C0="$(gc base)"
-echo b > "$S/packages/theme-aisolver/site.css"; echo b > "$S/apps/server/src/views/home.ts"; echo b > "$S/docs.md"
+echo "/* b */" > "$S/packages/theme-aisolver/site.css"; echo "export const a = 2;" > "$S/apps/server/src/views/home.ts"; echo b > "$S/docs.md"
 git -C "$S" add -A; C_PAGE="$(gc page)"
-echo c > "$S/apps/server/src/lib/x.ts"; git -C "$S" add -A; C_LIB="$(gc lib)"
+echo "export const x = 2;" >> "$S/apps/server/src/lib/x.ts"; git -C "$S" add -A; C_LIB="$(gc lib)"
+git -C "$S" checkout -q "$C0"; git -C "$S" checkout -q -b vr
+echo "export const r = 2;" > "$S/apps/server/src/views/reached.ts"; git -C "$S" add -A; C_VREACH="$(gc vreach)"
+git -C "$S" checkout -q "$C0"; git -C "$S" checkout -q -b vd
+echo "export const d = 2;" > "$S/apps/server/src/views/deep.ts"; git -C "$S" add -A; C_VDEEP="$(gc vdeep)"
 git -C "$S" checkout -q "$C0"; git -C "$S" checkout -q -b side
 echo m > "$S/apps/server/src/db/migrations/999_x.sql"; git -C "$S" add -A; C_MIG="$(gc mig)"
 git -C "$S" checkout -q "$C0"; git -C "$S" checkout -q -b side2
 echo m > "$S/packages/labs/src/migrations/0001.ts"; git -C "$S" add -A; C_MIG2="$(gc mig2)"
 git -C "$S" checkout -q "$C0"; git -C "$S" checkout -q -b side3
-echo '{"api":[]}' > "$S/infra/roles/service-paths.json"; git -C "$S" add -A; C_ROLES="$(gc roles)"
+printf '{"api":["/api/v1/app"],"frontendExceptions":[]}\n' > "$S/infra/roles/service-paths.json"; git -C "$S" add -A; C_ROLES="$(gc roles)"
 git -C "$S" checkout -q main
 
 d() { printf 'sha256:%064d' "$1"; }
@@ -45,35 +57,39 @@ img gkoi-1 "$C0" 10 > "$W/rel0.json"        # today's file shape: no roles
 # ---------- site_roles_pins ----------
 img gkoi-2 "$C_PAGE" 20 > "$W/new.json"
 site_roles_pins "$W/rel0.json" "$W/new.json" all > "$W/all.json"
-if jq -e --arg c "$C_PAGE" '.tag == "gkoi-2" and ([.roles[] | .commit == $c and .images["cms-server"].digest == "sha256:\("0" * 62)20"] | all) and (.roles | keys == ["api", "frontend", "worker"])' "$W/all.json" >/dev/null; then
-  ok "a full release moves every role to the new build"
+if jq -e --arg c "$C_PAGE" '.tag == "gkoi-2" and .only == "all" and ([.roles[] | .commit == $c and .tag == "gkoi-2" and .images["cms-server"].digest == "sha256:\("0" * 62)20"] | all) and (.roles | keys == ["api", "frontend", "worker"])' "$W/all.json" >/dev/null; then
+  ok "a full release: only = all, every role on the new build (= the top level)"
 else bad "a full release moves every role" "$(cat "$W/all.json")"; fi
 site_roles_pins "$W/rel0.json" "$W/new.json" frontend > "$W/fe.json"
-if jq -e --arg c0 "$C0" --arg c "$C_PAGE" '.tag == "gkoi-2" and .roles.frontend.commit == $c and .roles.api.commit == $c0 and .roles.worker.commit == $c0 and .roles.api.images["cms-server"].digest == "sha256:\("0" * 62)10" and .roles.frontend.images["cms-nginx"].digest == "sha256:\("0" * 62)21"' "$W/fe.json" >/dev/null; then
-  ok "--only frontend from a file without roles: the front end moves, api + worker keep the old top level"
+if jq -e --arg c0 "$C0" --arg c "$C_PAGE" '.tag == "gkoi-2" and .only == "frontend" and .roles.frontend.commit == $c and .roles.api.commit == $c0 and .roles.worker.commit == $c0 and .roles.api == .roles.worker and .roles.api.images["cms-server"].digest == "sha256:\("0" * 62)10" and .roles.frontend.images["cms-nginx"].digest == "sha256:\("0" * 62)21"' "$W/fe.json" >/dev/null; then
+  ok "--only frontend: only = frontend, the front end on the top level, api = worker on the old code"
 else bad "--only frontend from a file without roles" "$(cat "$W/fe.json")"; fi
 img gkoi-3 "$C_PAGE" 30 > "$W/new3.json"
-site_roles_pins "$W/fe.json" "$W/new3.json" api > "$W/api.json"
-if jq -e --arg c0 "$C0" '.roles.api.tag == "gkoi-3" and .roles.frontend.tag == "gkoi-2" and .roles.worker.tag == "gkoi-1" and .roles.worker.commit == $c0' "$W/api.json" >/dev/null; then
-  ok "--only api keeps the front end's and the worker's existing pins"
-else bad "--only api keeps the other pins" "$(cat "$W/api.json")"; fi
-if jq -e '[.roles[].images | keys == ["cms-nginx", "cms-server"]] | all' "$W/api.json" >/dev/null; then ok "a pin carries exactly the server + sidecar images (deployed as a pair)"; else bad "pin images"; fi
+site_roles_pins "$W/fe.json" "$W/new3.json" all > "$W/all3.json"
+if jq -e '.only == "all" and ([.roles[] | .tag == "gkoi-3"] | all)' "$W/all3.json" >/dev/null; then ok "a full release after a page-only one puts every role back on the top level"; else bad "full after page-only" "$(cat "$W/all3.json")"; fi
+if site_roles_pins "$W/fe.json" "$W/new3.json" api >/dev/null 2>&1; then bad "site_roles_pins accepted 'api'"; else ok "site_roles_pins refuses any role but frontend (S1)"; fi
+if jq -e '[.roles[].images | keys == ["cms-nginx", "cms-server"]] | all' "$W/fe.json" >/dev/null; then ok "a pin carries exactly the server + sidecar images (deployed as a pair)"; else bad "pin images"; fi
+
+# ---------- tools/lib/site-views-reached.py ----------
+T0="$W/tree0"; mkdir -p "$T0"; git -C "$S" archive "$C0" apps/server/src infra/roles/service-paths.json | tar -x -C "$T0"
+got="$(python3 -I "$TOOLS/lib/site-views-reached.py" "$T0")"
+want="$(printf '%s\n' apps/server/src/views/deep.ts apps/server/src/views/reached.ts apps/server/src/views/via.ts)"
+if [ "$got" = "$want" ]; then ok "views reached: lib's import, an api router's import and ITS import (transitive); not the page router's"; else bad "views reached" "$got"; fi
 
 # ---------- site_roles_only_check ----------
-out="$(site_roles_only_check "$S" frontend "$C_PAGE" "$W/rel0.json" 2>&1)"; expect_rc "page-only diff (theme, views, docs) → frontend allowed" 0 $?
-out="$(site_roles_only_check "$S" frontend "$C_LIB" "$W/rel0.json" 2>&1)"; expect_rc "lib/ change → frontend refused" 1 $? "apps/server/src/lib/x.ts — not a page file" "$out"
-out="$(site_roles_only_check "$S" api "$C_LIB" "$W/rel0.json" 2>&1)"; expect_rc "lib/ change → api-only allowed (no allow-list for api)" 0 $?
-out="$(site_roles_only_check "$S" frontend "$C_MIG" "$W/rel0.json" 2>&1)"; expect_rc "a server migration → frontend refused" 1 $? "a MIGRATION" "$out"
-out="$(site_roles_only_check "$S" worker "$C_MIG2" "$W/rel0.json" 2>&1)"; expect_rc "a module migration → worker refused too" 1 $? "packages/labs/src/migrations/0001.ts — a MIGRATION" "$out"
-out="$(site_roles_only_check "$S" api "$C_ROLES" "$W/rel0.json" 2>&1)"; expect_rc "infra/roles change → api refused" 1 $? "the route / api path contract" "$out"
-# the other roles must run an ANCESTOR of the new commit
+out="$(site_roles_only_check "$S" frontend "$C_PAGE" "$W/rel0.json" 2>&1)"; expect_rc "page-only diff (theme, an unreached view, docs) → allowed" 0 $? 
+out="$(site_roles_only_check "$S" frontend "$C_LIB" "$W/rel0.json" 2>&1)"; expect_rc "lib/ change → refused" 1 $? "apps/server/src/lib/x.ts — not a page file" "$out"
+out="$(site_roles_only_check "$S" frontend "$C_VREACH" "$W/rel0.json" 2>&1)"; expect_rc "a view lib/ imports → refused (S2)" 1 $? "views/reached.ts — a view the api / worker code reaches" "$out"
+out="$(site_roles_only_check "$S" frontend "$C_VDEEP" "$W/rel0.json" 2>&1)"; expect_rc "a view an api router reaches transitively → refused (S2)" 1 $? "views/deep.ts — a view the api / worker code reaches" "$out"
+out="$(site_roles_only_check "$S" frontend "$C_MIG" "$W/rel0.json" 2>&1)"; expect_rc "a server migration → refused" 1 $? "a MIGRATION" "$out"
+out="$(site_roles_only_check "$S" frontend "$C_MIG2" "$W/rel0.json" 2>&1)"; expect_rc "a module migration → refused" 1 $? "packages/labs/src/migrations/0001.ts — a MIGRATION" "$out"
+out="$(site_roles_only_check "$S" frontend "$C_ROLES" "$W/rel0.json" 2>&1)"; expect_rc "infra/roles change → refused" 1 $? "the route / api path contract" "$out"
+out="$(site_roles_only_check "$S" api "$C_PAGE" "$W/rel0.json" 2>&1)"; expect_rc "--only api → refused (S1: page-only is the only partial release)" 1 $? "the only partial release is page-only" "$out"
+out="$(site_roles_only_check "$S" worker "$C_PAGE" "$W/rel0.json" 2>&1)"; expect_rc "--only worker → refused (S1)" 1 $? "the only partial release is page-only" "$out"
 img gkoi-x "$C_MIG" 40 > "$W/relmig.json"
-out="$(site_roles_only_check "$S" frontend "$C_PAGE" "$W/relmig.json" 2>&1)"; expect_rc "the other roles' commit is not an ancestor → refused" 1 $? "not an ancestor" "$out"
-# the diff is against EACH other role's pin: api at C_PAGE, worker still at C0 → lib/ change vs worker is refused for api-only? (api moving: vs frontend + worker)
-site_roles_pins "$W/rel0.json" "$W/new.json" frontend > "$W/fe2.json"   # frontend @ C_PAGE, api + worker @ C0
-out="$(site_roles_only_check "$S" frontend "$C_LIB" "$W/fe2.json" 2>&1)"; expect_rc "page-only after a page-only: still vs api/worker's C0 → lib/ refused" 1 $? "vs api @" "$out"
+out="$(site_roles_only_check "$S" frontend "$C_PAGE" "$W/relmig.json" 2>&1)"; expect_rc "the api's commit is not an ancestor → refused" 1 $? "not an ancestor" "$out"
+out="$(site_roles_only_check "$S" frontend "$C_LIB" "$W/fe.json" 2>&1)"; expect_rc "page-only after a page-only: still against the api's C0 → lib/ refused" 1 $? "vs api @" "$out"
 out="$(site_roles_only_check "$S" frontend "$C_PAGE" /nonexistent.json 2>&1)"; expect_rc "no release file → refused" 1 $? "first release" "$out"
-out="$(site_roles_only_check "$S" web "$C_PAGE" "$W/rel0.json" 2>&1)"; expect_rc "unknown role → refused" 1 $? "unknown role" "$out"
 
 # ---------- gkoi-release --only: refused before anything is built ----------
 mkdir -p "$W/ws/gkoi-infra/tools/lib" "$W/ws/gkoi-infra/envs/prod2/releases" "$W/ws/gkoi-infra/buildspecs"
@@ -87,7 +103,8 @@ mkdir -p "$W/ws/mikaido"; git init -q -b main "$W/ws/mikaido"
 GR() { env GKOI_WORKSPACE="$W/ws" GKOI_AWS=/nonexistent PATH="$PATH" bash "$W/ws/gkoi-infra/tools/gkoi-release" "$@" 2>&1; }
 out="$(GR aisolver-www gkoi-2099.01.01-1 --only frontend --dry-run)"; expect_rc "gkoi-release --only frontend with a lib/ change → refused" 1 $? "--only frontend refused" "$out"
 out="$(GR aisolver-www gkoi-2099.01.01-2 --only frontend --dry-run)"; expect_rc "gkoi-release --only frontend, page files only → passes the check (dry run)" 0 $? "only the frontend pin moves" "$out"
-out="$(GR mikaido gkoi-2099.01.01-1 --only api --dry-run)"; expect_rc "--only on another repo → refused" 1 $? "--only is for aisolver-www" "$out"
+out="$(GR aisolver-www gkoi-2099.01.01-2 --only api --dry-run)"; expect_rc "gkoi-release --only api → refused (S1)" 1 $? "the only partial release is page-only" "$out"
+out="$(GR mikaido gkoi-2099.01.01-1 --only frontend --dry-run)"; expect_rc "--only on another repo → refused" 1 $? "--only is for aisolver-www" "$out"
 
 # ---------- site-roles-paths-check ----------
 mkdir -p "$W/pc/gkoi-infra/tools/lib" "$W/pc/gkoi-infra/envs/prod2/edge-alb/site-roles"

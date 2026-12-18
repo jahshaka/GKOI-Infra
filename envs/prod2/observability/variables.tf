@@ -93,3 +93,9 @@ variable "site_role_services" {
   type        = list(string)
   default     = ["cms", "cms-api", "cms-worker"]
 }
+
+variable "site_role_target_groups" {
+  description = "The site's web target groups (edge-alb output keys) that get the no-healthy-target and per-group 5xx alarms."
+  type        = list(string)
+  default     = ["cms", "cms-api"]
+}

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# site-roles-worker-check: is the site's WORKER alive and in the state the next step needs? (GKOIBuilder
+# SPEC-SITE-ROLES-V1 §6; docs/runbooks/SITE-ROLES-PROD-SWITCH.md "BEFORE D"). READ ONLY.
+#
+#   site-roles-worker-check before-d [--db]   the worker is up and WAITING: cms is still `all` and leads, so no worker may
+#                                             have armed the timers yet
+#   site-roles-worker-check after-d  [--db]   the worker LEADS: one worker task armed the timers after the hand-over
+#
+# Checks (each a line; exit 0 only when all pass, 1 otherwise, 2 usage):
+#   1. ECS service cms-worker: one deployment, rolloutState COMPLETED, runningCount = desiredCount >= 1
+#   2. every RUNNING cms-worker task: lastStatus RUNNING, task healthStatus HEALTHY, container `server` HEALTHY
+#   3. its log (group /gkoi/prod2/ecs/cms-server, streams cms-worker/…, since the task started): the boot finished as a
+#      worker — `routers mounted for this role` with "role":"worker" (aisolver-www apps/server/src/index.ts) — and
+#      `timers armed (this process holds the timers lock)` (lib/timer-singleton.ts): ABSENT before D (a waiting worker logs
+#      nothing while it polls — @cms/kernel singleton-lock retries at debug), PRESENT in exactly one task after D
+#   4. --db: cms_instances (aisolver-www migrations 008 + 015) through the read-only scripts/session-tools/prod-psql.sh of
+#      the workspace (a one-off ops task, 30–90 s): a worker row seen in the last minute with leader = false (before D;
+#      plus an `all` row with leader = true) / leader = true (after D)
+# Needs gkoi-aws with ecs:Describe* / ListTasks and logs:FilterLogEvents (the orchestrator role's read rights — not
+# re-checked here); --db needs iam/gkoi-orchestrator-ops.json.
+set -euo pipefail
+GKOI_TOOL=site-roles-worker-check
+# shellcheck source=lib/gkoi-tools.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || usage
+MODE="$1"; shift
+case "$MODE" in before-d|after-d) ;; *) usage ;; esac
+DB=0
+while [ $# -gt 0 ]; do case "$1" in --db) DB=1; shift ;; -h|--help) usage ;; *) die "unknown argument $1" ;; esac; done
+CLUSTER="${GKOI_CLUSTER:-gkoi-prod2}" SERVICE="${GKOI_WORKER_SERVICE:-cms-worker}" GROUP="/gkoi/prod2/ecs/cms-server"
+GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/site-roles-worker.XXXXXX")"
+trap 'rm -rf "$GKOI_WORK"' EXIT
+pass=0 fail=0
+line() { if [ "$1" = 1 ]; then pass=$((pass + 1)); printf 'PASS %s\n' "$2"; else fail=$((fail + 1)); printf 'FAIL %s\n' "$2"; fi; }
+
+# 1. the service
+svc="$(awsc ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --output json)" || die "describe-services failed"
+read -r ndep roll run want < <(jq -r '.services[0] | "\(.deployments | length) \(.deployments[0].rolloutState // "none") \(.runningCount) \(.desiredCount)"' <<<"$svc")
+ok=0; [ "$ndep" = 1 ] && [ "$roll" = COMPLETED ] && [ "$run" = "$want" ] && [ "$want" -ge 1 ] && ok=1
+line "$ok" "service $SERVICE: $ndep deployment(s), rollout $roll, running $run / desired $want"
+
+# 2. the tasks
+arns="$(awsc ecs list-tasks --cluster "$CLUSTER" --service-name "$SERVICE" --desired-status RUNNING --query 'taskArns' --output json)" || die "list-tasks failed"
+[ "$(jq length <<<"$arns")" -gt 0 ] || { line 0 "no RUNNING task of $SERVICE"; say "$pass passed, $fail failed"; exit 1; }
+mapfile -t task_arns < <(jq -r '.[]' <<<"$arns")
+tasks="$(awsc ecs describe-tasks --cluster "$CLUSTER" --tasks "${task_arns[@]}" --output json)" || die "describe-tasks failed"
+while IFS=' ' read -r id last health chealth started; do
+  ok=0; [ "$last" = RUNNING ] && [ "$health" = HEALTHY ] && [ "$chealth" = HEALTHY ] && ok=1
+  line "$ok" "task $id: $last, task health $health, container server $chealth (started $started)"
+done < <(jq -r '.tasks[] | "\(.taskArn | split("/") | last) \(.lastStatus) \(.healthStatus) \((.containers[] | select(.name == "server") | .healthStatus) // "none") \(.startedAt // "?")"' <<<"$tasks")
+since_ms="$(jq -r '[.tasks[].startedAt // empty | sub("\\.[0-9]+"; "") | sub("(?<z>[+-][0-9]{2}:[0-9]{2}|Z)$"; "Z") | fromdateiso8601] | min // (now - 86400) | . * 1000 | floor' <<<"$tasks" 2>/dev/null || echo 0)"
+
+# 3. the log
+logs() { # <filter pattern> → the matching messages (one per line)
+  awsc logs filter-log-events --log-group-name "$GROUP" --log-stream-name-prefix "$SERVICE/" \
+    --start-time "$since_ms" --filter-pattern "$1" --query 'events[].[logStreamName, message]' --output text
+}
+booted="$(logs '"routers mounted for this role"')" || die "filter-log-events failed"
+n_boot="$(grep -c '"role":"worker"' <<<"$booted" || true)"
+ok=0; [ "$n_boot" -ge 1 ] && ok=1
+line "$ok" "the log: $n_boot worker boot line(s) 'routers mounted for this role' (\"role\":\"worker\") since the task started"
+armed="$(logs '"timers armed"')" || die "filter-log-events failed"
+n_armed="$(grep -c 'timers armed' <<<"$armed" || true)"
+n_armed_tasks="$(awk 'NF { print $1 }' <<<"$armed" | sort -u | grep -c . || true)"
+if [ "$MODE" = before-d ]; then
+  ok=0; [ "$n_armed" = 0 ] && ok=1
+  line "$ok" "the log: no worker has armed the timers (cms, still all, leads; the worker waits — it logs nothing while it polls)"
+else
+  ok=0; [ "$n_armed_tasks" = 1 ] && ok=1
+  line "$ok" "the log: 'timers armed' in $n_armed_tasks worker task stream(s) (want exactly 1: the leader)"
+fi
+
+# 4. the database
+if [ "$DB" = 1 ]; then
+  PSQL="$GKOI_WORKSPACE/scripts/session-tools/prod-psql.sh"
+  [ -x "$PSQL" ] || die "no $PSQL"
+  rows="$("$PSQL" cms -c "SELECT role, coalesce(leader::text, '?'), extract(epoch FROM now() - seen_at)::int FROM cms_instances WHERE seen_at > now() - interval '1 minute' ORDER BY role")" \
+    || die "prod-psql failed"
+  printf '%s\n' "$rows" | sed 's/^/     cms_instances: /'
+  if [ "$MODE" = before-d ]; then
+    ok=0; grep -q '^worker|false|' <<<"$rows" && grep -q '^all|true|' <<<"$rows" && ok=1
+    line "$ok" "cms_instances: a live worker row, not the leader; a live all row that leads"
+  else
+    ok=0; [ "$(grep -c '^worker|true|' <<<"$rows")" = 1 ] && ! grep -q '|true|' <<<"$(grep -v '^worker|' <<<"$rows")" && ok=1
+    line "$ok" "cms_instances: exactly one live worker leads, nothing else leads"
+  fi
+fi
+say "$pass passed, $fail failed"
+[ "$fail" = 0 ]

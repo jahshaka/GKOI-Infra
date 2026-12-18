@@ -114,7 +114,8 @@ variable "worker_capacity" {
     fm-worker     = { min = 1, max = 1 }
     # The site's worker (SPEC-SITE-ROLES-V1): max 1 by design — only the timers-lock holder works, so a second task would
     # only idle as a standby (and CPU target tracking would add one exactly when the leader is busy). A warm standby
-    # (failover in ~2 s instead of an ECS replacement) is min = max = 2: safe, the lock decides.
+    # (failover in ~2 s instead of an ECS replacement) is min = max = 2: safe, the lock decides — the runbook sets it for
+    # the leader hand-over (step D0) and back to 1 / 1 at step E.
     cms-worker = { min = 1, max = 1 }
   }
 }
@@ -536,11 +537,11 @@ variable "cms_frontend_role" {
 }
 
 variable "cms_role_env" {
-  description = "Per role, plain env merged OVER the site's env (cms_server_env) for that role's server container. DB_POOL_SIZE as DEV's roles shape (docker-compose.roles.yml: front end 10 = the default, api 8, worker 8). SERVER_ROLE is set by the stack, never here."
+  description = "Per role, plain env merged OVER the site's env (cms_server_env) for that role's server container. DB_POOL_SIZE: front end 10 (the default), api 12 (audit M3: the api role runs the browser go-lives, floor(pool / 3) slots = 4 — DEV's 8 would give 2), worker 8. SERVER_ROLE is set by the stack, never here."
   type        = map(map(string))
   default = {
     frontend = {}
-    api      = { DB_POOL_SIZE = "8" }
+    api      = { DB_POOL_SIZE = "12" } # 4 browser go-live slots (goLiveSlotsFor = floor(pool / 3)); 8 would give 2, fewer than the one process's 3
     worker   = { DB_POOL_SIZE = "8" }
   }
   validation {

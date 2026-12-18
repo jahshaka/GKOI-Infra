@@ -64,3 +64,19 @@ run "site_roles_alarms_and_widget" {
     error_message = "the per-role widget: CPU + memory for cms, cms-api, cms-worker, appended last (the earlier widgets keep their places)"
   }
 }
+
+run "site_web_target_groups_alarms" {
+  command = plan
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.site_no_healthy_target["cms-api"].metric_name == "HealthyHostCount" &&
+      aws_cloudwatch_metric_alarm.site_no_healthy_target["cms-api"].treat_missing_data == "breaching" &&
+      aws_cloudwatch_metric_alarm.site_no_healthy_target["cms-api"].comparison_operator == "LessThanThreshold" &&
+      aws_cloudwatch_metric_alarm.site_no_healthy_target["cms"].dimensions["TargetGroup"] == "targetgroup/cms/1" &&
+      aws_cloudwatch_metric_alarm.site_target_5xx["cms-api"].metric_name == "HTTPCode_Target_5XX_Count" &&
+      aws_cloudwatch_metric_alarm.site_target_5xx["cms"].threshold == 20 &&
+      length(aws_cloudwatch_metric_alarm.site_no_healthy_target) == 2 && length(aws_cloudwatch_metric_alarm.site_target_5xx) == 2
+    )
+    error_message = "S3: no-healthy-target (missing = breaching) and target-5xx alarms for cms and cms-api only"
+  }
+}

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# site-roles-rollout-check: after a compute apply, does each service RUN the task definition revision Terraform just
+# registered? (GKOIBuilder SPEC-SITE-ROLES-V1; docs/runbooks/SITE-ROLES-PROD-SWITCH.md — after EVERY compute apply). READ ONLY.
+#
+#   site-roles-rollout-check [<service> …]     default: cms-worker cms-api cms (the roll order)
+#
+# WHY: `wait_for_steady_state` does NOT catch a circuit-breaker rollback. hashicorp/aws v5.100.0 (this repo's lock file),
+# internal/service/ecs/service.go `statusServiceWaitForStable`: "stable" = exactly ONE deployment and runningCount ==
+# desiredCount — no rolloutState check. After a rollback ECS is left with one deployment (the OLD revision) at its
+# desired count: the waiter returns, the apply reports SUCCESS, and (cms_roll_order_wait) the front end rolls next.
+# Per service (exit 0 only when all pass, 1 otherwise):
+#   - one deployment, rolloutState COMPLETED, runningCount = desiredCount
+#   - that deployment's task definition = the family's LATEST ACTIVE revision (what the apply registered; a replaced
+#     revision is deregistered = INACTIVE, so a service still on it was rolled back or never rolled)
+#   - every RUNNING task runs that revision
+set -euo pipefail
+GKOI_TOOL=site-roles-rollout-check
+# shellcheck source=lib/gkoi-tools.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+case "${1:-}" in -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+CLUSTER="${GKOI_CLUSTER:-gkoi-prod2}"
+[ $# -gt 0 ] || set -- cms-worker cms-api cms
+GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/site-roles-rollout.XXXXXX")"
+trap 'rm -rf "$GKOI_WORK"' EXIT
+pass=0 fail=0
+line() { if [ "$1" = 1 ]; then pass=$((pass + 1)); printf 'PASS %s\n' "$2"; else fail=$((fail + 1)); printf 'FAIL %s\n' "$2"; fi; }
+
+for svc in "$@"; do
+  d="$(awsc ecs describe-services --cluster "$CLUSTER" --services "$svc" --output json)" || die "describe-services $svc failed"
+  if [ "$(jq '.services | length' <<<"$d")" = 0 ]; then line 0 "$svc: no such service"; continue; fi
+  read -r ndep roll run want primary < <(jq -r '.services[0] | "\(.deployments | length) \(.deployments[0].rolloutState // "none") \(.runningCount) \(.desiredCount) \(.deployments[0].taskDefinition)"' <<<"$d")
+  family="gkoi-prod2-$svc"
+  latest="$(awsc ecs describe-task-definition --task-definition "$family" --query 'taskDefinition.taskDefinitionArn' --output text)" \
+    || die "describe-task-definition $family failed"
+  ok=0; [ "$ndep" = 1 ] && [ "$roll" = COMPLETED ] && [ "$run" = "$want" ] && ok=1
+  line "$ok" "$svc: $ndep deployment(s), rollout $roll, running $run / desired $want"
+  ok=0; [ "$primary" = "$latest" ] && ok=1
+  line "$ok" "$svc: runs ${primary##*/}, the newest registered is ${latest##*/}$([ "$ok" = 1 ] || printf ' — ROLLED BACK or not rolled')"
+  arns="$(awsc ecs list-tasks --cluster "$CLUSTER" --service-name "$svc" --desired-status RUNNING --query 'taskArns' --output json)" || die "list-tasks $svc failed"
+  mapfile -t task_arns < <(jq -r '.[]' <<<"$arns")
+  if [ "${#task_arns[@]}" = 0 ]; then line 0 "$svc: no RUNNING task"; continue; fi
+  t="$(awsc ecs describe-tasks --cluster "$CLUSTER" --tasks "${task_arns[@]}" --output json)" || die "describe-tasks $svc failed"
+  other="$(jq -r --arg l "$latest" '[.tasks[] | select(.taskDefinitionArn != $l) | .taskDefinitionArn | split("/") | last] | join(", ")' <<<"$t")"
+  ok=0; [ -z "$other" ] && ok=1
+  line "$ok" "$svc: every running task on ${latest##*/}${other:+ — also running: $other}"
+done
+say "$pass passed, $fail failed"
+[ "$fail" = 0 ]

@@ -63,6 +63,12 @@ override_resource {
   values = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/gkoi-p2-fm-web/0000000000000000" }
 }
 
+# compute's state (site-roles.tf M1 check): cms still "all" — the shape before the switch. Added 2026-12-18 (mock only).
+override_data {
+  target = data.terraform_remote_state.compute
+  values = { outputs = { cms_roles = { frontend_role = "all" } } }
+}
+
 override_data {
   target = data.terraform_remote_state.network
   values = {

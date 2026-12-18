@@ -143,6 +143,31 @@ locals {
     : "${lookup(local.repos, n, "${var.account_id}.dkr.ecr.${local.region}.amazonaws.com/gkoi/${n}")}@${local.site_role_pins[r].images[n].digest}"
   ) } }
   bad_role_pins = sort(flatten([for r, p in local.site_role_pins : [for n, i in try(p.images, {}) : "${r}.${n}" if !can(regex("^sha256:[0-9a-f]{64}$", try(i.digest, "")))]]))
+
+  # THE PIN RULE (audit of c5cab21, B1) — a role pin may differ from the file's top level (the last build) ONLY as a
+  # page-only release leaves it, and never before the split:
+  #   no `roles`                       every role runs the top level (the fallback above) — always allowed;
+  #   `only` absent or "all"           (a full release) EVERY role pin = the top level: same tag, same two digests;
+  #   `only` = "frontend"              (gkoi-release --only frontend) the front end's pin = the top level, and the api's
+  #                                    and the worker's pins are the SAME (tag + commit + digests) — the code they ran;
+  #   any other `only`                 refused (the spec has one partial release: page-only);
+  #   cms_split = false                no pin may differ from the top level at all (there is only `cms`, an `all`).
+  # So the migrator (the worker's pin) runs the top level's code after every full release, and a merged, older roles
+  # block can never quietly roll `cms` back: it no longer matches the newer top level and the plan stops.
+  site_release_only = try(local.site_release.only, "all")
+  site_top_pin      = { tag = try(local.site_release.tag, null), images = { for n in ["cms-server", "cms-nginx"] : n => try(local.site_release.images[n].digest, null) } }
+  site_pin_of       = { for r, p in local.site_role_pins : r => { tag = try(p.tag, null), images = { for n in ["cms-server", "cms-nginx"] : n => try(p.images[n].digest, null) } } }
+  site_pin_is_top   = { for r, p in local.site_pin_of : r => jsonencode(p) == jsonencode(local.site_top_pin) }
+  role_pin_problems = length(local.site_role_pins) == 0 ? [] : compact(concat(
+    [for r in local.cms_roles : contains(keys(local.site_role_pins), r) ? "" : "roles.${r} is missing (a release writes all three)"],
+    contains(["all", "frontend"], local.site_release_only) ? [] : ["only = \"${local.site_release_only}\": the only partial release is page-only (frontend)"],
+    local.site_release_only == "all" ? [for r, ok in local.site_pin_is_top : ok ? "" : "roles.${r} is not the top level (${try(local.site_pin_of[r].tag, "?")} vs ${try(local.site_top_pin.tag, "?")}) in a full release"] : [],
+    local.site_release_only == "frontend" ? [
+      try(local.site_pin_is_top.frontend, false) ? "" : "only = frontend but roles.frontend is not the top level",
+      jsonencode(try(local.site_role_pins.api, null)) == jsonencode(try(local.site_role_pins.worker, null)) ? "" : "only = frontend but roles.api and roles.worker differ (they must run the same code)",
+    ] : [],
+    var.cms_split ? [] : [for r, ok in local.site_pin_is_top : ok ? "" : "cms_split is off but roles.${r} is not the top level (it would roll cms to ${try(local.site_pin_of[r].tag, "?")})"],
+  ))
   # Per role, the site commit it runs (the release file's; a role without a pin = the top-level commit).
   cms_role_commit = { for r in local.cms_roles : r => try(local.site_role_pins[r].commit, try(local.site_release.commit, "unknown")) }
 
@@ -371,6 +396,10 @@ resource "terraform_data" "preflight" {
     precondition {
       condition     = length(local.bad_role_pins) == 0
       error_message = "releases/aisolver-www.json roles: these pins are not sha256 digests: ${join(", ", local.bad_role_pins)} (tools/gkoi-release writes them)."
+    }
+    precondition {
+      condition     = length(local.role_pin_problems) == 0
+      error_message = "releases/aisolver-www.json breaks the pin rule (compute main.tf \"THE PIN RULE\"): ${join("; ", local.role_pin_problems)}."
     }
     precondition {
       condition     = length(local.db_env_conflicts) == 0

@@ -2,7 +2,7 @@
 # gkoi-release: build + push one release of one repo through its CodeBuild project (PLAN-AWS-MIGRATION-PROD2-V1 §C14).
 #
 #   gkoi-release <repo> <tag> [--dry-run] [--no-start] [--upload-url-file FILE] [--inputs-upload-url-file FILE]
-#                             [--cache-from TAG|none] [--ref REF] [--inbox DIR] [--only frontend|api|worker]
+#                             [--cache-from TAG|none] [--ref REF] [--inbox DIR] [--only frontend]
 #
 #   <repo>  aisolver-www | mikaido | filemanager   <tag> = gkoi-YYYY.MM.DD-N, an existing LOCAL tag in that checkout
 #           warroom-game                           <tag> = the War Room image tag (1.0.15.3.3-h6); the source is
@@ -26,11 +26,12 @@
 #   --ref REF                    warroom-game only: the GKOIBuilder_AI commit (default main)
 #   --inbox DIR                  warroom-game only: the release inbox (default $WARROOM_INBOX or
 #                                ~/inbox/builds/war-room-server)
-#   --only ROLE                  aisolver-www only: move ONE service's pin (releases/aisolver-www.json `roles`) —
-#                                frontend = a PAGE-ONLY release; api / worker. Refused (before anything is built) when
-#                                the diff from the other roles' pinned commits holds a migration, an infra/roles/
-#                                change, or (frontend) a file outside tools/lib/site-page-only-paths.txt. Without it
-#                                every role moves (worker + api roll first: compute cms_roll_order_wait).
+#   --only frontend              aisolver-www only: a PAGE-ONLY release — only the front end's pin moves
+#                                (releases/aisolver-www.json `only` / `roles`). Refused (before anything is built) when
+#                                the diff from the api's / worker's pinned commit holds a migration, an infra/roles/
+#                                change, a view the api / worker code reaches, or any other file outside
+#                                tools/lib/site-page-only-paths.txt (tools/lib/site-roles.sh). There is no other partial
+#                                release: without it every role moves (worker + api roll first).
 set -euo pipefail
 GKOI_TOOL=gkoi-release
 # shellcheck source=lib/gkoi-tools.sh
@@ -94,7 +95,7 @@ if [ -n "$ONLY" ]; then
     printf '%s\n' "$WHY" | sed 's/^/  /' >&2
     die "--only $ONLY refused: release every role (no --only) — worker + api first, the front end last"
   fi
-  say "--only $ONLY: allowed (the other roles' pinned code differs only in what a $ONLY-only release may change); only the $ONLY pin moves"
+  say "--only $ONLY: allowed (page-only against the api's / worker's pinned code); only the $ONLY pin moves"
 fi
 
 git -C "$DIR" archive --format=zip -o "$GKOI_WORK/source.zip" "${ARCHIVE_ARGS[@]}" || die "git archive failed"

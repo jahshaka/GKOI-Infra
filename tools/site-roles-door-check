@@ -17,7 +17,7 @@
 # /tool/info, an update check without a key (401), the two webhooks UNSIGNED (refused: 401 / 503), a page through the
 # door (the api role's role-miss 404 — proof that the door lands on the api role), /events' first bytes. No stream, no
 # write, no sign-in. Prints a pass / fail table; exit 0 only when every line passes (1 = a check failed, 2 = usage,
-# 3 = no door value / no ALB address).
+# 3 = no door value / no ALB address, 4 = the build answering has no role header: the stage 2 site code is not live).
 set -euo pipefail
 GKOI_TOOL=site-roles-door-check
 # shellcheck source=lib/gkoi-tools.sh
@@ -97,6 +97,7 @@ CHECKS_PATHS=(
   "app: update check without a key|GET|/api/v1/app-updates/check?version=0.0.0&platform=linux|401|nomiss"
   "webhook: commerce (stripe) unsigned|POST|/api/commerce/webhooks/stripe|401,503|nomiss"
   "the Labs page's fights read stays on the front end|GET|/api/v1/games/fights|200,302,401|nomiss"
+  "the FRONT-END EXCEPTION inside /api/v1/labs/* (rule 150 → cms)|GET|/api/v1/labs/fights|200,302,401,404|nomiss"
   "a page (home)|GET|/|200|nomiss"
 )
 
@@ -118,6 +119,16 @@ else
   CHECKS=("${CHECKS_PATHS[@]}")
   say "THE PATHS: https://$SITE_HOST (CloudFront → the ALB's path rules), no door header"
 fi
+
+# The role header comes with the site's stage 2 code (aisolver-www b21680fc; the PROD release must contain b639d2c6).
+# Without it every role line below would fail for a reason that has nothing to do with the routing: say so and stop.
+probe="$(curl -s -o /dev/null -D - --max-time 15 "${CURL_EXTRA[@]}" "https://$SITE_HOST/health" 2>/dev/null \
+  | awk -F': *' 'tolower($1) == "x-gkoi-role" { gsub(/\r/, "", $2); print $2 }' | tail -1)" || true
+if [ -z "$probe" ]; then
+  say "STOP: this build has no role header (no x-gkoi-role on /health): release the stage 2 code first (aisolver-www b639d2c6 or later) — nothing was checked"
+  exit 4
+fi
+say "the answering build sends x-gkoi-role: $probe"
 
 pass=0 fail=0
 printf '%-4s %-6s %-62s %-5s %s\n' "" METHOD "PATH (check)" CODE "RESULT"
