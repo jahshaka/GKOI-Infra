@@ -61,8 +61,8 @@ override_data {
 }
 
 # 1. The committed defaults (audit N2: the audited tree is the applied tree): ALL FOUR stores are created, empty, with
-# D1's sizes; no other new rule; valkey_peer_cidrs stays null (main a6a6d61, R5.1): the OLD Valkey admits every peered
-# edge VPC from the network stack.
+# D1's sizes; no other new rule. CHANGED 2026-12-18 (RETIRE-OLD-SHARED-STORES): the old shared RDS / Valkey, their
+# peer rules and var.valkey_peer_cidrs are gone — only their three log groups stay, until their retention runs out.
 run "defaults_create_the_four_stores" {
   command = plan
 
@@ -98,16 +98,20 @@ run "defaults_create_the_four_stores" {
     error_message = "the default products map has the four keys"
   }
   assert {
-    condition     = var.valkey_peer_cidrs == null
-    error_message = "valkey_peer_cidrs defaults to null (main a6a6d61: Singapore joins the OLD Valkey until B8); a merge must not change it"
+    condition = (
+      jsonencode(sort([for k, g in aws_cloudwatch_log_group.pg : g.name])) == jsonencode(["/aws/rds/instance/gkoi-prod2-pg/postgresql", "/aws/rds/instance/gkoi-prod2-pg/upgrade"]) &&
+      aws_cloudwatch_log_group.valkey_slow.name == "/gkoi/prod2/valkey/slow-log" &&
+      alltrue([for g in concat(values(aws_cloudwatch_log_group.pg), [aws_cloudwatch_log_group.valkey_slow]) : g.retention_in_days == 30])
+    )
+    error_message = "the retired shared stores keep exactly their three log groups (30-day retention) until 2027-01-17"
   }
+  # The product stores' two pending-reboot parameters are named as RDS records them, so a data plan shows no change on
+  # their parameter groups (2026-12-18).
   assert {
-    condition     = sort(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers)) == tolist(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"])
-    error_message = "the OLD Valkey admits exactly the network's edge CIDRs"
-  }
-  assert {
-    condition     = aws_db_instance.pg.identifier == "gkoi-prod2-pg" && aws_elasticache_replication_group.valkey.replication_group_id == "gkoi-prod2-valkey"
-    error_message = "the shared stores are unchanged"
+    condition = alltrue([for k, m in module.store : alltrue([
+      for p in m.shape.db_parameters : p.apply_method == "pending-reboot" if contains(["rds.force_ssl", "log_autovacuum_min_duration"], p.name)
+    ])])
+    error_message = "rds.force_ssl and log_autovacuum_min_duration are pending-reboot on every product parameter group"
   }
   # Audit M1: the engine's own Valkey admits the usw2 home media box from THIS stack (with the store), nothing else does.
   assert {
@@ -209,10 +213,6 @@ run "fm_on_empty" {
     condition     = module.store["fm"].shape.valkey.secret_recovery_days == 7
     error_message = "a product's Valkey secret keeps the stack's 7-day recovery window (SF7)"
   }
-  assert {
-    condition     = sort(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers)) == tolist(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"])
-    error_message = "the OLD Valkey peers are untouched"
-  }
 }
 
 # All four on at once (Stage A builds every store in one data apply).
@@ -259,9 +259,9 @@ run "engine_on" {
   }
 }
 
-# 3b. Singapore enabled in the network, the default valkey_peer_cidrs (null): the engine store follows edge_cidrs
-# (4 CIDRs) and the OLD Valkey admits Singapore too (main a6a6d61's TEMPORARY exception, removed at B8).
-run "singapore_reaches_both_until_b8" {
+# 3b. Singapore enabled in the network: the engine store follows edge_cidrs (4 CIDRs). CHANGED 2026-12-18: the OLD
+# Valkey's peer rules (main a6a6d61's TEMPORARY Singapore exception) are gone with it, and no rule here names a peer CIDR.
+run "singapore_reaches_the_engine_store" {
   command = plan
 
   variables {
@@ -284,42 +284,6 @@ run "singapore_reaches_both_until_b8" {
   assert {
     condition     = length(module.store["engine"].shape.valkey.ingress_cidrs) == 4 && contains(module.store["engine"].shape.valkey.ingress_cidrs, "10.50.0.0/16")
     error_message = "the engine store admits 4 CIDRs, Singapore included"
-  }
-  assert {
-    condition     = sort(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers)) == tolist(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16", "10.50.0.0/16"])
-    error_message = "with the default (null) the OLD Valkey admits the four edge CIDRs, Singapore included (main a6a6d61)"
-  }
-}
-
-# 3b'. An explicit list still pins the OLD Valkey; the engine store never reads it.
-run "explicit_peer_list_pins_only_the_old_valkey" {
-  command = plan
-
-  variables {
-    products          = { engine = { create = true } }
-    valkey_peer_cidrs = ["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16"]
-  }
-
-  override_data {
-    target = data.terraform_remote_state.network
-    values = {
-      outputs = {
-        home_vpc_id                     = "vpc-0home"
-        home_private_subnet_ids         = ["subnet-0a", "subnet-0b"]
-        ecs_tasks_security_group_id     = "sg-0shared"
-        edge_cidrs                      = { euc1 = "10.20.0.0/16", use1 = "10.30.0.0/16", apne1 = "10.40.0.0/16", apse1 = "10.50.0.0/16" }
-        product_task_security_group_ids = { cms = "sg-0cms", engine = "sg-0engine", fm = "sg-0fm" }
-      }
-    }
-  }
-
-  assert {
-    condition     = length(module.store["engine"].shape.valkey.ingress_cidrs) == 4 && contains(module.store["engine"].shape.valkey.ingress_cidrs, "10.50.0.0/16")
-    error_message = "the engine store admits 4 CIDRs whatever valkey_peer_cidrs says"
-  }
-  assert {
-    condition     = length(aws_vpc_security_group_ingress_rule.valkey_from_peers) == 3 && !contains(keys(aws_vpc_security_group_ingress_rule.valkey_from_peers), "10.50.0.0/16")
-    error_message = "the OLD Valkey keeps exactly the 3 listed peer CIDRs"
   }
 }
 

@@ -30,6 +30,7 @@ output "shape" {
     db_skip_final_snapshot = aws_db_instance.this.skip_final_snapshot
     db_final_snapshot_id   = aws_db_instance.this.final_snapshot_identifier
     pg_ingress_sg_ids      = sort([for r in aws_vpc_security_group_ingress_rule.pg : r.referenced_security_group_id])
+    db_parameters          = [for p in aws_db_parameter_group.this.parameter : { name = p.name, value = p.value, apply_method = p.apply_method }]
     valkey = var.valkey ? {
       secret_recovery_days       = aws_secretsmanager_secret.valkey[0].recovery_window_in_days
       num_cache_clusters         = aws_elasticache_replication_group.this[0].num_cache_clusters

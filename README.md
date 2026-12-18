@@ -46,7 +46,7 @@ The state bucket, lock table, runner project and its role were created by hand i
 |---|---|---|
 | `network` | A VPC per enabled region (usw2 10.10/16, euc1 10.20/16, use1 10.30/16, apne1 10.40/16), 2 AZs, public + private /20s, IGW; ONE NAT gateway in usw2 (`home_nat_mode = per_az` for one per AZ); S3 gateway endpoint everywhere; interface endpoints in usw2 (ecr.api, ecr.dkr, secretsmanager, logs, ssm, ssmmessages, ec2messages, kms, sts); peering usw2 ↔ each spoke with routes in every route table; flow logs (ALL, 10-min aggregation) to `/gkoi/prod2/vpc-flow/<region>` (7 days) + the role `/gkoi/gkoi-prod2-vpc-flow-logs`; each VPC's default SG locked; the shared `gkoi-prod2-ecs-tasks` SG | — |
 | `edge-alb` | The public ALB `gkoi-prod2-alb` (usw2, 2 AZs, deletion protection on); an ACM cert for engine / files / origin-www / origin-cdn / origin-labs / origin-live `.gkoi.com` with its DNS-validation CNAMEs; HTTP→HTTPS 301; HTTPS default 404; host rules → target groups `cms` (origin-www/cdn/labs + www — behind the site-origin lock, below; the apex 301s to www), `engine-api` (engine), `fm-api` (files: public paths for all, the rest from `cms_source_cidrs` only), `fm-web` (no host: the FM admin is reached through the site's admin mount); the origin-live lock (below); ALB↔tasks SG rules; the INTERNAL ALB `gkoi-prod2-engine-internal` (:3000, `/internal/*` + health → target group `gkoi-prod2-engine-api-int`; from every peered edge VPC — the media boxes' path to the engine api, output `engine_internal`) | Route 53 zone `gkoi.com`; secret `gkoi/edge/live-origin`; network state. Creates the EMPTY secret `gkoi/prod2/edge/site-origin` |
-| `data` | RDS PostgreSQL 16 `gkoi-prod2-pg` (db.t4g.small, single-AZ, gp3 20→100 GiB, encrypted, 7-day backups, deletion protection, master password managed by RDS in Secrets Manager, parameter group `rds.force_ssl=1` + slow/lock/temp/autovacuum/connection logging, logs to CloudWatch 30 days); ElastiCache Valkey 8 `gkoi-prod2-valkey` (one cache.t4g.small, `maxmemory-policy noeviction`, TLS + at-rest encryption, auth token in `gkoi/prod2/valkey` with a `rediss://` URL, slow-log to CloudWatch); EFS `gkoi-prod2-cms` (encrypted, general purpose, elastic throughput, AWS Backup on, TLS-only policy) + the access point `/cms-content` at uid/gid 33; SGs: each store admits only the ECS tasks SG; the rehearsal's scratch recordings bucket `gkoi-prod2-rehearsal-vods-127214190346` (private, 3-day expiry); the engine's private archive of deleted recordings `gkoi-prod2-vod-archive-127214190346` (1.1.8 P7: private, SSE-S3, TLS only, no expiry, `prevent_destroy`) | network state |
+| `data` | Each product's OWN stores (SPEC-PROD-NO-CROSSOVER-V1, `modules/product-store`): RDS PostgreSQL 16 `gkoi-prod2-pg-{cms,engine,fm,stats}` (db.t4g.small Multi-AZ, gp3 20→100 GiB, encrypted, 7-day backups, deletion protection + a final snapshot, master password managed by RDS, parameter group `gkoi-prod2-pg16-<p>`: `rds.force_ssl=1` + slow/lock/temp/autovacuum/connection logging, logs to CloudWatch 30 days); ElastiCache Valkey 8 `gkoi-prod2-valkey-{cms,engine,fm}` (cache.t4g.small + one replica, failover, `maxmemory-policy noeviction`, TLS + at-rest encryption, auth token in `gkoi/prod2/<p>/valkey` with a `rediss://` URL); each admits only its product's task SG (the engine's Valkey also the media boxes). The old shared `gkoi-prod2-pg` / `gkoi-prod2-valkey` were retired on 2026-12-18 (`docs/runbooks/RETIRE-OLD-SHARED-STORES.md`; only their log groups stay until 2027-01-17); EFS `gkoi-prod2-cms` (encrypted, general purpose, elastic throughput, AWS Backup on, TLS-only policy) + the access point `/cms-content` at uid/gid 33; SGs: each store admits only the ECS tasks SG; the rehearsal's scratch recordings bucket `gkoi-prod2-rehearsal-vods-127214190346` (private, 3-day expiry); the engine's private archive of deleted recordings `gkoi-prod2-vod-archive-127214190346` (1.1.8 P7: private, SSE-S3, TLS only, no expiry, `prevent_destroy`) | network state |
 | `registry` | ECR `gkoi/{cms-server, cms-nginx, engine-api, engine-worker, engine-web, media-agent, media-origin, mediamtx, fm-api, fm-worker, fm-web, warroom-game}` (immutable tags, scan on push, keep last 20); registry replication of `gkoi/*` to euc1 + use1 with creation templates there; CodeBuild `gkoi-build-{aisolver-www, mikaido, filemanager}` (privileged, BUILD_GENERAL1_LARGE, S3 source `<repo>/source.zip`, local Docker layer cache), each with role `/gkoi/gkoi-build-<repo>` (read `<repo>/*`, read/write `cache/<repo>/*`, push its own repos, write `/gkoi/codebuild/<repo>`) | bucket `gkoi-build-sources-127214190346` |
 | `observability` | Log groups (30 days): `/gkoi/prod2/ecs/<service>`, `/gkoi/prod2/ops`, `/gkoi/prod2/{media,game}/<region>/{container,syslog,bootstrap}` per enabled region; dashboard `gkoi-prod2` (ALB, RDS, Valkey, EFS); alarms → `gkoi-ops-alerts` (usw2): RDS CPU / storage / memory / connections, Valkey memory / CPU, ALB 5xx, per-target-group unhealthy hosts, EFS IO limit | the `gkoi-ops-alerts` topics; network, edge-alb and data state |
 | `media` | Per enabled media region (usw2, euc1, use1, apne1 — all four by default; a map turns one off): an ASG of ONE EC2 media box (`m6in.xlarge` since the 2026-12-07 ruling — was `m7i.xlarge`; Ubuntu 24.04, SSM only; fq + BBR pacing), its EIP, SGs (public RTMPS / ICE / CloudFront→443; the engine's private pool ports), role `/gkoi/gkoi-prod2-media-<key>`, `/gkoi/prod2/media/<key>/config`, rehearsal A records, alarms; once: the box bundle in the sources bucket, the usw2 box's rules on Valkey + the internal ALB. README in `envs/prod2/media/` | network, edge-alb (`engine_internal`), data, observability state; `gkoi/ci-nginx` in each region's ECR; the engine + origin-verify secrets (ARNs); `releases/mikaido.json`; zone `gkoi.com` |
@@ -275,7 +275,7 @@ counts and addresses, then deleted).
 |---|---|---|
 | `network` | **~$170** | NAT gateway ~$33 + $0.045/GB processed; its public IPv4 ~$3.6; interface endpoints 9 × 2 AZs × ~$7.3 ≈ **$131** + $0.01/GB; flow-log ingestion $0.50/GB (+ storage); inter-region peering $0.02/GB each way. Free: VPCs, subnets, IGW, S3 gateway endpoints, routes, peering connections. |
 | `edge-alb` | **~$30** | ALB ~$16.4 + LCUs (~$5.8 per LCU-month); 2 public IPv4 ~$7.3. Free: ACM, target groups, rules; validation records are a few Route 53 queries. |
-| `data` | **~$55** | RDS db.t4g.small ~$23.4 + gp3 20 GiB ~$2.3 (backups free up to the DB size); Valkey cache.t4g.small ~$19–23; EFS ~$0.30/GB-month (18 GB ≈ $5.4) + elastic transfer $0.03/GB read / $0.06/GB write; EFS backups ~$0.05/GB; 2 secrets ~$0.80; CloudWatch log ingestion. |
+| `data` | **see the split's cost** | The product stores (SPEC-PROD-NO-CROSSOVER-V1: 4 × db.t4g.small Multi-AZ + 3 × cache.t4g.small with a replica). The retired shared stores cost ≈ $45.8 / month (Pricing API 2026-12-18: db.t4g.small Single-AZ $0.032/h + gp3 20 GiB $0.115/GB-month, Valkey cache.t4g.small $0.0256/h, 2 secrets, 6 alarms); their final snapshots cost cents (snapshot storage $0.095/GB-month, ~0.1 GB of data). EFS ~$0.30/GB-month (18 GB ≈ $5.4) + elastic transfer $0.03/GB read / $0.06/GB write; EFS backups ~$0.05/GB; 2 secrets ~$0.80; CloudWatch log ingestion. |
 | `registry` | **a few $** | ECR $0.10/GB-month × 3 regions (replicas); replication $0.02/GB; CodeBuild LARGE ~$0.02/min only while building (~$0.20–0.40 per release). |
 | `compute` | **~$160 + ~$10** | Fargate at min 1 ("The compute stack" below); 25 secrets × $0.40; Container Insights metrics; log ingestion $0.50/GB. A deploy briefly doubles a service. |
 | `observability` | **~$4** | ~12 alarms × $0.10; dashboard $3 (after the account's first 3); log storage $0.03/GB-month, ingestion $0.50/GB. |
@@ -326,9 +326,11 @@ Cheaper knobs if wanted: endpoints in one AZ only (~−$65), drop flow logs to `
   the apply (an ALB rule refusing those shapes is a possible follow-up).
 - **registry, replication:** ECR replication is ONE registry-wide setting per region. This stack owns it in us-west-2; an
   existing replication configuration there (old workloads) would be replaced. Check with `ecr describe-registry` first.
-- **data:** deletion protection is on and a final snapshot is taken; `terraform destroy` will fail until it is turned off.
-- **Valkey from the media boxes (P5):** the media agent needs `REDIS_URL`; `valkey_peer_cidrs` defaults (null) to the
-  network stack's `edge_cidrs` (Frankfurt + Virginia); the usw2 box gets an SG-referenced rule from the media stack.
+- **data:** every product store has deletion protection on and takes a final snapshot; removing one is two applies
+  (`products.<p>.deletion_protection = false`, then the entry) — the pattern of `docs/runbooks/RETIRE-OLD-SHARED-STORES.md`.
+- **Valkey from the media boxes (P5):** the media agent's `REDIS_URL` is the engine's (`gkoi/prod2/engine/REDIS_URL`, the
+  engine's OWN Valkey); the data stack's engine store admits every edge VPC by CIDR (`edge_cidrs`) and the usw2 box by
+  its SG. (The old shared Valkey and its `valkey_peer_cidrs` were retired on 2026-12-18.)
 
 ## 1.1.8 release (P7)
 
@@ -441,11 +443,11 @@ aws secretsmanager put-secret-value --secret-id gkoi/prod2/engine/VAULT_MASTER_K
 ONE secret: the CMS's `GATEWAY_SHARED_SECRET` IS `engine/GATEWAY_SHARED_SECRET`, its `FILES_SHARED_SECRET` IS
 `fm/GATEWAY_SHARED_SECRET`. The engine's and the FM's `POSTGRES_PASSWORD` read their `POSTGRES_APP_PASSWORD` (their
 schemas require the admin pair, and the RDS master never reaches a task — it stays RDS-managed). The three Redis URLs are
-TODAY the data stack's shared Valkey (`gkoi/prod2/valkey`, key `url`) with a database number each — `engine/REDIS_URL`
-…`:6379/0`, `fm/REDIS_URL` …`:6379/1`, `cms/RATE_LIMIT_REDIS_URL` …`:6379/2` (`rediss://`, TLS) — so a shared-Valkey
-auth-token rotation updates all three. The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1) moves each one, in its switch
-part, to the product's OWN Valkey (`gkoi/prod2/<p>/valkey`, key `url`, plus the same database number); from then on a
-rotation is per product and the shared node is only the rollback target until B8. The engine edge reads the existing
+hand-written: since the no-crossover split (SPEC-PROD-NO-CROSSOVER-V1, 2026-12-17) each points at the product's OWN Valkey
+(`gkoi/prod2/<p>/valkey`, key `url`, plus a database number: `engine/REDIS_URL`, `fm/REDIS_URL`,
+`cms/RATE_LIMIT_REDIS_URL`, `rediss://`, TLS); a rotation is per product. (The old shared Valkey `gkoi-prod2-valkey` and
+its secret `gkoi/prod2/valkey` were retired on 2026-12-18; the hand-written secrets' AWSPREVIOUS versions still hold
+its old URLs, which now point nowhere.) The engine edge reads the existing
 `gkoi/edge/live-origin` (the ALB's lock reads the same one).
 
 Per app: `cms` DB_PASSWORD, AUTH_ENCRYPTION_KEY, APP_API_SECRET, LABS_SUB_KEY, COMMERCE_PAYOUT_KEY, RATE_LIMIT_REDIS_URL,
@@ -468,7 +470,7 @@ servers were retired on 2026-11-17).
 Migrators run as ONE one-off task BEFORE the service update, never inside every task (the engine and FM migrators take no
 lock). Same image and env as the service, and that app's OWN network — compute's `run_task_network_by_app.<app>`
 (`cms-migrate` → `cms`, `engine-migrate` → `engine`, `fm-migrate` → `fm`): the shared tasks SG plus the app's product SG,
-without which the migrator cannot reach the app's own instance once that app is switched to it (`envs/prod2/db-home.json`, SPEC-PROD-NO-CROSSOVER-V1):
+without which the migrator cannot reach the app's own instance (SPEC-PROD-NO-CROSSOVER-V1):
 
 ```
 aws ecs run-task --cluster gkoi-prod2 --launch-type FARGATE --task-definition gkoi-prod2-engine-migrate \

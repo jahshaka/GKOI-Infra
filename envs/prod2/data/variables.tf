@@ -8,13 +8,7 @@ variable "state_bucket" {
   default = "gkoi-tfstate-127214190346"
 }
 
-# --- RDS -------------------------------------------------------------------------------------------------------
-
-variable "db_instance_class" {
-  description = "Operator 2026-11-08: db.t4g.small, single-AZ."
-  type        = string
-  default     = "db.t4g.small"
-}
+# --- RDS (the product stores' shared settings; their sizes are fixed in main.tf) ---------------------------------
 
 variable "db_engine_version" {
   description = "Major 16 (minor chosen by RDS; auto minor upgrades on)."
@@ -22,21 +16,10 @@ variable "db_engine_version" {
   default     = "16"
 }
 
-variable "db_allocated_storage" {
-  type    = number
-  default = 20
-}
-
 variable "db_max_allocated_storage" {
   description = "Storage autoscaling ceiling (GiB)."
   type        = number
   default     = 100
-}
-
-variable "db_multi_az" {
-  description = "Operator 2026-11-08: no Multi-AZ until launch."
-  type        = bool
-  default     = false
 }
 
 variable "db_backup_retention_days" {
@@ -66,12 +49,7 @@ variable "db_log_min_duration_ms" {
   default     = 1000
 }
 
-# --- Valkey ----------------------------------------------------------------------------------------------------
-
-variable "valkey_node_type" {
-  type    = string
-  default = "cache.t4g.small"
-}
+# --- Valkey (the product stores') --------------------------------------------------------------------------------
 
 variable "valkey_engine_version" {
   type    = string
@@ -81,22 +59,6 @@ variable "valkey_engine_version" {
 variable "valkey_parameter_family" {
   type    = string
   default = "valkey8"
-}
-
-variable "valkey_peer_cidrs" {
-  description = <<-EOT
-    CIDRs allowed to the OLD shared Valkey besides the ECS tasks SG. null (default) = every peered edge VPC from the
-    network stack's edge_cidrs (Frankfurt 10.20/16, Virginia 10.30/16, Tokyo 10.40/16, Singapore 10.50/16): the media
-    boxes there need REDIS_URL (the relay queues + the pool registry, P5). The usw2 media box gets an SG-referenced rule
-    from the media stack instead. [] = none. The token (TLS + auth) still gates every connection.
-    Singapore (apse1, 10.50.0.0/16), 2026-12-11: left at null, so the OLD shared Valkey admits 10.50/16 like the other
-    edge regions — a TEMPORARY exception (orchestrator as engineering owner, operator told): prod has no engine Valkey
-    yet, and the apse1 media box needs REDIS_URL. Removed at the data split's B8 (SPEC-PROD-NO-CROSSOVER-V1).
-    The per-product engine Valkey does NOT read this: it always admits every edge_cidrs entry. The default stays null
-    (SPEC-PROD-NO-CROSSOVER-V1 R5.1; pinned by data/tests/product-store.tftest.hcl).
-  EOT
-  type        = list(string)
-  default     = null
 }
 
 # --- EFS -------------------------------------------------------------------------------------------------------
@@ -124,8 +86,7 @@ variable "products" {
   description = <<-EOT
     One entry per product store: cms, engine, fm and stats. The committed default CREATES all four (R5.2 Stage A, audit N2:
     the audited tree is the applied tree); create = false removes one. A created store is EMPTY (revision 5): the master is
-    db_master_username with an RDS-managed password; the product's own database is copied in later by the copy task
-    (db-restore; stats: the stats stack). Sizes are fixed in main.tf (D1 = A2: db.t4g.small Multi-AZ, cache.t4g.small
+    db_master_username with an RDS-managed password; the products' databases were copied in once (2026-12-17). Sizes are fixed in main.tf (D1 = A2: db.t4g.small Multi-AZ, cache.t4g.small
     with one replica); stats gets no Valkey. admit = the product task SG key (cms, engine, fm) or "none"; null = the
     product own (stats: none); admit may name only that own key or "none", never another product.
     deletion_protection (default true): set false in its own apply before a store is removed, then remove the entry.
