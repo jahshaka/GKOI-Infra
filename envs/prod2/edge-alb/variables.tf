@@ -348,7 +348,7 @@ variable "site_roles_door" {
     the plan reads it and stops when it is empty or malformed. Removed (false) as its own step after the switch.
   EOT
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "site_roles_door_header" {
