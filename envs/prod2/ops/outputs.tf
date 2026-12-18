@@ -20,6 +20,6 @@ output "image" {
 }
 
 output "homes" {
-  description = "Audit M4: per app, its home (envs/prod2/db-home.json) and the host its psql task uses (always equal: the plan refuses otherwise). The runbook reads it after each part's ops apply."
-  value       = { for app in keys(var.apps) : app => { home = local.db_home[app], pghost = local.app_db[app].host } }
+  description = "Audit M4: per app, the host its psql task uses — always that app's own instance (the plan refuses otherwise)."
+  value       = { for app in keys(var.apps) : app => { pghost = local.app_db[app].host } }
 }

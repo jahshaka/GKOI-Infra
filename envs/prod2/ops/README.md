@@ -1,6 +1,7 @@
 # `envs/prod2/ops` — SQL on prod 2's RDS from the dev box
 
-RDS `gkoi-prod2-pg` is private to the VPC. The orchestrator's prod tools (GKOIBuilder_AI `scripts/session-tools/`:
+Each app's own RDS instance (`gkoi-prod2-pg-{cms,engine,fm}`; the old shared `gkoi-prod2-pg` was retired on
+2026-12-18) is private to the VPC. The orchestrator's prod tools (GKOIBuilder_AI `scripts/session-tools/`:
 `prod-psql.sh`, and on it `prodop.sh`, `mintlink-prod.sh`, `prod-del-ids.sh`, `stale-members.py`, `mac-readback.py`)
 reach it through ONE one-off Fargate task per call:
 
@@ -14,7 +15,7 @@ prod-psql.sh <cms|engine|fm> [--write] [-F SEP] [-c SQL | -f FILE | < stdin]
 
 | Piece | What |
 |---|---|
-| `aws_ecs_task_definition.psql` | `gkoi-prod2-ops-psql-{cms,engine,fm}`: 0.25 vCPU / 0.5 GiB, `gkoi/ci-postgres:16.15-alpine` by digest, user `postgres`, `scripts/psql.sh` inlined; PGHOST/PGPORT = compute's `app_db.<app>` (the instance that app's services use as applied; the plan REFUSES unless it equals the home `envs/prod2/db-home.json` names, so after a flip this stack is applied right after compute — the order per part is db-restore, compute, stats, ops; output `homes` shows both); PGDATABASE/PGUSER = the app's database + ONE role (db-restore's `apps` triples), `PGPASSWORD` = that app's password secret (an ECS secret), `PGSSLMODE=require` |
+| `aws_ecs_task_definition.psql` | `gkoi-prod2-ops-psql-{cms,engine,fm}`: 0.25 vCPU / 0.5 GiB, `gkoi/ci-postgres:16.15-alpine` by digest, user `postgres`, `scripts/psql.sh` inlined; PGHOST/PGPORT = compute's `app_db.<app>` (the instance that app's services use as applied; the plan REFUSES unless it is that app's own instance, the data stack's `product_db.<app>`; output `homes` shows it); PGDATABASE/PGUSER = the app's database + ONE role (`var.apps`), `PGPASSWORD` = that app's password secret (an ECS secret), `PGSSLMODE=require` |
 | `aws_iam_role.exec` | `/gkoi/gkoi-prod2-exec-ops-psql`: pull the mirror, write the log group, read the THREE app password secrets (ARNs from compute's `secrets_to_fill`). **No task role** — the container has no AWS credentials. Never the RDS master. |
 | `aws_cloudwatch_log_group.psql` | `/gkoi/prod2/ecs/ops-psql`, 1 day (it holds query RESULTS, base64; the tool reads them within seconds) |
 | `aws_ssm_parameter.run_config` | `/gkoi/prod2/ops/psql-run-config` — no secret in it. `networks.<app>` = compute's `run_task_network_by_app.<app>` (the subnets + [shared tasks SG, that app's product SG]; SPEC-PROD-NO-CROSSOVER-V1 B5a), so each app's task can reach its OWN instance after the switch. No top-level `subnets` / `securityGroups` any more |
@@ -29,7 +30,7 @@ itself. The SQL text is never logged (its size is). Exit = psql's code; 64 bad i
 Why this path (2026-11-11), not ECS Exec into the cms container or an SSM port-forward through a box: both of those
 need the Session Manager plugin and an interactive websocket session, which `gkoi-aws` (the AWS CLI in a plain
 container) cannot run, and Exec would put ops SQL inside the one live CMS task with its full environment. RunTask +
-logs are plain API calls, the pattern db-restore and the rehearsal already use, and the task holds only one password.
+logs are plain API calls, the pattern the rehearsal already uses, and the task holds only one password.
 Cost: ~30–90 s per call (a Fargate start), cents per month.
 
 ## Apply order

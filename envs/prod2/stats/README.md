@@ -18,7 +18,7 @@ re-applied.
                                                                           ▲
  statd ── forward (Bearer forward key) ── internal ALB gkoi-prod2-engine-internal :8860 (/v1/ingest + /healthz only)
                                                                           │
-                                                       RDS gkoi-prod2-pg: database `stats`, role `stats_app`
+                                                       RDS gkoi-prod2-pg-stats (its own): database `stats`, role `stats_app`
 ```
 
 `/v1/ingest` is NEVER public: rule 500 answers it 404 on both ALB hosts before anything else, and CloudFront has no
@@ -39,7 +39,7 @@ behaviour for it (its default behaviour sends GET/HEAD to the origin, whose rule
 | Logs (30 days) | `/gkoi/prod2/ecs/{statd,stats-app,stats-db-bootstrap}` (streams `config-init/…`, `statd/…`, `secrets-init/…`, `stats-app/…`, `bootstrap/…`) |
 | CloudFront | `stats.gkoi.com` (cert in us-east-1), one origin `stats-origin.gkoi.com` https-only + `X-Origin-Verify`; behaviours `/v1/collect`, `/v1/events/*`, `/v1/sources/gkoi-live/events` (all methods) and `/healthz` (GET + HEAD: CloudFront's smallest method set; the ALB forwards only GET), each with Managed-CachingDisabled + the MANAGED origin request policy **AllViewerExceptHostHeader** (`b689b0a8-53d0-40ab-baf2-68738e2966ac`: every viewer header but Host — so `Authorization`, `Content-Encoding`, `Origin`, `X-Matchd-*` — plus CloudFront's viewer-location headers, which include `CloudFront-Viewer-Address` / `-Country`, the names statd.json reads; Host = the origin's name); a GET/HEAD default |
 | DNS | `stats` A + AAAA → CloudFront; `stats-origin`, `stats-admin` A → the ALB (`allow_overwrite = false`: an existing record of that name STOPS the apply); the certificates' validation CNAMEs |
-| **On objects other stacks own** (additive resources only; `tests/` pins the list) | public ALB SG: 3 egress rules (8997, 8998, 8860); HTTPS listener: rules 500–509 + `aws_lb_listener_certificate` (stats-origin + stats-admin); RDS SG: 2 ingress rules (app, bootstrap); internal ALB: listener :8860 + its rule; internal ALB SG: ingress 8860 from statd, egress 8860 to the app |
+| **On objects other stacks own** (additive resources only; `tests/` pins the list) | public ALB SG: 3 egress rules (8997, 8998, 8860); HTTPS listener: rules 500–509 + `aws_lb_listener_certificate` (stats-origin + stats-admin); the stats own RDS instance's SG (`gkoi-prod2-pg-stats`, the data stack's): 2 ingress rules (app, bootstrap; the two on the retired shared instance's SG went with it on 2026-12-18); internal ALB: listener :8860 + its rule; internal ALB SG: ingress 8860 from statd, egress 8860 to the app |
 
 ### The rules (public HTTPS listener)
 
@@ -150,7 +150,7 @@ edge-alb's site-origin lock) is a follow-up if that matters.
 |---|---|---|
 | statd (task down / deploying: min 0 % means seconds of 502/503 in a deploy) | the intakes answer 5xx | the game (statd is never in its path); matchd keeps its batches and resends; GKOI Live keeps its spool; the page's sends of that time are lost (fire-and-forget by design); the admin pages |
 | the stats app or the `stats` database | the admin pages; nothing is stored | the intakes (statd buffers up to 1 GiB matchd / 256 MiB page / 256 MiB GKOI Live, forwards when the app is back) |
-| the shared RDS | as above (and the site is down anyway) | statd buffers |
+| its RDS instance `gkoi-prod2-pg-stats` | as above | statd buffers |
 | the EFS file system | statd cannot start (its buffer) | the app, the admin pages |
 | CloudFront | every intake | the admin pages (direct to the ALB) |
 | the internal ALB | the forward (statd buffers and retries 1 s → 60 s) | the intakes; the admin pages |
@@ -173,6 +173,6 @@ edge-alb's site-origin lock) is a follow-up if that matters.
   `ssl = t`. Also locally: `scripts/statd-config-init.sh` in the real `gkoi-statd:0.5.0` (read-only root) wrote the
   rendered `statd.json` + 7 keys (0600, uid 1000) and statd 0.5.0 served on 8997 + 8998 (`/healthz` ok on both).
 - The bootstrap's `ALTER ROLE … PASSWORD` is a statement RDS logs only if it ran longer than `log_min_duration_statement`
-  (it does not; no `log_statement` is set) — as db-restore's.
+  (it does not; no `log_statement` is set).
 - `CONNECT` on the OTHER databases is still granted to PUBLIC (PostgreSQL's default; not changed here — `stats_app` holds
   no right on any object in them). `stats` itself revokes it from PUBLIC.

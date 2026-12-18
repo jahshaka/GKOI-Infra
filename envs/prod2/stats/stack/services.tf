@@ -128,7 +128,7 @@ locals {
   app_env = {
     STATS_HOST                   = "0.0.0.0"
     STATS_PORT                   = tostring(local.app_port)
-    STATS_DATABASE_URL           = "postgres://stats_app@${local.db_home.endpoint}:${local.db_home.port}/stats?sslmode=no-verify"
+    STATS_DATABASE_URL           = "postgres://stats_app@${local.own_db.endpoint}:${local.own_db.port}/stats?sslmode=no-verify"
     STATS_DATABASE_PASSWORD_FILE = "/run/stats/db_password"
     STATS_FORWARD_KEY_FILE       = "/run/stats/forward_key"
     STATS_ADMIN_USER             = var.stats_admin_user

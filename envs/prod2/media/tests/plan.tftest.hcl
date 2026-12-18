@@ -174,7 +174,7 @@ override_data {
 }
 override_data {
   target = data.terraform_remote_state.data
-  values = { outputs = { valkey_security_group_id = "sg-valkey" } }
+  values = { outputs = {} }
 }
 override_data {
   target = data.terraform_remote_state.observability
@@ -385,10 +385,6 @@ run "singapore_enabled" {
     condition     = strcontains(local.user_data.apse1, "PARAM='/gkoi/prod2/media/apse1/config'") && local.config.apse1.cw.log_prefix == "/gkoi/prod2/media/apse1"
     error_message = "apse1 user data / log prefix"
   }
-  assert {
-    condition     = jsonencode(output.valkey_peer_cidrs) == jsonencode(["10.50.0.0/16"])
-    error_message = "apse1's VPC is a Valkey spoke"
-  }
 }
 
 # The rehearsal switch: the scratch bucket everywhere (agent env + role), the NAT on every origin's 443.
@@ -406,7 +402,7 @@ run "rehearsal_on" {
   }
   override_data {
     target = data.terraform_remote_state.data
-    values = { outputs = { valkey_security_group_id = "sg-valkey", rehearsal_vods_bucket = { name = "gkoi-prod2-rehearsal-vods-127214190346", arn = "arn:aws:s3:::gkoi-prod2-rehearsal-vods-127214190346", region = "us-west-2", days = 3 } } }
+    values = { outputs = { rehearsal_vods_bucket = { name = "gkoi-prod2-rehearsal-vods-127214190346", arn = "arn:aws:s3:::gkoi-prod2-rehearsal-vods-127214190346", region = "us-west-2", days = 3 } } }
   }
   override_data {
     target = data.terraform_remote_state.network
@@ -460,7 +456,7 @@ run "rehearsal_refused_on_live_names" {
   }
   override_data {
     target = data.terraform_remote_state.data
-    values = { outputs = { valkey_security_group_id = "sg-valkey", rehearsal_vods_bucket = { name = "gkoi-prod2-rehearsal-vods-127214190346" } } }
+    values = { outputs = { rehearsal_vods_bucket = { name = "gkoi-prod2-rehearsal-vods-127214190346" } } }
   }
   expect_failures = [terraform_data.preflight]
 }
@@ -478,10 +474,6 @@ run "default_five_regions" {
   assert {
     condition     = length(module.box_usw2) == 1 && length(module.box_euc1) == 1 && length(module.box_use1) == 1 && length(module.box_apne1) == 1 && length(module.box_apse1) == 1
     error_message = "default = five regions (Singapore on, 2026-12-11)"
-  }
-  assert {
-    condition     = jsonencode(sort(output.valkey_peer_cidrs)) == jsonencode(["10.20.0.0/16", "10.30.0.0/16", "10.40.0.0/16", "10.50.0.0/16"])
-    error_message = "spokes"
   }
 }
 

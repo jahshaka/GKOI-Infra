@@ -61,6 +61,9 @@ resource "aws_db_parameter_group" "this" {
   parameter {
     name  = "rds.force_ssl"
     value = "1"
+    # 2026-12-18: RDS records these two as pending-reboot (as on the retired shared group, data f173bdb); named here so a
+    # data plan shows NO change on the product stores' parameter groups. Same value either way.
+    apply_method = "pending-reboot"
   }
   parameter {
     name  = "log_min_duration_statement"
@@ -75,8 +78,9 @@ resource "aws_db_parameter_group" "this" {
     value = "10240" # kB: log temp files over 10 MB
   }
   parameter {
-    name  = "log_autovacuum_min_duration"
-    value = "10000"
+    name         = "log_autovacuum_min_duration"
+    value        = "10000"
+    apply_method = "pending-reboot" # as recorded in state (see rds.force_ssl above)
   }
   parameter {
     name  = "log_connections"

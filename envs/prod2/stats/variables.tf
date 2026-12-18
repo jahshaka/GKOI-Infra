@@ -38,36 +38,6 @@ variable "app_parked" {
 }
 
 # -----------------------------------------------------------------------------------------------------------------
-# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6)
-# -----------------------------------------------------------------------------------------------------------------
-
-variable "db_home" {
-  description = <<-EOT
-    MIGRATION SWITCH, deleted by B8 of SPEC-PROD-NO-CROSSOVER-V1 (rule 10). null (default) = the "stats" entry of
-    envs/prod2/db-home.json, the ONE switch shared with compute, ops, db-restore and tools/gkoi-db-split; a value here is
-    for the offline tests only. shared = the stats APP uses the old shared instance gkoi-prod2-pg; own = the data stack
-    product_db.stats instance (gkoi-prod2-pg-stats). It moves the app only: the one-off bootstrap ALWAYS targets the
-    shared instance (revision 5 audit B1: the own instance's stats database is made by the copy task alone, so the live
-    app can never be pointed at a bootstrap-made EMPTY database). own needs that store and its managed master.
-  EOT
-  type        = string
-  default     = null
-  validation {
-    condition     = contains(["shared", "own"], coalesce(var.db_home, jsondecode(file("${path.module}/../db-home.json")).stats))
-    error_message = "db_home (or db-home.json's stats) is shared or own."
-  }
-  validation {
-    condition     = coalesce(var.db_home, jsondecode(file("${path.module}/../db-home.json")).stats) != "own" || can(data.terraform_remote_state.data.outputs.product_db["stats"].endpoint)
-    error_message = "db_home = own needs the data stack output product_db.stats (apply envs/prod2/data with products.stats.create = true first)."
-  }
-  # Revision 5: the own instance is created EMPTY with an RDS-managed master; the home is never reached with the old one.
-  validation {
-    condition     = coalesce(var.db_home, jsondecode(file("${path.module}/../db-home.json")).stats) != "own" || try(data.terraform_remote_state.data.outputs.product_db["stats"].master_secret_arn != null, false)
-    error_message = "db_home = own needs product_db.stats.master_secret_arn (the own instance's RDS-managed master)."
-  }
-}
-
-# -----------------------------------------------------------------------------------------------------------------
 # Images (the War Room's tagged release, built from the kit and pushed from the box; IMMUTABLE tags, pinned by digest)
 # -----------------------------------------------------------------------------------------------------------------
 
@@ -84,7 +54,7 @@ variable "stats_app_image_tag" {
 }
 
 variable "postgres_image_tag" {
-  description = "gkoi/ci-postgres tag for the one-off database bootstrap (the mirror ops and db-restore use)."
+  description = "gkoi/ci-postgres tag for the one-off database bootstrap (the mirror ops uses)."
   type        = string
   default     = "16.15-alpine"
 }

@@ -139,7 +139,6 @@ module "stack" {
 
   parked               = var.parked
   app_parked           = var.app_parked
-  db_home              = coalesce(var.db_home, jsondecode(file("${path.module}/../db-home.json")).stats)
   statd_image_tag      = var.statd_image_tag
   stats_app_image_tag  = var.stats_app_image_tag
   postgres_image_tag   = var.postgres_image_tag

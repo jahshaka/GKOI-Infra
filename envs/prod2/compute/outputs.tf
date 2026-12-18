@@ -62,7 +62,7 @@ output "run_task_network_by_app" {
 }
 
 output "app_db" {
-  description = "Per app (cms, engine, fm): the Postgres it uses as applied ({ host, port }; db_home picks shared or own). No secret."
+  description = "Per app (cms, engine, fm): the Postgres it uses as applied ({ host, port }: its own store). No secret."
   value       = local.app_db
 }
 

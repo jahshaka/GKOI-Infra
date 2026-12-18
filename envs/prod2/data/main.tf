@@ -136,7 +136,10 @@ resource "aws_db_instance" "pg" {
   auto_minor_version_upgrade = true
   apply_immediately          = false
 
-  deletion_protection       = true
+  # RETIRE STEP 1 (docs/runbooks/RETIRE-OLD-SHARED-STORES.md): protection off in its own apply, so the next apply can
+  # delete the instance. The delete still takes a FINAL snapshot (gkoi-prod2-pg-final, below) beside the manual
+  # gkoi-prod2-pg-final-split-20261218 taken before the retirement; both are kept, neither is managed here.
+  deletion_protection       = false
   skip_final_snapshot       = false
   final_snapshot_identifier = "${local.db_id}-final"
 

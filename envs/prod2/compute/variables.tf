@@ -482,29 +482,6 @@ variable "private_engine_calls" {
   default     = false
 }
 
-# --- SPEC-PROD-NO-CROSSOVER-V1 B3: each product's own Postgres -------------------------------------------------------
-
-variable "db_home" {
-  description = <<-EOT
-    MIGRATION SWITCH (SPEC-PROD-NO-CROSSOVER-V1 B3, revision 5), deleted by B8 together with the shared instance (rule
-    10). null (default) = read envs/prod2/db-home.json, the ONE switch shared with stats, ops, db-restore and
-    tools/gkoi-db-split (so the copy task's DB_HOME and these hosts cannot disagree once each stack is applied); a map
-    here is for the offline tests only. Per app (cms, engine, fm): "shared" = DB_HOST / POSTGRES_HOST is the shared
-    instance (data output db_endpoint), as before; "own" = that product's own instance (data output product_db[<app>]).
-    "own" needs both that product_db entry and network's product_task_security_group_ids (the plan refuses
-    otherwise), and var.cms_server_env / engine_env / fm_env must not carry the DB host or port for that app.
-  EOT
-  type        = map(string)
-  default     = null
-  validation {
-    condition = var.db_home == null ? true : (
-      jsonencode(sort(keys(var.db_home))) == jsonencode(["cms", "engine", "fm"]) &&
-      alltrue([for v in values(var.db_home) : contains(["shared", "own"], v)])
-    )
-    error_message = "db_home: null (envs/prod2/db-home.json) or exactly the keys cms, engine, fm; each \"shared\" or \"own\"."
-  }
-}
-
 # =================================================================================================================
 # The site's three roles (GKOIBuilder SPEC-SITE-ROLES-V1 §6; docs/runbooks/SITE-ROLES-PROD-SWITCH.md). One image, three
 # services: cms (the front end), cms-api, cms-worker. Each switch is its own step of the runbook.

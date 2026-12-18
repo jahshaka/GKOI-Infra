@@ -1,11 +1,10 @@
 # Security groups. The stats tasks get their OWN groups (not the shared gkoi-prod2-ecs-tasks, which reaches Valkey and
-# the CMS EFS). The SHARED groups — the public ALB's, RDS's, the internal ALB's — gain only SEPARATE rule resources
-# (none of them uses inline rules), so this stack never rewrites a rule it does not own.
+# the CMS EFS). The groups other stacks own — the public ALB's, the internal ALB's, the stats own RDS instance's — gain
+# only SEPARATE rule resources (none of them uses inline rules), so this stack never rewrites a rule it does not own.
 
 locals {
   alb_sg      = local.edge.alb_security_group_id
   internal_sg = one(data.aws_lb.internal.security_groups)
-  rds_sg      = local.data.db_security_group_id
   vpc_id      = local.net.home_vpc_id
 }
 
@@ -98,20 +97,10 @@ resource "aws_vpc_security_group_ingress_rule" "app_from_alb" {
   referenced_security_group_id = each.value
 }
 
-resource "aws_vpc_security_group_egress_rule" "to_rds" {
-  for_each                     = { app = aws_security_group.app.id, bootstrap = aws_security_group.bootstrap.id }
-  security_group_id            = each.value
-  description                  = "Postgres (RDS)"
-  ip_protocol                  = "tcp"
-  from_port                    = 5432
-  to_port                      = 5432
-  referenced_security_group_id = local.rds_sg
-}
-
-# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6, X1): 5432 out to the stats OWN instance SG, beside to_rds
-# (which stays until B8). Only once the data stack holds product_db.stats.
+# 5432 out to the stats OWN instance SG (SPEC-PROD-NO-CROSSOVER-V1 B6). The rules to the old shared instance's SG
+# (to_rds, rds_from_stats) were removed with that instance on 2026-12-18.
 resource "aws_vpc_security_group_egress_rule" "to_rds_own" {
-  for_each                     = { for k, v in { app = aws_security_group.app.id, bootstrap = aws_security_group.bootstrap.id } : k => v if local.own_db != null }
+  for_each                     = { app = aws_security_group.app.id, bootstrap = aws_security_group.bootstrap.id }
   security_group_id            = each.value
   description                  = "Postgres (RDS gkoi-prod2-pg-stats)"
   ip_protocol                  = "tcp"
@@ -138,20 +127,9 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_stats" {
   referenced_security_group_id = each.value.sg
 }
 
-resource "aws_vpc_security_group_ingress_rule" "rds_from_stats" {
-  for_each                     = { stats-app = aws_security_group.app.id, stats-db-bootstrap = aws_security_group.bootstrap.id }
-  security_group_id            = local.rds_sg
-  description                  = "Postgres from ${each.key} (stats stack)"
-  ip_protocol                  = "tcp"
-  from_port                    = 5432
-  to_port                      = 5432
-  referenced_security_group_id = each.value
-}
-
-# The same two on the stats OWN instance SG (owned by the data stack, B2, created with no ingress). rds_from_stats
-# stays until B8.
+# The same two on the stats OWN instance SG (owned by the data stack, B2, created with no ingress).
 resource "aws_vpc_security_group_ingress_rule" "rds_from_stats_own" {
-  for_each                     = { for k, v in { stats-app = aws_security_group.app.id, stats-db-bootstrap = aws_security_group.bootstrap.id } : k => v if local.own_db != null }
+  for_each                     = { stats-app = aws_security_group.app.id, stats-db-bootstrap = aws_security_group.bootstrap.id }
   security_group_id            = local.own_db_sg
   description                  = "Postgres from ${each.key} (stats stack)"
   ip_protocol                  = "tcp"

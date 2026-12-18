@@ -56,31 +56,27 @@ locals {
   vpc_cidr = local.net.home_cidr
   tg       = local.edge.target_groups
 
-  # --- each product's own task SG and Postgres (SPEC-PROD-NO-CROSSOVER-V1 B3) ---------------------------------
-  # network's per-product task SGs (B1) and data's per-product stores (B2). Read with try: {} until those stacks are
-  # applied with them (product_db holds only the products created there). db_home = "own" needs both (preflight).
-  products = ["cms", "engine", "fm"]
-  # Where each app's database lives: envs/prod2/db-home.json (the ONE switch, shared with stats, ops, db-restore and
-  # tools/gkoi-db-split); var.db_home overrides it only for the offline tests.
-  db_home        = var.db_home != null ? var.db_home : { for p in local.products : p => jsondecode(file("${path.module}/../db-home.json"))[p] }
+  # --- each product's own task SG and Postgres (SPEC-PROD-NO-CROSSOVER-V1) --------------------------------------
+  # network's per-product task SGs and data's per-product stores. Each app talks ONLY to its own instance (the old
+  # shared gkoi-prod2-pg and the db_home switch were retired on 2026-12-18; docs/runbooks/RETIRE-OLD-SHARED-STORES.md).
+  # Read with try so a missing entry reaches the preflight's message instead of an attribute error.
+  products       = ["cms", "engine", "fm"]
   product_sg_ids = try(local.net.product_task_security_group_ids, {})
   product_db     = try(local.data.product_db, {})
-  # Every task of an app (services, migrator, one-off run-task) carries [shared, its own product SG]. The shared SG
-  # stays until B8 (the old instance, Valkey and EFS admit it). Before network has B1's output: [shared], as before.
+  # Every task of an app (services, migrator, one-off run-task) carries [shared, its own product SG]. The shared tasks
+  # SG stays: the CMS EFS still admits it (data efs_from_tasks); dropping it would roll every service (not this change).
   app_sgs = { for p in local.products : p => concat(local.tasks_sg, contains(keys(local.product_sg_ids), p) ? [local.product_sg_ids[p]] : []) }
-  # The Postgres each app talks to. "own" without its store resolves to UNRESOLVED-… and the preflight stops the plan.
+  # The Postgres each app talks to: its own store. Without it the host is UNRESOLVED-… and the preflight stops the plan.
   app_db = { for p in local.products : p => (
-    local.db_home[p] == "own"
-    ? (contains(keys(local.product_db), p) ? { host = local.product_db[p].endpoint, port = local.product_db[p].port } : { host = "UNRESOLVED-product-db-${p}", port = 5432 })
-    : { host = local.data.db_endpoint, port = local.data.db_port }
+    contains(keys(local.product_db), p) ? { host = local.product_db[p].endpoint, port = local.product_db[p].port } : { host = "UNRESOLVED-product-db-${p}", port = 5432 }
   ) }
-  db_home_missing_store = sort([for p in local.products : p if local.db_home[p] == "own" && !contains(keys(local.product_db), p)])
-  db_home_missing_sg    = sort([for p in local.products : p if local.db_home[p] == "own" && !contains(keys(local.product_sg_ids), p)])
-  # The *_env variables are merged LAST: for an "own" app they must not carry its DB host or port (they would win).
+  db_missing_store = sort([for p in local.products : p if !contains(keys(local.product_db), p)])
+  db_missing_sg    = sort([for p in local.products : p if !contains(keys(local.product_sg_ids), p)])
+  # The *_env variables are merged LAST: they must not carry an app's DB host or port (they would win).
   db_env_conflicts = sort(concat(
-    local.db_home["cms"] == "own" ? [for k in ["DB_HOST", "DB_PORT"] : "cms_server_env.${k}" if contains(keys(var.cms_server_env), k)] : [],
-    local.db_home["engine"] == "own" ? [for k in ["POSTGRES_HOST", "POSTGRES_PORT"] : "engine_env.${k}" if contains(keys(var.engine_env), k)] : [],
-    local.db_home["fm"] == "own" ? [for k in ["POSTGRES_HOST", "POSTGRES_PORT"] : "fm_env.${k}" if contains(keys(var.fm_env), k)] : [],
+    [for k in ["DB_HOST", "DB_PORT"] : "cms_server_env.${k}" if contains(keys(var.cms_server_env), k)],
+    [for k in ["POSTGRES_HOST", "POSTGRES_PORT"] : "engine_env.${k}" if contains(keys(var.engine_env), k)],
+    [for k in ["POSTGRES_HOST", "POSTGRES_PORT"] : "fm_env.${k}" if contains(keys(var.fm_env), k)],
   ))
   # edge-alb's internal ALB target group for the media boxes (P5); null while edge-alb has no such output yet, or off.
   engine_internal_tg = var.engine_internal_lb ? try(local.edge.engine_internal.target_group_arn, null) : null
@@ -379,18 +375,14 @@ resource "terraform_data" "preflight" {
       condition     = !var.engine_trust_private_callers || length(local.home_private_cidrs) > 0
       error_message = "engine_trust_private_callers needs network's output home_private_cidrs: apply network first."
     }
-    # SPEC-PROD-NO-CROSSOVER-V1 B3: an app moves to its own Postgres only once its store and its task SG exist.
+    # SPEC-PROD-NO-CROSSOVER-V1: every app runs on its own Postgres, reached through its own task SG.
     precondition {
-      condition     = alltrue([for p in local.products : contains(["shared", "own"], local.db_home[p])])
-      error_message = "envs/prod2/db-home.json: cms, engine and fm must each be \"shared\" or \"own\"."
+      condition     = length(local.db_missing_store) == 0
+      error_message = "each app's own Postgres is missing from the data stack's product_db for: ${join(", ", local.db_missing_store)}."
     }
     precondition {
-      condition     = length(local.db_home_missing_store) == 0
-      error_message = "db_home = \"own\" needs the data stack's product_db entry for: ${join(", ", local.db_home_missing_store)} (apply data with products.<app>.create = true first)."
-    }
-    precondition {
-      condition     = length(local.db_home_missing_sg) == 0
-      error_message = "db_home = \"own\" needs network's product_task_security_group_ids entry for: ${join(", ", local.db_home_missing_sg)} (apply network first): without it the task cannot reach its own instance."
+      condition     = length(local.db_missing_sg) == 0
+      error_message = "network's product_task_security_group_ids has no entry for: ${join(", ", local.db_missing_sg)}: without it the task cannot reach its own instance."
     }
     # The site's three roles (SPEC-SITE-ROLES-V1 §6; docs/runbooks/SITE-ROLES-PROD-SWITCH.md).
     precondition {
@@ -415,7 +407,7 @@ resource "terraform_data" "preflight" {
     }
     precondition {
       condition     = length(local.db_env_conflicts) == 0
-      error_message = "db_home = \"own\" sets the DB host and port itself; remove from the env variables: ${join(", ", local.db_env_conflicts)}."
+      error_message = "the DB host and port come from each app's own store; remove from the env variables: ${join(", ", local.db_env_conflicts)}."
     }
   }
 }

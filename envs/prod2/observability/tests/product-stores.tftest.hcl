@@ -50,19 +50,19 @@ override_data {
   }
 }
 
-# File default: the data state as prod has it today, before B2 is applied (no product_db / product_valkey at all).
+# File default: a data state with no product_db / product_valkey at all (the stack must still plan). The old shared
+# stores' outputs (db_instance_id, valkey_id) are gone since 2026-12-18 and nothing here reads them.
 override_data {
   target = data.terraform_remote_state.data
   values = {
     outputs = {
-      db_instance_id = "gkoi-prod2-pg"
-      valkey_id      = "gkoi-prod2-valkey"
-      efs_id         = "fs-1"
+      efs_id = "fs-1"
     }
   }
 }
 
-# 1. No product outputs in the data state: nothing new, and the shared alarms and dashboard rows are as before.
+# 1. No product outputs in the data state: no product alarm, and the store widgets hold no line (the shared rows and
+# the six shared alarms were retired with the shared stores).
 run "no_product_outputs" {
   command = plan
 
@@ -80,22 +80,12 @@ run "no_product_outputs" {
     error_message = "no product instance: no event subscription"
   }
   assert {
-    condition     = aws_cloudwatch_metric_alarm.valkey_memory.dimensions == tomap({ ReplicationGroupId = "gkoi-prod2-valkey" }) && aws_cloudwatch_metric_alarm.rds_cpu.dimensions == tomap({ DBInstanceIdentifier = "gkoi-prod2-pg" })
-    error_message = "the shared alarms are untouched until B8"
+    condition     = length(jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[3].properties.metrics) == 0 && length(jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[4].properties.metrics) == 0
+    error_message = "no product store: the RDS and Valkey widgets hold no line (no shared row any more)"
   }
   assert {
-    condition = jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[3].properties.metrics == [
-      ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "gkoi-prod2-pg"],
-      [".", "DatabaseConnections", ".", ".", { yAxis = "right" }],
-    ]
-    error_message = "the RDS widget holds exactly the two shared rows"
-  }
-  assert {
-    condition = jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[4].properties.metrics == [
-      ["AWS/ElastiCache", "DatabaseMemoryUsagePercentage", "ReplicationGroupId", "gkoi-prod2-valkey"],
-      [".", "EngineCPUUtilization", ".", "."],
-    ]
-    error_message = "the Valkey widget holds exactly the two shared rows"
+    condition     = !strcontains(aws_cloudwatch_dashboard.prod2.dashboard_body, "ReplicationGroupId") && !strcontains(aws_cloudwatch_dashboard.prod2.dashboard_body, "\"gkoi-prod2-pg\"")
+    error_message = "the dashboard names neither the old shared instance nor a replication group"
   }
 }
 
@@ -107,8 +97,6 @@ run "empty_product_maps" {
     target = data.terraform_remote_state.data
     values = {
       outputs = {
-        db_instance_id = "gkoi-prod2-pg"
-        valkey_id      = "gkoi-prod2-valkey"
         efs_id         = "fs-1"
         product_db     = {}
         product_valkey = {}
@@ -137,9 +125,7 @@ run "fm_in_both_maps" {
     target = data.terraform_remote_state.data
     values = {
       outputs = {
-        db_instance_id = "gkoi-prod2-pg"
-        valkey_id      = "gkoi-prod2-valkey"
-        efs_id         = "fs-1"
+        efs_id = "fs-1"
         product_db = {
           fm = {
             instance_id       = "gkoi-prod2-pg-fm"
@@ -248,17 +234,13 @@ run "fm_in_both_maps" {
   }
   assert {
     condition = jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[3].properties.metrics == [
-      ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "gkoi-prod2-pg"],
-      [".", "DatabaseConnections", ".", ".", { yAxis = "right" }],
       ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "gkoi-prod2-pg-fm"],
       ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", "gkoi-prod2-pg-fm", { yAxis = "right" }],
     ]
-    error_message = "the RDS widget adds the fm CPU and connections lines after the shared rows"
+    error_message = "the RDS widget holds exactly the fm CPU and connections lines"
   }
   assert {
     condition = jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[4].properties.metrics == [
-      ["AWS/ElastiCache", "DatabaseMemoryUsagePercentage", "ReplicationGroupId", "gkoi-prod2-valkey"],
-      [".", "EngineCPUUtilization", ".", "."],
       ["AWS/ElastiCache", "DatabaseMemoryUsagePercentage", "CacheClusterId", "gkoi-prod2-valkey-fm-001"],
       ["AWS/ElastiCache", "EngineCPUUtilization", "CacheClusterId", "gkoi-prod2-valkey-fm-001"],
       ["AWS/ElastiCache", "ReplicationLag", "CacheClusterId", "gkoi-prod2-valkey-fm-001", { yAxis = "right" }],
@@ -266,7 +248,7 @@ run "fm_in_both_maps" {
       ["AWS/ElastiCache", "EngineCPUUtilization", "CacheClusterId", "gkoi-prod2-valkey-fm-002"],
       ["AWS/ElastiCache", "ReplicationLag", "CacheClusterId", "gkoi-prod2-valkey-fm-002", { yAxis = "right" }],
     ]
-    error_message = "the Valkey widget adds memory, CPU and lag lines per fm member after the shared rows"
+    error_message = "the Valkey widget holds memory, CPU and lag lines per fm member"
   }
 }
 
@@ -278,9 +260,7 @@ run "all_products" {
     target = data.terraform_remote_state.data
     values = {
       outputs = {
-        db_instance_id = "gkoi-prod2-pg"
-        valkey_id      = "gkoi-prod2-valkey"
-        efs_id         = "fs-1"
+        efs_id = "fs-1"
         product_db = {
           cms    = { instance_id = "gkoi-prod2-pg-cms", endpoint = "gkoi-prod2-pg-cms.abc123.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-0pgcms", master_secret_arn = null }
           engine = { instance_id = "gkoi-prod2-pg-engine", endpoint = "gkoi-prod2-pg-engine.abc123.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-0pgengine", master_secret_arn = null }
@@ -314,13 +294,8 @@ run "all_products" {
       [for a in values(aws_cloudwatch_metric_alarm.valkey_member_memory) : a.alarm_name],
       [for a in values(aws_cloudwatch_metric_alarm.valkey_member_cpu) : a.alarm_name],
       [for a in values(aws_cloudwatch_metric_alarm.valkey_member_lag) : a.alarm_name],
-      [
-        aws_cloudwatch_metric_alarm.rds_cpu.alarm_name, aws_cloudwatch_metric_alarm.rds_storage.alarm_name,
-        aws_cloudwatch_metric_alarm.rds_memory.alarm_name, aws_cloudwatch_metric_alarm.rds_connections.alarm_name,
-        aws_cloudwatch_metric_alarm.valkey_memory.alarm_name, aws_cloudwatch_metric_alarm.valkey_cpu.alarm_name,
-      ],
-    ))) == 34 + 6
-    error_message = "every alarm name is unique, and none clashes with the 6 shared store alarms"
+    ))) == 34
+    error_message = "every alarm name is unique"
   }
   assert {
     condition     = alltrue([for a in values(aws_cloudwatch_metric_alarm.valkey_member_lag) : startswith(a.alarm_name, "gkoi-prod2-")]) && alltrue([for a in values(aws_cloudwatch_metric_alarm.pg_cpu) : startswith(a.alarm_name, "gkoi-prod2-")])
@@ -339,8 +314,8 @@ run "all_products" {
     error_message = "one subscription covers every product instance"
   }
   assert {
-    condition     = length(jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[3].properties.metrics) == 2 + 4 * 2 && length(jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[4].properties.metrics) == 2 + 6 * 3
-    error_message = "dashboard: 2 lines per instance, 3 lines per Valkey member, after the shared rows"
+    condition     = length(jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[3].properties.metrics) == 4 * 2 && length(jsondecode(aws_cloudwatch_dashboard.prod2.dashboard_body).widgets[4].properties.metrics) == 6 * 3
+    error_message = "dashboard: 2 lines per instance, 3 lines per Valkey member, nothing else"
   }
 }
 
@@ -352,9 +327,7 @@ run "stats_only" {
     target = data.terraform_remote_state.data
     values = {
       outputs = {
-        db_instance_id = "gkoi-prod2-pg"
-        valkey_id      = "gkoi-prod2-valkey"
-        efs_id         = "fs-1"
+        efs_id = "fs-1"
         product_db = {
           stats = { instance_id = "gkoi-prod2-pg-stats", endpoint = "gkoi-prod2-pg-stats.abc123.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-0pgstats", master_secret_arn = null }
         }
@@ -388,10 +361,8 @@ run "lag_threshold_variable" {
     target = data.terraform_remote_state.data
     values = {
       outputs = {
-        db_instance_id = "gkoi-prod2-pg"
-        valkey_id      = "gkoi-prod2-valkey"
-        efs_id         = "fs-1"
-        product_db     = {}
+        efs_id     = "fs-1"
+        product_db = {}
         product_valkey = {
           engine = { id = "gkoi-prod2-valkey-engine", secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/valkey-AbCdEf", security_group_id = "sg-0valkeyengine", member_clusters = ["gkoi-prod2-valkey-engine-001", "gkoi-prod2-valkey-engine-002"] }
         }

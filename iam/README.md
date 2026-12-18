@@ -59,32 +59,10 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
   --policy-document file://iam/gkoi-orchestrator-upgrade-page.json
 ```
 
-- `gkoi-orchestrator-db-split.json` — what the orchestrator needs to run the no-crossover split's one-off tasks
-  (SPEC-PROD-NO-CROSSOVER-V1 revision 5, through `tools/gkoi-db-split`), and NOTHING else: `ssm:GetParameter` on the two
-  run configs `/gkoi/prod2/db-restore/run-config` and `/gkoi/prod2/stats/db-copy-run-config`; `ecs:RunTask` on
-  `gkoi-prod2-db-copy-{cms,engine,fm}`, `gkoi-prod2-stats-db-copy` and `gkoi-prod2-valkey-keys-engine` only, only in
-  cluster `gkoi-prod2`; `iam:PassRole` on `/gkoi/gkoi-prod2-exec-db-split-*` only (one execution role per copy task —
-  `…-cms`, `…-engine`, `…-fm`, `…-stats` — and `…-engine-keys` for the key carry; the tasks have NO task role), only to
-  ECS tasks; `ecs:DescribeTasks` in that cluster (the exit code); `logs:GetLogEvents` on `/gkoi/prod2/ecs/db-restore` and
-  on the `copy/*` streams of `/gkoi/prod2/ecs/stats-db-bootstrap`. The split never needs the stats-bootstrap policy
-  below (audit M5: the copy task makes the stats database; the bootstrap never runs on the own instance). **The risk:**
-  a RunTask caller may override a container's command, and these execution roles inject each product's NEW RDS master,
-  the app passwords and the engine's two Valkey URLs (with their auth tokens); with the log read, the holder of this
-  policy can read all of them. (No task carries the OLD RDS master.) **Attached for the build + switch only (R5.2
-  Stages A–C: from the db-restore apply through the trial copies, the switch and the fence), detached right after**;
-  never left attached after the switch. Not validated with Access Analyzer (no AWS call when written). Attach it AFTER
-  `envs/prod2/db-restore` is applied:
-
-```bash
-aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-db-split \
-  --policy-document file://iam/gkoi-orchestrator-db-split.json
-# check from the dev box (prints the run config JSON, no AccessDenied):
-gkoi-aws ssm get-parameter --name /gkoi/prod2/db-restore/run-config --query Parameter.Value --output text
-# detach right after the switch:
-aws iam delete-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-db-split
-# then check the name is ABSENT. These are INLINE policies: list-attached-role-policies never shows them.
-aws iam list-role-policies --role-name gkoi-orchestrator
-```
+- (`gkoi-orchestrator-db-split.json` — the no-crossover split's policy for `tools/gkoi-db-split` — was REMOVED on
+  2026-12-18 with the split's tasks and the old shared stores (`docs/runbooks/RETIRE-OLD-SHARED-STORES.md`). It was an
+  INLINE policy on `gkoi-orchestrator`, detached on 2026-12-17 after the switch; before deleting the file the runbook
+  checks it is absent: `aws iam list-role-policies --role-name gkoi-orchestrator` must not list it.)
 
 - `gkoi-orchestrator-stats-bootstrap.json` — **not attached; attaching it would let its holder read the RDS master
   password via RunTask overrides plus the log; only for a future orchestrator-run bootstrap, after that risk is

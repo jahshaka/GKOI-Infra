@@ -62,24 +62,16 @@ output "services" {
   }
 }
 
-# The no-crossover split (SPEC-PROD-NO-CROSSOVER-V1 B6): where stats points, the new 5432 rules, the copy task and
-# the tasks per service. No secret value (secret ARNs only). tests/no-crossover.tftest.hcl pins it.
+# SPEC-PROD-NO-CROSSOVER-V1 B6: where stats points (its own instance), the 5432 rules and the tasks per service. No
+# secret value (secret ARNs only). tests/no-crossover.tftest.hcl pins it.
 output "no_crossover" {
   value = {
-    db_home              = var.db_home
-    db_endpoint          = local.db_home.endpoint
+    db_endpoint          = local.own_db.endpoint
     bootstrap_pghost     = one([for e in jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].environment : e.value if e.name == "PGHOST"])
-    bootstrap_master_arn = local.bootstrap_home.master_secret_arn
+    bootstrap_master_arn = local.own_master_secret_arn
     to_rds_own           = { for k, r in aws_vpc_security_group_egress_rule.to_rds_own : k => { from = r.security_group_id, to = r.referenced_security_group_id, port = r.from_port } }
     rds_from_stats_own   = { for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats_own : k => { on = r.security_group_id, from = r.referenced_security_group_id, port = r.from_port } }
     capacity             = local.capacity
-    copy = length(aws_ecs_task_definition.copy) == 0 ? null : {
-      family             = aws_ecs_task_definition.copy[0].family
-      execution_role_arn = aws_iam_role.exec["db-split-stats"].arn
-      container          = jsondecode(aws_ecs_task_definition.copy[0].container_definitions)[0]
-      run_config_name    = aws_ssm_parameter.copy_run_config[0].name
-      run_config         = jsondecode(aws_ssm_parameter.copy_run_config[0].value)
-    }
   }
 }
 
@@ -112,9 +104,8 @@ output "shared_touch" {
     "https-listener gkoi-prod2-alb:443"         = sort(concat(["certificate ${aws_acm_certificate.alb.domain_name}"], [for r in local.public_rules : "rule ${r.priority}"]))
     "internal-alb ${data.aws_lb.internal.name}" = ["listener ${aws_lb_listener.internal_app.port}"]
     "internal-alb-sg ${local.internal_sg}"      = sort(["ingress ${aws_vpc_security_group_ingress_rule.internal_alb_from_statd.from_port} <- statd", "egress ${aws_vpc_security_group_egress_rule.internal_alb_to_app.from_port} -> stats-app"])
-    "rds-sg ${local.rds_sg}"                    = sort([for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats : "ingress ${r.from_port} <- ${k}"])
     },
-    # The stats OWN instance SG (the data stack's, B2): only once product_db.stats exists (B6).
+    # The stats OWN instance SG (the data stack's, B2).
     { for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats_own : "rds-stats-sg ${local.own_db_sg}" => "ingress ${r.from_port} <- ${k}"... },
   )
 }

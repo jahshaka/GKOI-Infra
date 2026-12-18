@@ -49,9 +49,7 @@ override_data {
   target = data.terraform_remote_state.data
   values = {
     outputs = {
-      db_instance_id = "gkoi-prod2-pg"
-      valkey_id      = "gkoi-prod2-valkey"
-      efs_id         = "fs-1"
+      efs_id = "fs-1"
     }
   }
 }

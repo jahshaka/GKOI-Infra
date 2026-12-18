@@ -68,11 +68,6 @@ output "portal_internal_url" {
 }
 
 
-output "valkey_peer_cidrs" {
-  description = "The spoke VPCs that must reach Valkey — the data stack admits network's edge_cidrs by default (valkey_peer_cidrs = null)."
-  value       = [for k, v in local.enabled : local.net.regions[k].cidr if k != local.home_key]
-}
-
 output "bundle" {
   description = "Where the box bundle went (s3://<bucket>/<prefix>) — the boxes read it from their config parameter."
   value       = "s3://${var.bundle_bucket}/${local.bundle_prefix}"

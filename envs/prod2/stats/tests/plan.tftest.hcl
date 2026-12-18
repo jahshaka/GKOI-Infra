@@ -5,18 +5,13 @@
 # What is pinned:
 #   - EVERYTHING IS A CREATE: the runs walk the real apply order on ONE state (repos → full parked → unparked); the
 #     repositories are the same objects at every step, and on every SHARED object (the public ALB's SG + HTTPS
-#     listener, RDS's SG, the internal ALB + its SG) the stack holds only its own rule / listener / certificate
-#     resources, by name (no shared resource is declared here, so none can be changed or destroyed).
+#     listener, the stats own RDS instance's SG, the internal ALB + its SG) the stack holds only its own rule / listener /
+#     certificate resources, by name (no shared resource is declared here, so none can be changed or destroyed).
 #   - THE PUBLIC PATHS: rules 500–509 exactly; /v1/ingest is a 404 on every public host and is never forwarded, nor in
 #     a CloudFront behaviour; every forward on the CloudFront origin needs the origin header; https-only everywhere.
 #   - THE ADMIN HOST: open access for now (operator 2026-11-30) — no source_ip condition, the app's sign-in only.
 #   - statd.json / the app's env as the kit (statd 0.5.0 / app 0.4.0) needs them; no secret value anywhere.
-
-# The offline runs mean "today's home" unless a run names another one: the default (null) reads envs/prod2/db-home.json,
-# which is flipped to own at the switch, and these mocked states carry no product store for it.
-variables {
-  db_home = "shared"
-}
+# The data state is mocked as on PROD after the old shared stores were retired (2026-12-18): product_db only.
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
@@ -122,10 +117,9 @@ override_data {
   target = data.terraform_remote_state.data
   values = {
     outputs = {
-      db_endpoint          = "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com"
-      db_port              = 5432
-      db_security_group_id = "sg-pg"
-      db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf"
+      product_db = {
+        stats = { instance_id = "gkoi-prod2-pg-stats", endpoint = "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-stats", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf" }
+      }
     }
   }
 }
@@ -301,7 +295,7 @@ run "full_parked" {
     error_message = "STATS_TRUST_PROXY = the ALBs' hop (the VPC); STATS_COOKIE_SECURE = true"
   }
   assert {
-    condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify" && module.stack[0].app_env.STATS_DATABASE_PASSWORD_FILE == "/run/stats/db_password"
+    condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify" && module.stack[0].app_env.STATS_DATABASE_PASSWORD_FILE == "/run/stats/db_password"
     error_message = "the database URL without its password; the password from a file"
   }
 
@@ -330,7 +324,7 @@ run "full_parked" {
       "https-listener gkoi-prod2-alb:443"       = ["certificate stats-origin.gkoi.com", "rule 500", "rule 501", "rule 502", "rule 503", "rule 504", "rule 505", "rule 506", "rule 507", "rule 509"]
       "internal-alb gkoi-prod2-engine-internal" = ["listener 8860"]
       "internal-alb-sg sg-internal-alb"         = ["egress 8860 -> stats-app", "ingress 8860 <- statd"]
-      "rds-sg sg-pg"                            = ["ingress 5432 <- stats-app", "ingress 5432 <- stats-db-bootstrap"]
+      "rds-stats-sg sg-pg-stats"                = ["ingress 5432 <- stats-app", "ingress 5432 <- stats-db-bootstrap"]
     })
     error_message = "shared objects: ${jsonencode(module.stack[0].shared_touch)}"
   }

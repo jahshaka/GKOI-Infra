@@ -1,6 +1,6 @@
 # ops — the orchestrator's ONE way to run SQL on prod 2's RDS from the dev box (GKOIBuilder_AI
 # scripts/session-tools/prod-psql.sh). RDS is private (VPC only), so the SQL runs INSIDE the VPC as a one-off Fargate
-# task, the same RunTask + log-read pattern as db-restore and the rehearsal:
+# task, the same RunTask + log-read pattern as the rehearsal:
 #
 #   prod-psql.sh <cms|engine|fm> [-c SQL | -f FILE | < stdin]
 #     → ecs run-task gkoi-prod2-ops-psql-<app>, the SQL as a container override (gzip + base64, ≤ ~7 KB)
@@ -53,25 +53,15 @@ locals {
   image = "${local.repos["ci-postgres"]}@${data.aws_ecr_image.postgres.image_digest}"
 
   # SPEC-PROD-NO-CROSSOVER-V1 B5a: each app's task reaches ITS OWN Postgres, from ITS OWN network. Both come from
-  # compute (B3): app_db = the host + port the app's services use as applied (db_home: shared or own), and
-  # run_task_network_by_app = [shared tasks SG, the app's product SG]. Compute has those outputs only once it is
-  # applied with B3; until then each app gets exactly what compute gives every service today (the shared endpoint,
-  # the shared SG). B8 removes these two fallbacks with the db_home switch (rule 10).
-  app_db = { for app in keys(var.apps) : app => try(
-    local.compute.app_db[app],
-    { host = local.data.db_endpoint, port = local.data.db_port },
-  ) }
-  app_network = { for app in keys(var.apps) : app => try(
-    local.compute.run_task_network_by_app[app],
-    local.compute.run_task_network,
-  ) }
+  # compute's applied state: app_db = the host + port the app's services use, and run_task_network_by_app = [shared
+  # tasks SG, the app's product SG]. (The fallbacks to the old shared instance and the db_home switch were removed with
+  # that instance on 2026-12-18: docs/runbooks/RETIRE-OLD-SHARED-STORES.md.)
+  app_db      = { for app in keys(var.apps) : app => local.compute.app_db[app] }
+  app_network = { for app in keys(var.apps) : app => local.compute.run_task_network_by_app[app] }
 
-  # Audit M4 (revision 5): the psql host must equal the product's CURRENT home, the one envs/prod2/db-home.json names
-  # (the same switch compute, stats and db-restore read; var.db_home overrides it for the offline tests only). ops reads
-  # compute's APPLIED app_db, so a db-home.json change makes this plan REFUSE until compute is applied with it: the
-  # order compute → ops is forced, and ops can never keep pointing at the old host once ops is planned.
-  db_home       = var.db_home != null ? var.db_home : { for app in keys(var.apps) : app => jsondecode(file("${path.module}/../db-home.json"))[app] }
-  home_expected = { for app in keys(var.apps) : app => local.db_home[app] == "own" ? try(local.data.product_db[app].endpoint, "UNRESOLVED-product-db-${app}") : local.data.db_endpoint }
+  # Audit M4: the psql host must be the product's own instance (the data stack's product_db). ops reads compute's
+  # APPLIED app_db, so a compute that still pointed elsewhere makes this plan REFUSE.
+  home_expected = { for app in keys(var.apps) : app => try(local.data.product_db[app].endpoint, "UNRESOLVED-product-db-${app}") }
 }
 
 data "aws_ecr_image" "postgres" {
@@ -195,7 +185,7 @@ resource "aws_ecs_task_definition" "psql" {
   lifecycle {
     precondition {
       condition     = local.app_db[each.key].host == local.home_expected[each.key]
-      error_message = "ops-psql-${each.key}: compute's applied host for ${each.key} is ${local.app_db[each.key].host}, but envs/prod2/db-home.json says ${local.db_home[each.key]} (${local.home_expected[each.key]}). Apply compute first; the order per part is db-restore -> compute -> stats -> ops (tools/README.md)."
+      error_message = "ops-psql-${each.key}: compute's applied host for ${each.key} is ${local.app_db[each.key].host}, not ${each.key}'s own instance (${local.home_expected[each.key]}). Apply compute first."
     }
   }
 }

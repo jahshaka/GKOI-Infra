@@ -178,7 +178,7 @@ override_data {
 }
 override_data {
   target = data.terraform_remote_state.data
-  values = { outputs = { valkey_security_group_id = "sg-valkey" } }
+  values = { outputs = {} }
 }
 override_data {
   target = data.terraform_remote_state.observability

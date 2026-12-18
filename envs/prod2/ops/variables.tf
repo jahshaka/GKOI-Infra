@@ -8,8 +8,8 @@ variable "state_bucket" {
   default = "gkoi-tfstate-127214190346"
 }
 
-# App → database, its ONE role and the secret holding that role's password. The SAME triples as db-restore's `apps`
-# (and the compute stack's env + secrets): the ops task connects exactly as the service does — never as the RDS master.
+# App → database, its ONE role and the secret holding that role's password. The SAME triples as the compute stack's
+# env + secrets: the ops task connects exactly as the service does — never as the RDS master.
 variable "apps" {
   type = map(object({
     db        = string
@@ -24,7 +24,7 @@ variable "apps" {
 }
 
 variable "postgres_image_tag" {
-  description = "gkoi/ci-postgres: postgres:16.15-alpine (the mirror db-restore uses). The plan resolves it to its digest."
+  description = "gkoi/ci-postgres: postgres:16.15-alpine (the mirror the stats bootstrap also uses). The plan resolves it to its digest."
   type        = string
   default     = "16.15-alpine"
 }
@@ -53,10 +53,4 @@ variable "task_size" {
     memory = number
   })
   default = { cpu = 256, memory = 512 }
-}
-
-variable "db_home" {
-  description = "null (default) = envs/prod2/db-home.json (the ONE switch shared with compute, stats and db-restore). A map { cms, engine, fm } here is for the offline tests only."
-  type        = map(string)
-  default     = null
 }

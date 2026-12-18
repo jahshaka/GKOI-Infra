@@ -1,17 +1,11 @@
-# Offline checks of SPEC-PROD-NO-CROSSOVER-V1 B6 (stats follows): the db_home switch, the additive 5432 rules to and
-# from the stats OWN instance SG (X1), app_parked (X2) and the stats copy task (revision 5). Mock provider: no AWS call, no state.
-# From the repo root:
+# Offline checks of SPEC-PROD-NO-CROSSOVER-V1 B6 after the old shared stores were retired (2026-12-18,
+# docs/runbooks/RETIRE-OLD-SHARED-STORES.md): the stats app AND its one-off bootstrap on the stats OWN instance only
+# (no db_home switch, no copy task, no rule on the old shared instance's SG), the 5432 rules to and from the own
+# instance SG (X1) and app_parked (X2). Mock provider: no AWS call, no state. From the repo root:
 #   docker run --rm --cpuset-cpus=2-31 -v "$PWD":/w -w /w/envs/prod2/stats --entrypoint sh hashicorp/terraform:1.9.8 \
 #     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test -filter=tests/no-crossover.tftest.hcl'
 #
-# The remote states are mocked with the B1 / B2 output shapes. The data state starts as TODAY (no product_db output at
-# all); runs override it with product_db = { fm } (B2 applied, no stats store) and with product_db.stats.
-
-# The offline runs mean "today's home" unless a run names another one: the default (null) reads envs/prod2/db-home.json,
-# which is flipped to own at the switch, and these mocked states carry no product store for it.
-variables {
-  db_home = "shared"
-}
+# The remote states are mocked with the PROD output shapes after the retirement: data has product_db only.
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
@@ -74,7 +68,7 @@ override_resource {
   values = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/gkoi-p2-stats-app-int/0000000000000004" }
 }
 
-# Fixed ids for what the assertions name: the stats SGs, the stats exec roles and the DB_PASSWORD secret.
+# Fixed ids for what the assertions name: the stats SGs and the DB_PASSWORD secret.
 override_resource {
   target = module.stack[0].aws_security_group.app
   values = { id = "sg-stats-app" }
@@ -90,10 +84,6 @@ override_resource {
 override_resource {
   target = module.stack[0].aws_secretsmanager_secret.stats["DB_PASSWORD"]
   values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb" }
-}
-override_resource {
-  target = module.stack[0].aws_iam_role.exec["db-split-stats"]
-  values = { arn = "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-db-split-stats" }
 }
 
 mock_provider "aws" {
@@ -135,15 +125,17 @@ override_data {
     }
   }
 }
-# The data state as TODAY (before B2 is applied): no product_db output.
+# The data state as on PROD after the retirement: the per-product stores only (another product's beside stats, so a
+# wrong key would be caught).
 override_data {
   target = data.terraform_remote_state.data
   values = {
     outputs = {
-      db_endpoint          = "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com"
-      db_port              = 5432
-      db_security_group_id = "sg-pg"
-      db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf"
+      product_db = {
+        fm    = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.abc.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" }
+        stats = { instance_id = "gkoi-prod2-pg-stats", endpoint = "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-stats", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx" }
+      }
+      product_valkey = {}
     }
   }
 }
@@ -158,107 +150,40 @@ override_data {
 }
 
 # ---------------------------------------------------------------------------------------------------------------
-# (1) Defaults, data as today: nothing moves.
+# (1) The app and the bootstrap on the stats own instance; its own master only; the four 5432 rules; nothing on the
+# old shared instance's SG; no copy task, no copy role.
 # ---------------------------------------------------------------------------------------------------------------
-run "defaults_today" {
+run "stats_on_its_own_instance" {
   command = apply
   variables {
-    app_parked = false # the default is true only inside a switch window (C1 park)
+    app_parked = false
   }
 
   assert {
-    condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify"
-    error_message = "defaults: the URL host must stay the shared instance: ${module.stack[0].app_env.STATS_DATABASE_URL}"
+    condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify"
+    error_message = "the app URL host is the stats own instance: ${module.stack[0].app_env.STATS_DATABASE_URL}"
   }
   assert {
-    condition     = module.stack[0].no_crossover.db_home == "shared" && module.stack[0].no_crossover.bootstrap_pghost == "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com" && module.stack[0].no_crossover.bootstrap_master_arn == "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf"
-    error_message = "defaults: the bootstrap must stay on the shared host + master"
+    condition     = module.stack[0].no_crossover.db_endpoint == "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com" && module.stack[0].no_crossover.bootstrap_pghost == "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com" && module.stack[0].no_crossover.bootstrap_master_arn == "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx"
+    error_message = "the bootstrap targets the own instance with its RDS-managed master"
   }
   assert {
-    condition     = length(module.stack[0].no_crossover.to_rds_own) == 0 && length(module.stack[0].no_crossover.rds_from_stats_own) == 0 && module.stack[0].no_crossover.copy == null
-    error_message = "defaults: 0 new rules and no copy task"
-  }
-  assert {
-    condition     = jsonencode(module.stack[0].no_crossover.capacity) == jsonencode({ statd = 1, stats-app = 1 }) && output.services.statd.running && output.services["stats-app"].running
-    error_message = "defaults: one task each: ${jsonencode(module.stack[0].no_crossover.capacity)}"
-  }
-  assert {
-    condition     = jsonencode(sort(keys(module.stack[0].exec_secrets))) == jsonencode(["statd", "stats-app", "stats-db-bootstrap"]) && jsonencode(module.stack[0].exec_secrets["stats-db-bootstrap"]) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"]))
-    error_message = "defaults: the three execution roles as today: ${jsonencode(module.stack[0].exec_secrets)}"
-  }
-  assert {
-    condition = jsonencode(module.stack[0].shared_touch) == jsonencode({
-      "alb-sg sg-alb"                           = ["egress 8860 -> stats-app", "egress 8997 -> statd", "egress 8998 -> statd"]
-      "https-listener gkoi-prod2-alb:443"       = ["certificate stats-origin.gkoi.com", "rule 500", "rule 501", "rule 502", "rule 503", "rule 504", "rule 505", "rule 506", "rule 507", "rule 509"]
-      "internal-alb gkoi-prod2-engine-internal" = ["listener 8860"]
-      "internal-alb-sg sg-internal-alb"         = ["egress 8860 -> stats-app", "ingress 8860 <- statd"]
-      "rds-sg sg-pg"                            = ["ingress 5432 <- stats-app", "ingress 5432 <- stats-db-bootstrap"]
+    condition = jsonencode({ for s in jsondecode(module.stack[0].container_definitions.bootstrap)[0].secrets : s.name => s.valueFrom }) == jsonencode({
+      PGPASSWORD         = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx:password::"
+      PGUSER             = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx:username::"
+      STATS_APP_PASSWORD = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"
     })
-    error_message = "defaults: shared objects as today: ${jsonencode(module.stack[0].shared_touch)}"
-  }
-}
-
-# ---------------------------------------------------------------------------------------------------------------
-# (1b) B2 applied, another product's store only: stats still moves nothing (never takes fm's store).
-# ---------------------------------------------------------------------------------------------------------------
-run "other_product_store_only" {
-  command = apply
-
-  override_data {
-    target = data.terraform_remote_state.data
-    values = {
-      outputs = {
-        db_endpoint          = "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com"
-        db_port              = 5432
-        db_security_group_id = "sg-pg"
-        db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf"
-        product_db = {
-          fm = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.abc.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" }
-        }
-        product_valkey = {}
-      }
-    }
-  }
-
-  assert {
-    condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify"
-    error_message = "another product's store must not move stats"
+    error_message = "the bootstrap's secrets: the own master + DB_PASSWORD"
   }
   assert {
-    condition     = length(module.stack[0].no_crossover.to_rds_own) == 0 && length(module.stack[0].no_crossover.rds_from_stats_own) == 0 && module.stack[0].no_crossover.copy == null && length(module.stack[0].exec_secrets) == 3
-    error_message = "no stats store: 0 new rules, no copy task, no new role"
+    condition     = jsonencode(sort(keys(module.stack[0].exec_secrets))) == jsonencode(["statd", "stats-app", "stats-db-bootstrap"]) && jsonencode(module.stack[0].exec_secrets["stats-db-bootstrap"]) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"]))
+    error_message = "three execution roles (no copy role); the bootstrap reads the own master + DB_PASSWORD only: ${jsonencode(module.stack[0].exec_secrets)}"
   }
-}
-
-# ---------------------------------------------------------------------------------------------------------------
-# (2a) The stats store exists (EMPTY, RDS-managed master), db_home still shared (R5.2 Stage A / B: built, trial
-# copies). The 4 rules and the copy task appear; the app and the bootstrap still point at the shared instance.
-# ---------------------------------------------------------------------------------------------------------------
-run "stats_store_shared_home" {
-  command = apply
-
-  override_data {
-    target = data.terraform_remote_state.data
-    values = {
-      outputs = {
-        db_endpoint          = "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com"
-        db_port              = 5432
-        db_security_group_id = "sg-pg"
-        db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf"
-        product_db = {
-          fm    = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.abc.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-fm-NeWfMx" }
-          stats = { instance_id = "gkoi-prod2-pg-stats", endpoint = "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-stats", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx" }
-        }
-        product_valkey = {}
-      }
-    }
-  }
-
   assert {
-    condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify" && module.stack[0].no_crossover.bootstrap_pghost == "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com"
-    error_message = "db_home = shared: still the shared host"
+    condition     = !contains(keys(module.stack[0].no_crossover), "copy") && !contains(keys(module.stack[0].no_crossover), "db_home")
+    error_message = "no copy task and no db_home switch"
   }
-  # X1: 5432 OUT from the app and bootstrap SGs to the new SG, and IN on the new SG from them.
+  # X1: 5432 OUT from the app and bootstrap SGs to the own instance SG, and IN on it from them.
   assert {
     condition = jsonencode(module.stack[0].no_crossover.to_rds_own) == jsonencode({
       app       = { from = "sg-stats-app", to = "sg-pg-stats", port = 5432 }
@@ -274,150 +199,31 @@ run "stats_store_shared_home" {
     error_message = "rds_from_stats_own: ${jsonencode(module.stack[0].no_crossover.rds_from_stats_own)}"
   }
   assert {
-    condition     = module.stack[0].shared_touch["rds-sg sg-pg"] == tolist(["ingress 5432 <- stats-app", "ingress 5432 <- stats-db-bootstrap"]) && jsonencode(module.stack[0].shared_touch["rds-stats-sg sg-pg-stats"]) == jsonencode(["ingress 5432 <- stats-app", "ingress 5432 <- stats-db-bootstrap"]) && length(module.stack[0].shared_touch) == 6
-    error_message = "the old RDS SG rules stay (until B8); the new SG gets its own two: ${jsonencode(module.stack[0].shared_touch)}"
-  }
-  # The copy task: restore.sh + copy.sh read from db-restore, the env + secret names of db-restore's copy tasks.
-  assert {
-    condition     = module.stack[0].no_crossover.copy.family == "gkoi-prod2-stats-db-copy" && module.stack[0].no_crossover.copy.execution_role_arn == "arn:aws:iam::127214190346:role/gkoi/gkoi-prod2-exec-db-split-stats"
-    error_message = "the copy task family + its own execution role (gkoi-prod2-exec-db-split-stats: the split policy's PassRole pattern, audit M5)"
-  }
-  assert {
-    condition     = strcontains(module.stack[0].no_crossover.copy.container.command[0], "restore_db() {") && strcontains(module.stack[0].no_crossover.copy.container.command[0], "do_fence()") && jsonencode(module.stack[0].no_crossover.copy.container.entryPoint) == jsonencode(["/bin/sh", "-c"])
-    error_message = "the command must be db-restore/scripts/restore.sh + copy.sh"
-  }
-  assert {
-    condition = jsonencode({ for e in module.stack[0].no_crossover.copy.container.environment : e.name => e.value }) == jsonencode({
-      DB_HOME    = "shared"
-      DB_NAME    = "stats"
-      DB_ROLE    = "stats_app"
-      PGHOST_NEW = "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com"
-      PGHOST_OLD = "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com"
-      PGPORT_NEW = "5432"
-      PGPORT_OLD = "5432"
-      PGSSLMODE  = "require"
-      PRODUCT    = "stats"
-      WORK       = "/work"
+    condition = jsonencode(module.stack[0].shared_touch) == jsonencode({
+      "alb-sg sg-alb"                           = ["egress 8860 -> stats-app", "egress 8997 -> statd", "egress 8998 -> statd"]
+      "https-listener gkoi-prod2-alb:443"       = ["certificate stats-origin.gkoi.com", "rule 500", "rule 501", "rule 502", "rule 503", "rule 504", "rule 505", "rule 506", "rule 507", "rule 509"]
+      "internal-alb gkoi-prod2-engine-internal" = ["listener 8860"]
+      "internal-alb-sg sg-internal-alb"         = ["egress 8860 -> stats-app", "ingress 8860 <- statd"]
+      "rds-stats-sg sg-pg-stats"                = ["ingress 5432 <- stats-app", "ingress 5432 <- stats-db-bootstrap"]
     })
-    error_message = "the copy env: ${jsonencode(module.stack[0].no_crossover.copy.container.environment)}"
+    error_message = "objects other stacks own: no rule on the old shared RDS SG: ${jsonencode(module.stack[0].shared_touch)}"
+  }
+  # The bootstrap script no longer refuses a product's own instance (it runs there now) and never names the old one.
+  assert {
+    condition     = !strcontains(module.stack[0].container_definitions.bootstrap, "gkoi-prod2-pg-*)") && !strcontains(module.stack[0].container_definitions.bootstrap, "gkoi-prod2-pg.")
+    error_message = "the bootstrap script carries no shared-instance-only guard"
   }
   assert {
-    condition     = length(jsonencode(module.stack[0].no_crossover.copy.container)) < 56000 && !strcontains(module.stack[0].no_crossover.copy.container.command[0], "\n#")
-    error_message = "the stats copy container is ${length(jsonencode(module.stack[0].no_crossover.copy.container))} characters as JSON: under ECS's 64 KiB, comment lines stripped"
-  }
-  # copy.sh's host guard passes for this task (PRODUCT stats, gkoi-prod2-pg-stats.) and its local-only test switch is
-  # never set by Terraform.
-  assert {
-    condition     = !contains([for e in module.stack[0].no_crossover.copy.container.environment : e.name], "COPY_TEST_ALLOW_LOCAL") && strcontains(module.stack[0].no_crossover.copy.container.command[0], "guard_new_host")
-    error_message = "the stats copy runs the guarded copy.sh and never sets COPY_TEST_ALLOW_LOCAL"
-  }
-  assert {
-    condition = jsonencode({ for s in module.stack[0].no_crossover.copy.container.secrets : s.name => s.valueFrom }) == jsonencode({
-      APP_PASSWORD        = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"
-      NEW_MASTER_PASSWORD = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx:password::"
-      NEW_MASTER_USER     = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx:username::"
-    })
-    error_message = "the copy secrets: APP_PASSWORD (DB_PASSWORD) + the NEW master; never the OLD master: ${jsonencode(module.stack[0].no_crossover.copy.container.secrets)}"
-  }
-  assert {
-    condition     = jsonencode(module.stack[0].exec_secrets["db-split-stats"]) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"])) && length(module.stack[0].exec_secrets) == 4
-    error_message = "the copy role reads the NEW master + DB_PASSWORD only: ${jsonencode(module.stack[0].exec_secrets)}"
-  }
-  assert {
-    condition     = jsonencode(module.stack[0].no_crossover.copy.container.mountPoints) == jsonencode([{ containerPath = "/work", readOnly = false, sourceVolume = "work" }])
-    error_message = "the dump lives on the task's own volume at /work"
-  }
-  assert {
-    condition = module.stack[0].no_crossover.copy.run_config_name == "/gkoi/prod2/stats/db-copy-run-config" && jsonencode(module.stack[0].no_crossover.copy.run_config.networks) == jsonencode({
-      app       = { assignPublicIp = "DISABLED", securityGroups = ["sg-stats-app"], subnets = ["subnet-p1", "subnet-p2"] }
-      bootstrap = { assignPublicIp = "DISABLED", securityGroups = ["sg-stats-boot"], subnets = ["subnet-p1", "subnet-p2"] }
-    }) && module.stack[0].no_crossover.copy.run_config.family == "gkoi-prod2-stats-db-copy" && module.stack[0].no_crossover.copy.run_config.log_group == "/gkoi/prod2/ecs/stats-db-bootstrap"
-    error_message = "the copy run-config: the name, family, log group, or the two networks (bootstrap SG, app SG) differ"
+    condition     = jsonencode(module.stack[0].no_crossover.capacity) == jsonencode({ statd = 1, stats-app = 1 }) && output.services.statd.running && output.services["stats-app"].running
+    error_message = "one task each: ${jsonencode(module.stack[0].no_crossover.capacity)}"
   }
 }
 
-# ---------------------------------------------------------------------------------------------------------------
-# (2) db_home = own: the app URL, the bootstrap (the EMPTY stats database with its own limits) and its role move to
-# the own instance and its RDS-managed master only.
-# ---------------------------------------------------------------------------------------------------------------
-run "own_home_managed_master" {
-  command = apply
-
-  variables {
-    db_home = "own"
-  }
-
-  override_data {
-    target = data.terraform_remote_state.data
-    values = {
-      outputs = {
-        db_endpoint          = "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com"
-        db_port              = 5432
-        db_security_group_id = "sg-pg"
-        db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf"
-        product_db = {
-          stats = { instance_id = "gkoi-prod2-pg-stats", endpoint = "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-stats", master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-5555-StAtSx" }
-        }
-        product_valkey = {}
-      }
-    }
-  }
-
-  assert {
-    condition     = module.stack[0].app_env.STATS_DATABASE_URL == "postgres://stats_app@gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com:5432/stats?sslmode=no-verify"
-    error_message = "db_home = own: the app URL host is the new instance: ${module.stack[0].app_env.STATS_DATABASE_URL}"
-  }
-  # Audit B1: db_home moves the APP only. The bootstrap never runs against the own instance (the copy task makes the
-  # stats database there), so the live app can never be pointed at a bootstrap-made EMPTY database.
-  assert {
-    condition     = module.stack[0].no_crossover.bootstrap_pghost == "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com" && module.stack[0].no_crossover.bootstrap_master_arn == "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf" && jsonencode(module.stack[0].exec_secrets["stats-db-bootstrap"]) == jsonencode(sort(["arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf", "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-DbPwDb"]))
-    error_message = "the bootstrap and its role stay on the SHARED host and its master: ${jsonencode(module.stack[0].exec_secrets["stats-db-bootstrap"])}"
-  }
-  # Audit M3: the copy task knows it is switched (DB_HOME = own; copy.sh then refuses copy / trial / settings / ready /
-  # reset) and so does its run config (gkoi-db-split refuses too).
-  assert {
-    condition     = { for e in module.stack[0].no_crossover.copy.container.environment : e.name => e.value }["DB_HOME"] == "own" && module.stack[0].no_crossover.copy.run_config.home == "own"
-    error_message = "the stats copy task and its run config carry DB_HOME = own"
-  }
-  assert {
-    condition     = length(module.stack[0].no_crossover.to_rds_own) + length(module.stack[0].no_crossover.rds_from_stats_own) == 4 && alltrue([for r in module.stack[0].no_crossover.to_rds_own : r.to == "sg-pg-stats"]) && alltrue([for r in module.stack[0].no_crossover.rds_from_stats_own : r.on == "sg-pg-stats"])
-    error_message = "exactly 4 new rules (2 rds_from_stats_own + 2 to_rds_own), all on the stats SG"
-  }
-  assert {
-    condition     = jsonencode(sort([for s in module.stack[0].no_crossover.copy.container.secrets : s.name])) == jsonencode(["APP_PASSWORD", "NEW_MASTER_PASSWORD", "NEW_MASTER_USER"])
-    error_message = "the copy task's secrets do not change with db_home"
-  }
-}
-
-# A stats store without its managed master cannot be the home, and gets no copy task.
-run "own_home_without_master_refused" {
-  command = plan
-
-  variables {
-    db_home = "own"
-  }
-
-  override_data {
-    target = data.terraform_remote_state.data
-    values = {
-      outputs = {
-        db_endpoint          = "gkoi-prod2-pg.abc.us-west-2.rds.amazonaws.com"
-        db_port              = 5432
-        db_security_group_id = "sg-pg"
-        db_master_secret_arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:rds!db-0000-AbCdEf"
-        product_db = {
-          stats = { instance_id = "gkoi-prod2-pg-stats", endpoint = "gkoi-prod2-pg-stats.abc.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-stats", master_secret_arn = null }
-        }
-        product_valkey = {}
-      }
-    }
-  }
-
-  expect_failures = [var.db_home]
-}
+# (The bootstrap's precondition — the own instance's managed master must exist — lives in the stack module; terraform
+# test cannot expect a failure from a module's resource, so it is not exercised here.)
 
 # ---------------------------------------------------------------------------------------------------------------
-# (3) X2: app_parked holds ONLY the app at 0; statd keeps its tasks.
+# (2) X2: app_parked holds ONLY the app at 0; statd keeps its tasks.
 # ---------------------------------------------------------------------------------------------------------------
 run "app_parked_only" {
   command = apply
@@ -437,7 +243,7 @@ run "app_parked_only" {
 }
 
 # ---------------------------------------------------------------------------------------------------------------
-# (4) parked: both at 0, as today (with or without app_parked).
+# (3) parked: both at 0, as today (with or without app_parked).
 # ---------------------------------------------------------------------------------------------------------------
 run "parked_both" {
   command = apply
@@ -464,25 +270,4 @@ run "parked_and_app_parked" {
     condition     = jsonencode(module.stack[0].no_crossover.capacity) == jsonencode({ statd = 0, stats-app = 0 })
     error_message = "parked wins: both at 0"
   }
-}
-
-# --- refusals -----------------------------------------------------------------------------------------------------
-run "own_without_store_refused" {
-  command = plan
-
-  variables {
-    db_home = "own"
-  }
-
-  expect_failures = [var.db_home]
-}
-
-run "bad_db_home_refused" {
-  command = plan
-
-  variables {
-    db_home = "separate"
-  }
-
-  expect_failures = [var.db_home]
 }

@@ -33,11 +33,12 @@ override_data {
   target = data.terraform_remote_state.network
   values = {
     outputs = {
-      home_cidr                   = "10.10.0.0/16"
-      home_private_subnet_ids     = ["subnet-p1", "subnet-p2"]
-      home_private_cidrs          = ["10.10.128.0/20", "10.10.144.0/20"]
-      home_nat_public_ips         = ["32.189.104.202"]
-      ecs_tasks_security_group_id = "sg-tasks"
+      home_cidr                       = "10.10.0.0/16"
+      home_private_subnet_ids         = ["subnet-p1", "subnet-p2"]
+      home_private_cidrs              = ["10.10.128.0/20", "10.10.144.0/20"]
+      home_nat_public_ips             = ["32.189.104.202"]
+      ecs_tasks_security_group_id     = "sg-tasks"
+      product_task_security_group_ids = { cms = "sg-prod-cms", engine = "sg-prod-engine", fm = "sg-prod-fm" }
     }
   }
 }
@@ -64,8 +65,11 @@ override_data {
   target = data.terraform_remote_state.data
   values = {
     outputs = {
-      db_endpoint                      = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
-      db_port                          = 5432
+      product_db = {
+        cms    = { instance_id = "gkoi-prod2-pg-cms", endpoint = "gkoi-prod2-pg-cms.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-cms", master_secret_arn = null }
+        engine = { instance_id = "gkoi-prod2-pg-engine", endpoint = "gkoi-prod2-pg-engine.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-engine", master_secret_arn = null }
+        fm     = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = null }
+      }
       efs_id                           = "fs-1"
       efs_arn                          = "arn:aws:elasticfilesystem:us-west-2:127214190346:file-system/fs-1"
       efs_cms_content_access_point_id  = "fsap-1"
@@ -93,11 +97,7 @@ override_data {
   }
 }
 
-# The products' databases are their own since the C1 / C2 switches (envs/prod2/db-home.json: own), and these mocks have
-# no per-product stores: this file tests other things, so it pins the homes to shared (no-crossover.tftest.hcl tests
-# the switch itself). Added 2026-12-18: without it every run here stopped at the db_home preflight (red on main).
 variables {
-  db_home = { cms = "shared", engine = "shared", fm = "shared" }
   # The site roles' switches, pinned (never envs/prod2/site-roles.json's current step): today's shape before the split.
   cms_split           = false
   cms_frontend_role   = "all"
@@ -268,7 +268,7 @@ run "archive_needs_the_data_stack" {
   command = plan
   override_data {
     target = data.terraform_remote_state.data
-    values = { outputs = { db_endpoint = "x", db_port = 5432, efs_id = "fs-1", efs_arn = "arn:aws:elasticfilesystem:us-west-2:127214190346:file-system/fs-1", efs_cms_content_access_point_id = "fsap-1", efs_cms_content_access_point_arn = "arn:aws:elasticfilesystem:us-west-2:127214190346:access-point/fsap-1" } }
+    values = { outputs = { product_db = { cms = { endpoint = "c", port = 5432 }, engine = { endpoint = "e", port = 5432 }, fm = { endpoint = "f", port = 5432 } }, efs_id = "fs-1", efs_arn = "arn:aws:elasticfilesystem:us-west-2:127214190346:file-system/fs-1", efs_cms_content_access_point_id = "fsap-1", efs_cms_content_access_point_arn = "arn:aws:elasticfilesystem:us-west-2:127214190346:access-point/fsap-1" } }
   }
   expect_failures = [terraform_data.preflight]
 }

@@ -566,18 +566,9 @@ module "box_apse1" {
   probe_port                  = var.media_probe_port
 }
 
-# --- Valkey (data stack) from the home box: a same-VPC SG reference. The spoke boxes come in through the data
-# stack's valkey_peer_cidrs (default: network's edge_cidrs — cross-region peering cannot reference an SG). ---------
-
-resource "aws_vpc_security_group_ingress_rule" "valkey_from_home_box" {
-  count                        = length(module.box_usw2)
-  security_group_id            = local.data.valkey_security_group_id
-  description                  = "Valkey from the usw2 media box (the relay queues + the pool registry)"
-  ip_protocol                  = "tcp"
-  from_port                    = 6379
-  to_port                      = 6379
-  referenced_security_group_id = module.box_usw2[0].security_group_id
-}
+# --- Valkey: the boxes use the ENGINE's own Valkey (gkoi/prod2/engine/REDIS_URL). The data stack's product-store admits
+# them itself (the usw2 box by its SG, the spokes by network's edge_cidrs); this stack holds no rule on any Valkey. The
+# rule on the old shared Valkey (valkey_from_home_box) was removed with that store on 2026-12-18. ------------------
 
 # --- the usw2 box → edge-alb's internal ALB (same VPC: an SG reference; the spokes are admitted by CIDR there) -------
 

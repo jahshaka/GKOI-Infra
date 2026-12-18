@@ -58,7 +58,7 @@ locals {
     for p, v in local.product_valkey : { for m in v.member_clusters : m => { product = p, group = v.id } }
   ]...)
 
-  # Dashboard rows added after the shared ones (full rows: no "." shorthand across products). Each row is wrapped in
+  # Dashboard rows per product store (full rows: no "." shorthand across products). Each row is wrapped in
   # an object before flatten(), which would otherwise flatten the rows themselves into loose strings.
   product_db_dashboard_rows = [
     for r in flatten([
@@ -129,102 +129,9 @@ module "logs_apse1" {
 }
 
 # --- alarms (home region) -------------------------------------------------------------------------------------
-
-resource "aws_cloudwatch_metric_alarm" "rds_cpu" {
-  alarm_name          = "gkoi-prod2-rds-cpu-high"
-  alarm_description   = "RDS CPU above ${var.rds_cpu_high_pct}% for 15 minutes"
-  namespace           = "AWS/RDS"
-  metric_name         = "CPUUtilization"
-  dimensions          = { DBInstanceIdentifier = local.data.db_instance_id }
-  statistic           = "Average"
-  period              = 300
-  evaluation_periods  = 3
-  threshold           = var.rds_cpu_high_pct
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "missing"
-  alarm_actions       = local.home_alarm_actions
-  ok_actions          = local.home_alarm_actions
-}
-
-resource "aws_cloudwatch_metric_alarm" "rds_storage" {
-  alarm_name          = "gkoi-prod2-rds-storage-low"
-  alarm_description   = "RDS free storage below ${var.rds_free_storage_low_bytes} bytes"
-  namespace           = "AWS/RDS"
-  metric_name         = "FreeStorageSpace"
-  dimensions          = { DBInstanceIdentifier = local.data.db_instance_id }
-  statistic           = "Minimum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = var.rds_free_storage_low_bytes
-  comparison_operator = "LessThanThreshold"
-  treat_missing_data  = "missing"
-  alarm_actions       = local.home_alarm_actions
-  ok_actions          = local.home_alarm_actions
-}
-
-resource "aws_cloudwatch_metric_alarm" "rds_memory" {
-  alarm_name          = "gkoi-prod2-rds-memory-low"
-  alarm_description   = "RDS freeable memory below ${var.rds_freeable_memory_low_bytes} bytes for 15 minutes"
-  namespace           = "AWS/RDS"
-  metric_name         = "FreeableMemory"
-  dimensions          = { DBInstanceIdentifier = local.data.db_instance_id }
-  statistic           = "Minimum"
-  period              = 300
-  evaluation_periods  = 3
-  threshold           = var.rds_freeable_memory_low_bytes
-  comparison_operator = "LessThanThreshold"
-  treat_missing_data  = "missing"
-  alarm_actions       = local.home_alarm_actions
-  ok_actions          = local.home_alarm_actions
-}
-
-resource "aws_cloudwatch_metric_alarm" "rds_connections" {
-  alarm_name          = "gkoi-prod2-rds-connections-high"
-  alarm_description   = "RDS connections above ${var.rds_connections_high}"
-  namespace           = "AWS/RDS"
-  metric_name         = "DatabaseConnections"
-  dimensions          = { DBInstanceIdentifier = local.data.db_instance_id }
-  statistic           = "Maximum"
-  period              = 300
-  evaluation_periods  = 2
-  threshold           = var.rds_connections_high
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "missing"
-  alarm_actions       = local.home_alarm_actions
-  ok_actions          = local.home_alarm_actions
-}
-
-resource "aws_cloudwatch_metric_alarm" "valkey_memory" {
-  alarm_name          = "gkoi-prod2-valkey-memory-high"
-  alarm_description   = "Valkey memory above ${var.valkey_memory_high_pct}% (noeviction: writes fail when full)"
-  namespace           = "AWS/ElastiCache"
-  metric_name         = "DatabaseMemoryUsagePercentage"
-  dimensions          = { ReplicationGroupId = local.data.valkey_id }
-  statistic           = "Maximum"
-  period              = 300
-  evaluation_periods  = 2
-  threshold           = var.valkey_memory_high_pct
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "missing"
-  alarm_actions       = local.home_alarm_actions
-  ok_actions          = local.home_alarm_actions
-}
-
-resource "aws_cloudwatch_metric_alarm" "valkey_cpu" {
-  alarm_name          = "gkoi-prod2-valkey-cpu-high"
-  alarm_description   = "Valkey engine CPU above 80% for 15 minutes"
-  namespace           = "AWS/ElastiCache"
-  metric_name         = "EngineCPUUtilization"
-  dimensions          = { ReplicationGroupId = local.data.valkey_id }
-  statistic           = "Average"
-  period              = 300
-  evaluation_periods  = 3
-  threshold           = 80
-  comparison_operator = "GreaterThanThreshold"
-  treat_missing_data  = "missing"
-  alarm_actions       = local.home_alarm_actions
-  ok_actions          = local.home_alarm_actions
-}
+# (The alarms on the old shared stores — gkoi-prod2-rds-{cpu-high,storage-low,memory-low,connections-high} and
+# gkoi-prod2-valkey-{memory,cpu}-high — were removed with those stores on 2026-12-18; each product store has its own,
+# below.)
 
 resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
   alarm_name          = "gkoi-prod2-alb-5xx"
@@ -277,7 +184,6 @@ resource "aws_cloudwatch_metric_alarm" "efs_io_limit" {
 }
 
 # --- per-product store alarms (SPEC-PROD-NO-CROSSOVER-V1 B4) ---------------------------------------------------
-# The shared alarms above stay until B8 retires the shared stores. Same thresholds as the shared ones.
 
 resource "aws_cloudwatch_metric_alarm" "pg_cpu" {
   for_each            = local.product_db
@@ -347,7 +253,7 @@ resource "aws_cloudwatch_metric_alarm" "pg_connections" {
   ok_actions          = local.home_alarm_actions
 }
 
-# Valkey: one alarm per MEMBER node on CacheClusterId (the shared alarms use ReplicationGroupId, which may publish
+# Valkey: one alarm per MEMBER node on CacheClusterId (the retired shared alarms used ReplicationGroupId, which may publish
 # nothing and leave them in INSUFFICIENT_DATA; V4 treats that state as a fail). "missing" keeps a dead dimension
 # visible as INSUFFICIENT_DATA instead of a quiet OK.
 resource "aws_cloudwatch_metric_alarm" "valkey_member_memory" {
@@ -452,33 +358,21 @@ resource "aws_cloudwatch_dashboard" "prod2" {
       {
         type = "metric", x = 0, y = 8, width = 12, height = 6
         properties = {
-          title  = "RDS CPU / connections"
-          region = "us-west-2"
-          stat   = "Average"
-          period = 300
-          metrics = concat(
-            [
-              ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.data.db_instance_id],
-              [".", "DatabaseConnections", ".", ".", { yAxis = "right" }],
-            ],
-            local.product_db_dashboard_rows,
-          )
+          title   = "RDS CPU / connections"
+          region  = "us-west-2"
+          stat    = "Average"
+          period  = 300
+          metrics = local.product_db_dashboard_rows
         }
       },
       {
         type = "metric", x = 12, y = 8, width = 12, height = 6
         properties = {
-          title  = "Valkey memory % / engine CPU"
-          region = "us-west-2"
-          stat   = "Maximum"
-          period = 300
-          metrics = concat(
-            [
-              ["AWS/ElastiCache", "DatabaseMemoryUsagePercentage", "ReplicationGroupId", local.data.valkey_id],
-              [".", "EngineCPUUtilization", ".", "."],
-            ],
-            local.valkey_member_dashboard_rows,
-          )
+          title   = "Valkey memory % / engine CPU"
+          region  = "us-west-2"
+          stat    = "Maximum"
+          period  = 300
+          metrics = local.valkey_member_dashboard_rows
         }
       },
       {
