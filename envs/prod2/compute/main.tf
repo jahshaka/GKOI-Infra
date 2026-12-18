@@ -129,6 +129,37 @@ locals {
     )
   }
 
+  # --- the site's per-SERVICE pins (SPEC-SITE-ROLES-V1 §6 (5); tools/gkoi-release --only) ------------------------
+  # releases/aisolver-www.json `roles.<frontend|api|worker>.images.<cms-server|cms-nginx>.digest`: the image each
+  # service runs. A role without a pin (or a file without `roles`) runs the file's top-level images — the last full
+  # release, as before. var.images still wins over everything (an override, for every role).
+  site_release_file = coalesce(var.site_release_path, "${path.module}/../releases/aisolver-www.json")
+  site_release      = jsondecode(fileexists(local.site_release_file) ? file(local.site_release_file) : "{}")
+  site_role_pins    = try(local.site_release.roles, {})
+  cms_roles         = ["frontend", "api", "worker"]
+  cms_role_image = { for r in local.cms_roles : r => { for n in ["cms-server", "cms-nginx"] : n => (
+    contains(keys(var.images), n) || try(local.site_role_pins[r].images[n].digest, null) == null
+    ? local.image[n]
+    : "${lookup(local.repos, n, "${var.account_id}.dkr.ecr.${local.region}.amazonaws.com/gkoi/${n}")}@${local.site_role_pins[r].images[n].digest}"
+  ) } }
+  bad_role_pins = sort(flatten([for r, p in local.site_role_pins : [for n, i in try(p.images, {}) : "${r}.${n}" if !can(regex("^sha256:[0-9a-f]{64}$", try(i.digest, "")))]]))
+  # Per role, the site commit it runs (the release file's; a role without a pin = the top-level commit).
+  cms_role_commit = { for r in local.cms_roles : r => try(local.site_role_pins[r].commit, try(local.site_release.commit, "unknown")) }
+
+  # --- the site roles on edge-alb (its output site_roles; absent until edge-alb is applied with it) -------------
+  edge_roles      = try(local.edge.site_roles, { door = false, api_paths = false, api_tg_routed = false })
+  edge_has_api_tg = contains(keys(local.tg), "cms-api")
+  cms_split_missing = var.cms_split ? compact([
+    local.edge_has_api_tg ? "" : "edge-alb has no target group cms-api (apply edge-alb with services.cms-api first)",
+    local.edge_roles.api_tg_routed ? "" : "no edge-alb rule forwards to cms-api yet (apply edge-alb with site_roles_door = true first)",
+  ]) : []
+  cms_frontend_missing = var.cms_frontend_role == "frontend" ? compact([
+    var.cms_split ? "" : "cms_split is off (no worker would hold the timers lock, no api service would answer the api paths)",
+    local.edge_roles.api_paths ? "" : "edge-alb's api paths are not on (site_roles_api_paths): the front end would be sent the api paths it no longer serves",
+    var.sizes["cms"].memory >= 4096 ? "" : "sizes.cms.memory is ${var.sizes["cms"].memory}: the front end needs >= 4096 (below it V8 halves its young generation — cms-roles.tf \"MEMORY\")",
+    local.is_parked["cms-worker"] ? "cms-worker is parked: nothing would lead" : "",
+  ]) : []
+
   # --- secrets -----------------------------------------------------------------------------------------------
   secret_keys = toset(flatten([for app, names in merge(var.secrets, { for a, n in var.extra_secrets : a => concat(lookup(var.secrets, a, []), n) }) : [for n in names : "${app}/${n}"]]))
 
@@ -148,9 +179,12 @@ locals {
   unknown_secret_refs = sort([for k in local.referenced_secret_keys : k if !contains(local.secret_keys, k)])
 
   # --- parking + the rehearsal switch ------------------------------------------------------------------------
-  is_parked = { for n in ["cms", "engine-api", "engine-worker", "fm-api", "fm-worker", "fm-web"] : n => contains(var.parked_services, n) }
+  # Every ECS service this stack can run (the parked_services names; variables.tf validates against the same list).
+  service_names = ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker", "fm-web"]
+  is_parked     = { for n in local.service_names : n => contains(var.parked_services, n) }
   # Running beside the engine in rehearsal mode would put a live-bucket service next to a scratch-bucket engine.
-  rehearsal_must_park = [for n in ["cms", "fm-api", "fm-worker", "fm-web"] : n if !local.is_parked[n]]
+  # cms-api / cms-worker only when they exist (cms_split).
+  rehearsal_must_park = [for n in concat(["cms", "fm-api", "fm-worker", "fm-web"], var.cms_split ? ["cms-api", "cms-worker"] : []) : n if !local.is_parked[n]]
   # The data stack's scratch bucket (null until data is applied with it).
   rehearsal_bucket = try(local.data.rehearsal_vods_bucket.name, null)
   # S3_BUCKET of the engine: the scratch bucket in rehearsal mode, else the live one.
@@ -324,6 +358,19 @@ resource "terraform_data" "preflight" {
     precondition {
       condition     = length(local.db_home_missing_sg) == 0
       error_message = "db_home = \"own\" needs network's product_task_security_group_ids entry for: ${join(", ", local.db_home_missing_sg)} (apply network first): without it the task cannot reach its own instance."
+    }
+    # The site's three roles (SPEC-SITE-ROLES-V1 §6; docs/runbooks/SITE-ROLES-PROD-SWITCH.md).
+    precondition {
+      condition     = length(local.cms_split_missing) == 0
+      error_message = "cms_split = true: ${join("; ", local.cms_split_missing)}."
+    }
+    precondition {
+      condition     = length(local.cms_frontend_missing) == 0
+      error_message = "cms_frontend_role = \"frontend\": ${join("; ", local.cms_frontend_missing)}."
+    }
+    precondition {
+      condition     = length(local.bad_role_pins) == 0
+      error_message = "releases/aisolver-www.json roles: these pins are not sha256 digests: ${join(", ", local.bad_role_pins)} (tools/gkoi-release writes them)."
     }
     precondition {
       condition     = length(local.db_env_conflicts) == 0

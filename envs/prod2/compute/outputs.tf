@@ -17,7 +17,23 @@ output "services" {
       (module.fm_worker.service_name)     = module.fm_worker.task_definition_family
     },
     { for m in module.fm_web : m.service_name => m.task_definition_family },
+    { for m in module.cms_api : m.service_name => m.task_definition_family },
+    { for m in module.cms_worker : m.service_name => m.task_definition_family },
   )
+}
+
+output "cms_roles" {
+  description = "The site's three roles as applied (SPEC-SITE-ROLES-V1): the switches, per role its service, SERVER_ROLE, the site commit and the images it runs (release pins), and the task size. No secret."
+  value = {
+    split         = var.cms_split
+    frontend_role = var.cms_frontend_role
+    roles = {
+      frontend = { service = "cms", server_role = var.cms_frontend_role, commit = local.cms_role_commit.frontend, images = local.cms_role_image.frontend, cpu = var.sizes["cms"].cpu, memory = var.sizes["cms"].memory }
+      api      = var.cms_split ? { service = "cms-api", server_role = "api", commit = local.cms_role_commit.api, images = local.cms_role_image.api, cpu = var.sizes["cms-api"].cpu, memory = var.sizes["cms-api"].memory } : null
+      worker   = var.cms_split ? { service = "cms-worker", server_role = "worker", commit = local.cms_role_commit.worker, images = local.cms_role_image.worker, cpu = var.sizes["cms-worker"].cpu, memory = var.sizes["cms-worker"].memory } : null
+    }
+    migrate_image = local.cms_role_image.worker["cms-server"]
+  }
 }
 
 output "migrate_task_families" {
@@ -73,6 +89,6 @@ output "rehearsal" {
   value = {
     enabled       = var.rehearsal
     engine_bucket = local.engine_bucket
-    running       = sort([for n, p in local.is_parked : n if !p && (n != "fm-web" || var.fm_web_enabled)])
+    running       = sort([for n, p in local.is_parked : n if !p && (n != "fm-web" || var.fm_web_enabled) && (!contains(["cms-api", "cms-worker"], n) || var.cms_split)])
   }
 }

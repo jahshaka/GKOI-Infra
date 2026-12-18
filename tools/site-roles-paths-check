@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# site-roles-paths-check: the site's api path list, vendored for edge-alb's ALB rules (GKOIBuilder SPEC-SITE-ROLES-V1 §6 (4)).
+#
+#   site-roles-paths-check check [<ref>] [--site DIR]   exit 0 when envs/prod2/edge-alb/site-roles/service-paths.json is
+#                                                       BYTE-equal to the site's infra/roles/service-paths.json at <ref>
+#                                                       (default: the site checkout's working tree file); exit 1 + a
+#                                                       diff when not; exit 3 when the vendored copy was edited by hand
+#                                                       (its sha256 is not source.json's)
+#   site-roles-paths-check update <ref> [--site DIR]    vendor the file at <ref> (a commit, a tag, a branch) and record
+#                                                       the commit + sha256 in site-roles/source.json
+#
+#   --site DIR   the aisolver-www checkout (default: <workspace>/aisolver-www)
+#
+# The ALB rules (edge-alb main.tf "the site roles") are GENERATED from the vendored file at plan time; nobody copies a
+# pattern into HCL. A site release whose api paths changed needs `update` + an edge-alb apply (runbook
+# docs/runbooks/SITE-ROLES-PROD-SWITCH.md "When the site's api paths change"). Reads git only; no AWS call.
+set -euo pipefail
+GKOI_TOOL=site-roles-paths-check
+# shellcheck source=lib/gkoi-tools.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || usage
+ACTION="$1"
+shift
+REF="" SITE="$GKOI_WORKSPACE/aisolver-www"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --site) SITE="$2"; shift 2 ;;
+    -h|--help) usage ;;
+    -*) die "unknown argument $1" ;;
+    *) [ -z "$REF" ] || die "one <ref> only"; REF="$1"; shift ;;
+  esac
+done
+VDIR="$GKOI_INFRA/envs/prod2/edge-alb/site-roles"
+VFILE="$VDIR/service-paths.json"
+SFILE="$VDIR/source.json"
+SITE_PATH="infra/roles/service-paths.json"
+git -C "$SITE" rev-parse --git-dir >/dev/null 2>&1 || die "$SITE is not a git checkout (--site DIR)"
+W="$(mktemp -d "${TMPDIR:-/tmp}/site-roles-paths.XXXXXX")"
+trap 'rm -rf "$W"' EXIT
+
+site_file() { # <ref or empty> → $W/site.json; prints a description
+  if [ -z "$1" ]; then
+    [ -r "$SITE/$SITE_PATH" ] || die "no $SITE/$SITE_PATH"
+    cp "$SITE/$SITE_PATH" "$W/site.json"
+    printf '%s (working tree)\n' "$SITE/$SITE_PATH"
+  else
+    local c
+    c="$(git -C "$SITE" rev-parse -q --verify "$1^{commit}")" || die "no commit '$1' in $SITE"
+    git -C "$SITE" show "$c:$SITE_PATH" > "$W/site.json" 2>/dev/null || die "$SITE_PATH does not exist at $c"
+    printf '%s\n' "$c"
+  fi
+}
+
+case "$ACTION" in
+  check)
+    [ -r "$VFILE" ] && [ -r "$SFILE" ] || die "no vendored $VFILE / $SFILE"
+    want="$(jq -r .sha256 "$SFILE")"
+    got="$(sha256_of "$VFILE")"
+    if [ "$want" != "$got" ]; then
+      say "FAIL: the vendored service-paths.json was changed by hand (sha256 $got, source.json says $want) — re-vendor with update"
+      exit 3
+    fi
+    from="$(site_file "$REF")"
+    say "vendored: $(jq -r .commit "$SFILE") sha256 $got"
+    if cmp -s "$VFILE" "$W/site.json"; then
+      say "OK: equal to the site's $SITE_PATH at $from"
+      exit 0
+    fi
+    say "DIFFERS from the site's $SITE_PATH at $from (sha256 $(sha256_of "$W/site.json")):"
+    diff <(jq -r '.api[] | "api " + .' "$VFILE"; jq -r '.frontendExceptions[] | "frontend-exception " + .' "$VFILE") \
+         <(jq -r '.api[] | "api " + .' "$W/site.json"; jq -r '.frontendExceptions[] | "frontend-exception " + .' "$W/site.json") \
+      | sed 's/^/  /' || true
+    say "the ALB rules follow the VENDORED list: re-vendor (update <ref>) and apply edge-alb before / with the release that changes them"
+    exit 1
+    ;;
+  update)
+    [ -n "$REF" ] || die "update needs a <ref> (a commit is recorded, never a working tree)"
+    c="$(site_file "$REF")"
+    jq -e '(.api | type == "array" and length > 0) and (.frontendExceptions | type == "array")' "$W/site.json" >/dev/null \
+      || die "the site's $SITE_PATH at $c has no api / frontendExceptions arrays"
+    mkdir -p "$VDIR"
+    cp "$W/site.json" "$VFILE.tmp" && mv "$VFILE.tmp" "$VFILE"
+    sha="$(sha256_of "$VFILE")"
+    jq -n --arg c "$c" --arg s "$sha" --arg p "$SITE_PATH" --arg note "$(jq -r ._comment "$SFILE" 2>/dev/null || echo "")" \
+      '{_comment: $note, repo: "aisolver-www", path: $p, commit: $c, sha256: $s}' > "$SFILE.tmp" && mv "$SFILE.tmp" "$SFILE"
+    say "vendored $SITE_PATH at $c (sha256 $sha, $(jq '.api | length' "$VFILE") api patterns, $(jq '.frontendExceptions | length' "$VFILE") front-end exceptions)"
+    say "next: commit it, then tools/gkoi-infra-run edge-alb plan — the generated rules change with it"
+    ;;
+  *) usage ;;
+esac

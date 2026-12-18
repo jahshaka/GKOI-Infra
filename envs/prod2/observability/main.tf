@@ -494,6 +494,40 @@ resource "aws_cloudwatch_dashboard" "prod2" {
           ]
         }
       },
+      # The site's three roles (GKOIBuilder SPEC-SITE-ROLES-V1; compute cms-roles.tf): CPU and memory per service. A
+      # service that does not exist yet draws no line.
+      {
+        type = "metric", x = 12, y = 14, width = 12, height = 6
+        properties = {
+          title  = "Site roles: CPU / memory % per service (front end cms, cms-api, cms-worker)"
+          region = "us-west-2"
+          stat   = "Average"
+          period = 300
+          metrics = concat([for s in var.site_role_services : [ # concat, not flatten: flatten would unpack the rows
+            ["AWS/ECS", "CPUUtilization", "ClusterName", var.ecs_cluster_name, "ServiceName", s],
+            ["AWS/ECS", "MemoryUtilization", "ClusterName", var.ecs_cluster_name, "ServiceName", s, { yAxis = "right" }],
+          ]]...)
+        }
+      },
     ]
   })
+}
+
+# The site's worker has no target group, so no unhealthy-target alarm: its running task count instead (Container
+# Insights is on in the cluster). Missing data = OK (before the service exists). The site raises its own "no leader for
+# > 60 s" alert from every web process too.
+resource "aws_cloudwatch_metric_alarm" "site_worker_running" {
+  alarm_name          = "gkoi-prod2-cms-worker-not-running"
+  alarm_description   = "cms-worker (the site's timers / leader work): no running task for 5 minutes"
+  namespace           = "ECS/ContainerInsights"
+  metric_name         = "RunningTaskCount"
+  dimensions          = { ClusterName = var.ecs_cluster_name, ServiceName = "cms-worker" }
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 5
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
 }

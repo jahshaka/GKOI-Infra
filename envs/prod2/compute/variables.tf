@@ -74,8 +74,10 @@ variable "sizes" {
     memory = number
   }))
   default = {
-    cms            = { cpu = 1024, memory = 2048 }
-    engine-api     = { cpu = 512, memory = 1024 } # 2026-11-18: was 1024 / 2048; 7-day max CPU 26.9 %, memory 6.9 % (transport audit §4.8-C)
+    cms            = { cpu = 1024, memory = 2048 } # the FRONT END once cms_frontend_role = "frontend": 2048 / 4096 then (STEP D, the same commit — the preflight refuses less than 4096)
+    cms-api        = { cpu = 2048, memory = 4096 } # SPEC-SITE-ROLES-V1 (operator 2026-12-18: 2 vCPU / 4 GB each; 4 GiB also gives V8 the full young generation — cms-roles.tf "MEMORY")
+    cms-worker     = { cpu = 2048, memory = 4096 } # the same (ffmpeg encodes run here)
+    engine-api     = { cpu = 512, memory = 1024 }  # 2026-11-18: was 1024 / 2048; 7-day max CPU 26.9 %, memory 6.9 % (transport audit §4.8-C)
     engine-worker  = { cpu = 1024, memory = 2048 }
     fm-api         = { cpu = 512, memory = 1024 }
     fm-worker      = { cpu = 512, memory = 2048 } # compose: mem_limit 1536m
@@ -110,6 +112,10 @@ variable "worker_capacity" {
   default = {
     engine-worker = { min = 1, max = 1 }
     fm-worker     = { min = 1, max = 1 }
+    # The site's worker (SPEC-SITE-ROLES-V1): max 1 by design — only the timers-lock holder works, so a second task would
+    # only idle as a standby (and CPU target tracking would add one exactly when the leader is busy). A warm standby
+    # (failover in ~2 s instead of an ECS replacement) is min = max = 2: safe, the lock decides.
+    cms-worker = { min = 1, max = 1 }
   }
 }
 
@@ -391,8 +397,8 @@ variable "parked_services" {
   type        = set(string)
   default     = []
   validation {
-    condition     = alltrue([for s in var.parked_services : contains(["cms", "engine-api", "engine-worker", "fm-api", "fm-worker", "fm-web"], s)])
-    error_message = "parked_services names services: cms, engine-api, engine-worker, fm-api, fm-worker, fm-web."
+    condition     = alltrue([for s in var.parked_services : contains(["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker", "fm-web"], s)])
+    error_message = "parked_services names services: cms, cms-api, cms-worker, engine-api, engine-worker, fm-api, fm-worker, fm-web."
   }
 }
 
@@ -494,4 +500,63 @@ variable "db_home" {
     )
     error_message = "db_home: null (envs/prod2/db-home.json) or exactly the keys cms, engine, fm; each \"shared\" or \"own\"."
   }
+}
+
+# =================================================================================================================
+# The site's three roles (GKOIBuilder SPEC-SITE-ROLES-V1 §6; docs/runbooks/SITE-ROLES-PROD-SWITCH.md). One image, three
+# services: cms (the front end), cms-api, cms-worker. Each switch is its own step of the runbook.
+# =================================================================================================================
+
+variable "cms_split" {
+  description = <<-EOT
+    STEP A: true = the services cms-api (SERVER_ROLE=api + the nginx sidecar, edge-alb's target group cms-api) and
+    cms-worker (SERVER_ROLE=worker, no target group) exist BESIDE cms. Nothing about cms changes: while cms is still
+    `all` it keeps the timers lock and the worker idles as a standby; no traffic reaches cms-api but edge-alb's private
+    door. Needs edge-alb applied with a rule to cms-api (site_roles_door) first: the preflight refuses it otherwise
+    (ECS cannot register a service in a target group no listener rule uses). Undo: false (deletes the two services).
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "cms_frontend_role" {
+  description = <<-EOT
+    STEP D: the role of the cms service. "all" (today: one process that serves everything and leads) or "frontend"
+    (pages + admin + the page JSON; never the leader). "frontend" needs cms_split, edge-alb's api paths ON
+    (site_roles_api_paths — the front end no longer serves them) and sizes.cms.memory >= 4096; the preflight checks
+    all three. Undo (only if the platform breaks, on the operator's word): "all" — the front end serves everything again
+    and leads beside the worker (the lock decides).
+  EOT
+  type        = string
+  default     = "all"
+  validation {
+    condition     = contains(["all", "frontend"], var.cms_frontend_role)
+    error_message = "cms_frontend_role: all or frontend."
+  }
+}
+
+variable "cms_role_env" {
+  description = "Per role, plain env merged OVER the site's env (cms_server_env) for that role's server container. DB_POOL_SIZE as DEV's roles shape (docker-compose.roles.yml: front end 10 = the default, api 8, worker 8). SERVER_ROLE is set by the stack, never here."
+  type        = map(map(string))
+  default = {
+    frontend = {}
+    api      = { DB_POOL_SIZE = "8" }
+    worker   = { DB_POOL_SIZE = "8" }
+  }
+  validation {
+    condition     = alltrue([for r, m in var.cms_role_env : contains(["frontend", "api", "worker"], r) && !contains(keys(m), "SERVER_ROLE")])
+    error_message = "cms_role_env: keys frontend / api / worker only, and never SERVER_ROLE (the stack sets it)."
+  }
+}
+
+variable "cms_roll_order_wait" {
+  description = "A release that moves every role rolls cms-worker and cms-api FIRST and the front end (cms) only once both are steady (the spec's \"worker + api first, front end last\"): the apply waits on the two services' deployments. false = the three roll at once."
+  type        = bool
+  default     = true
+}
+
+variable "site_release_path" {
+  description = "TEST SEAM: the site's release file the per-role pins are read from (null = envs/prod2/releases/aisolver-www.json). The offline tests point it at a fixture; never set it for a plan."
+  type        = string
+  default     = null
 }

@@ -344,7 +344,7 @@ run "flag_on_without_internal_alb_is_inert" {
 run "idle_timeout_300" {
   command = apply
   variables {
-    engine_internal_idle_timeout = 300
+    engine_internal_idle_timeout     = 300
     create_private_service_listeners = false
   }
   assert {

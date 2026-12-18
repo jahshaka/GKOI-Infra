@@ -59,6 +59,9 @@ The state bucket, lock table, runner project and its role were created by hand i
 **Service counts.** The services live in `compute`. `edge-alb`'s `services` variable carries each control-plane service's
 port, health path, hosts and ECS `min_capacity` / `max_capacity` (all default 1 / 1, operator 2026-11-10) and outputs them
 for the compute stack. Raise a `max_capacity` there, never in the compute stack. (The CMS must stay at max 1 until C16.)
+The site runs as THREE services (GKOIBuilder SPEC-SITE-ROLES-V1, 2026-12-18): `cms` (the front end), `cms-api` (bounds in
+edge-alb `services["cms-api"]`) and `cms-worker` (no target group: compute `worker_capacity["cms-worker"]`, max 1 by
+design) — the staged switch, the door check, the release rule and the cost are `docs/runbooks/SITE-ROLES-PROD-SWITCH.md`.
 
 **The origin-live lock (edge-alb).** The engine edge's nginx (`mikaido/infra/nginx/edge-live-origin-on.conf.template`)
 serves ONLY GET/HEAD/OPTIONS `/api/v1/watch/**`, and only with `X-Origin-Verify: <secret>`. The ALB reproduces what a rule can:
@@ -91,7 +94,9 @@ distribution adds as an origin custom header; everything else on those hosts is 
 | 210 | origin-labs | secret + that path, another method | 403 |
 | 211 / 212 | origin-labs | secret + GET/HEAD / everything else | 302 → www/labs / 403 |
 | 220 | gkoi.com | — (direct, by design) | 301 → www |
-| 228 | origin-www | `cms_origin_open_paths`, NO secret | → cms |
+| 140 | www, origin-www | the site-roles door header (`site_roles_door`) | → cms-api (the private test door) |
+| 150–159 / 160–189 | www, origin-www | the site's generated front-end exceptions / api paths (`site_roles_api_paths`; + the secret when locked) | → cms / cms-api |
+| 228 | origin-www | `cms_origin_open_paths`, NO secret | → cms (cms-api once `site_roles_api_paths` is on; 190 / 191 likewise) |
 | 230 / 231 | www, origin-www | secret / everything else | → cms / 403 |
 
 The whole listener, one line per priority, is the output `listener_rule_table`; `envs/prod2/edge-alb/tests/` pins it for

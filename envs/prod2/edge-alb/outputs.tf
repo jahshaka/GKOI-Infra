@@ -59,6 +59,9 @@ locals {
   all_rules = concat(
     [aws_lb_listener_rule.live_get_head, aws_lb_listener_rule.live_options, aws_lb_listener_rule.live_other, aws_lb_listener_rule.live_forbidden],
     values(aws_lb_listener_rule.host),
+    aws_lb_listener_rule.site_roles_door,
+    values(aws_lb_listener_rule.site_roles_frontend),
+    values(aws_lb_listener_rule.site_roles_api),
     values(aws_lb_listener_rule.cms_cdn_media),
     values(aws_lb_listener_rule.cms_cdn_media_refused),
     values(aws_lb_listener_rule.cms_cdn_locked),
@@ -103,4 +106,24 @@ output "listener_rule_max_values" {
       ]
     ]))))
   ]...)
+}
+
+output "site_roles" {
+  description = "The site roles on this ALB (site-roles.tf): the switches as applied, the vendored list's site commit, the generated rule count. compute reads api_tg_routed (cms-api may register only once a rule forwards to its target group) and api_paths (the front end may stop serving api paths only after they move). No secret."
+  value = {
+    door           = var.site_roles_door
+    api_paths      = var.site_roles_api_paths
+    api_tg_routed  = local.site_roles_has_api_tg && (var.site_roles_door || var.site_roles_api_paths)
+    door_header    = var.site_roles_door_header
+    door_secret    = local.site_roles_has_api_tg ? aws_secretsmanager_secret.site_roles_door[0].name : null
+    source_commit  = local.site_roles_source.commit
+    paths_per_rule = local.site_roles_paths_per_rule
+    api_rules      = length(local.site_roles_api_rules)
+    frontend_rules = length(local.site_roles_frontend_rules)
+  }
+}
+
+output "listener_rule_count" {
+  description = "How many rules this stack puts on the HTTPS listener (the ALB allows 100 per load balancer, the stats stack's 500–509 included)."
+  value       = length(local.all_rules)
 }

@@ -36,6 +36,17 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 gkoi-aws secretsmanager list-secret-version-ids --secret-id gkoi/prod2/edge/site-origin --query 'length(Versions)'
 ```
 
+- `gkoi-orchestrator-site-roles-door.json` — `secretsmanager:GetSecretValue` on the ONE secret
+  `gkoi/prod2/edge/site-roles-door` (edge-alb's private door to the site's API service, GKOIBuilder SPEC-SITE-ROLES-V1
+  §6 (3); docs/runbooks/SITE-ROLES-PROD-SWITCH.md). `tools/site-roles-door-check put-secret` reads the stored value
+  back (to prove it is byte-exact) and `door --from-secret` reads it for the checks — never printed. (Storing uses the
+  role's existing `PutSecretValue` on `gkoi/prod2/*`.) Attach it before step A2 of the runbook; remove it after step E:
+
+```bash
+aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-site-roles-door \
+  --policy-document file://iam/gkoi-orchestrator-site-roles-door.json
+```
+
 - `gkoi-orchestrator-upgrade-page.json` — what `tools/gkoi-upgrade-page` (the maintenance-page switch,
   `envs/prod2/upgrade-page`) needs: `cloudfront:DescribeKeyValueStore` (find the store by name) and
   `cloudfront-keyvaluestore:DescribeKeyValueStore`, `ListKeys`, `GetKey`, `UpdateKeys`, on the account's key-value

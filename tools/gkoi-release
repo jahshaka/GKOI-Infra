@@ -2,7 +2,7 @@
 # gkoi-release: build + push one release of one repo through its CodeBuild project (PLAN-AWS-MIGRATION-PROD2-V1 §C14).
 #
 #   gkoi-release <repo> <tag> [--dry-run] [--no-start] [--upload-url-file FILE] [--inputs-upload-url-file FILE]
-#                             [--cache-from TAG|none] [--ref REF] [--inbox DIR]
+#                             [--cache-from TAG|none] [--ref REF] [--inbox DIR] [--only frontend|api|worker]
 #
 #   <repo>  aisolver-www | mikaido | filemanager   <tag> = gkoi-YYYY.MM.DD-N, an existing LOCAL tag in that checkout
 #           warroom-game                           <tag> = the War Room image tag (1.0.15.3.3-h6); the source is
@@ -26,16 +26,23 @@
 #   --ref REF                    warroom-game only: the GKOIBuilder_AI commit (default main)
 #   --inbox DIR                  warroom-game only: the release inbox (default $WARROOM_INBOX or
 #                                ~/inbox/builds/war-room-server)
+#   --only ROLE                  aisolver-www only: move ONE service's pin (releases/aisolver-www.json `roles`) —
+#                                frontend = a PAGE-ONLY release; api / worker. Refused (before anything is built) when
+#                                the diff from the other roles' pinned commits holds a migration, an infra/roles/
+#                                change, or (frontend) a file outside tools/lib/site-page-only-paths.txt. Without it
+#                                every role moves (worker + api roll first: compute cms_roll_order_wait).
 set -euo pipefail
 GKOI_TOOL=gkoi-release
 # shellcheck source=lib/gkoi-tools.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+# shellcheck source=lib/site-roles.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/site-roles.sh"
 
-usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 2 ] || usage
 REPO="$1" TAG="$2"
 shift 2
-DRY=0 NOSTART=0 URLF="" IURLF="" CURLF="" CACHE_FROM="" REF="main" INBOX="${WARROOM_INBOX:-$HOME/inbox/builds/war-room-server}"
+DRY=0 NOSTART=0 URLF="" IURLF="" CURLF="" CACHE_FROM="" REF="main" INBOX="${WARROOM_INBOX:-$HOME/inbox/builds/war-room-server}" ONLY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift ;;
@@ -46,10 +53,12 @@ while [ $# -gt 0 ]; do
     --cache-from) CACHE_FROM="$2"; shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
     --inbox) INBOX="$2"; shift 2 ;;
+    --only) ONLY="$2"; shift 2 ;;
     -h|--help) usage ;;
     *) die "unknown argument $1" ;;
   esac
 done
+[ -z "$ONLY" ] || [ "$REPO" = aisolver-www ] || die "--only is for aisolver-www (the site's three services)"
 
 DIR="$(repo_dir "$REPO")"
 BUILDSPEC="$GKOI_INFRA/buildspecs/$REPO.yml"
@@ -77,6 +86,16 @@ else
 fi
 LINE="$(release_line_of "$DIR" "$COMMIT")" || die "$COMMIT is not on main, origin/main or a hotfix/ branch of $DIR"
 say "$SOURCE_DESC = $COMMIT (on $LINE)"
+
+# ---------- the site's per-service pins (SPEC-SITE-ROLES-V1 §6 (5); lib/site-roles.sh) ----------
+RELEASES="$GKOI_INFRA/envs/prod2/releases/$REPO.json"
+if [ -n "$ONLY" ]; then
+  if ! WHY="$(site_roles_only_check "$DIR" "$ONLY" "$COMMIT" "$RELEASES")"; then
+    printf '%s\n' "$WHY" | sed 's/^/  /' >&2
+    die "--only $ONLY refused: release every role (no --only) — worker + api first, the front end last"
+  fi
+  say "--only $ONLY: allowed (the other roles' pinned code differs only in what a $ONLY-only release may change); only the $ONLY pin moves"
+fi
 
 git -C "$DIR" archive --format=zip -o "$GKOI_WORK/source.zip" "${ARCHIVE_ARGS[@]}" || die "git archive failed"
 [ "$(zip_comment "$GKOI_WORK/source.zip")" = "$COMMIT" ] || die "the zip does not carry commit $COMMIT"
@@ -142,7 +161,6 @@ PREFIX="$REPO/$TAG"
 SOURCE_KEY="$PREFIX/source.zip"
 INPUTS_KEY="$PREFIX/inputs.tar"
 RESULT_KEY="$PREFIX/images.json"
-RELEASES="$GKOI_INFRA/envs/prod2/releases/$REPO.json"
 if [ -z "$CACHE_FROM" ]; then
   CACHE_FROM=none
   [ -r "$RELEASES" ] && CACHE_FROM="$(jq -r '.tag // "none"' "$RELEASES")"
@@ -184,7 +202,7 @@ if [ "$DRY" = 1 ]; then
   show gkoi-aws codebuild start-build --cli-input-json file://start-build.json --query build.id --output text
   show gkoi-aws codebuild batch-get-builds --ids "<build id>"
   show gkoi-aws s3 cp "s3://$GKOI_BUCKET/$RESULT_KEY" images.json
-  say "then: images.json → ${RELEASES#"$GKOI_INFRA"/}"
+  say "then: images.json → ${RELEASES#"$GKOI_INFRA"/}$([ "$REPO" = aisolver-www ] && printf " (with the role pins: %s)" "${ONLY:-every role moves}")"
   exit 0
 fi
 
@@ -232,6 +250,13 @@ jq -e --arg t "$TAG" --arg c "$COMMIT" --arg r "$REPO" \
    and all(.images[]; .digest | test("^sha256:[0-9a-f]{64}$"))' "$GKOI_WORK/images.json" >/dev/null \
   || die "images.json does not describe $REPO $TAG @ $COMMIT: $(cat "$GKOI_WORK/images.json")"
 mkdir -p "$(dirname "$RELEASES")"
-cp "$GKOI_WORK/images.json" "$RELEASES.tmp" && mv "$RELEASES.tmp" "$RELEASES"
+if [ "$REPO" = aisolver-www ]; then
+  # the per-service pins: every role on this build, or (--only) one of them
+  site_roles_pins "$RELEASES" "$GKOI_WORK/images.json" "${ONLY:-all}" > "$RELEASES.tmp" || die "cannot write the role pins"
+  mv "$RELEASES.tmp" "$RELEASES"
+  say "role pins: $(jq -r '.roles | to_entries | map("\(.key)=\(.value.tag)") | join(" ")' "$RELEASES")"
+else
+  cp "$GKOI_WORK/images.json" "$RELEASES.tmp" && mv "$RELEASES.tmp" "$RELEASES"
+fi
 say "released $REPO $TAG → ${RELEASES#"$GKOI_INFRA"/}:"
 jq -r '.images | to_entries[] | "  \(.key)  \(.value.digest)"' "$RELEASES"

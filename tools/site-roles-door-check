@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# site-roles-door-check: prove the site's API service on PROD before (and after) real traffic moves to it
+# (GKOIBuilder SPEC-SITE-ROLES-V1 §6 (3); docs/runbooks/SITE-ROLES-PROD-SWITCH.md steps A, B, C).
+#
+#   site-roles-door-check put-secret [--dry-run]   make a random 48-character door value, store it in the EMPTY secret
+#                                                  gkoi/prod2/edge/site-roles-door (edge-alb made it), read it back and
+#                                                  print its LENGTH only. Refuses when the secret already has a value.
+#   site-roles-door-check door [--from-secret]     STEP B: every check through the PRIVATE DOOR (edge-alb rule 140) —
+#                                                  straight to the ALB (curl --resolve www.gkoi.com:443:<ALB>; never
+#                                                  through CloudFront, whose cache could answer instead), header value
+#                                                  from $GKOI_ROLES_DOOR (or --from-secret: read here, never printed).
+#   site-roles-door-check paths                    STEP C / D: the same addresses WITHOUT the door, through the real
+#                                                  public path (https://www.gkoi.com): the api paths must now be
+#                                                  answered by the api role, the pages by the front end.
+#
+# READS ONLY: health, the app's /me (401 without a token), the labs regions, the game's jwks, the build tool's
+# /tool/info, an update check without a key (401), the two webhooks UNSIGNED (refused: 401 / 503), a page through the
+# door (the api role's role-miss 404 — proof that the door lands on the api role), /events' first bytes. No stream, no
+# write, no sign-in. Prints a pass / fail table; exit 0 only when every line passes (1 = a check failed, 2 = usage,
+# 3 = no door value / no ALB address).
+set -euo pipefail
+GKOI_TOOL=site-roles-door-check
+# shellcheck source=lib/gkoi-tools.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || usage
+ACTION="$1"
+shift
+DRY=0 FROM_SECRET=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1; shift ;;
+    --from-secret) FROM_SECRET=1; shift ;;
+    -h|--help) usage ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+SECRET="${GKOI_ROLES_DOOR_SECRET:-gkoi/prod2/edge/site-roles-door}"
+HEADER="${GKOI_ROLES_DOOR_HEADER:-X-Gkoi-Roles-Door}"
+SITE_HOST="${GKOI_SITE_HOST:-www.gkoi.com}"
+ALB_NAME="${GKOI_ALB_NAME:-origin-www.gkoi.com}"   # resolves to the ALB itself (a Route 53 alias)
+GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/site-roles-door.XXXXXX")"
+chmod 700 "$GKOI_WORK"
+trap 'rm -rf "$GKOI_WORK"' EXIT
+
+read_secret() { # → stdout (callers capture; never echoed)
+  awsc secretsmanager get-secret-value --secret-id "$SECRET" --query SecretString --output text 2>/dev/null
+}
+
+if [ "$ACTION" = put-secret ]; then
+  if cur="$(read_secret)" && [ -n "$cur" ] && [ "$cur" != None ]; then
+    die "$SECRET already has a value (${#cur} characters): refusing to replace it (a door rule may already use it)"
+  fi
+  # 48 characters of [A-Za-z0-9_-] (edge-alb requires 32–128 of that set; the ALB compares byte for byte)
+  VAL="$(head -c 512 /dev/urandom | tr -dc 'A-Za-z0-9_-' | head -c 48)"
+  [ "${#VAL}" = 48 ] || die "could not make a value"
+  if [ "$DRY" = 1 ]; then
+    say "DRY RUN: would store a 48-character value in $SECRET (put-secret-value from a 0600 file, no newline), then read it back"
+    exit 0
+  fi
+  ( umask 077; printf '%s' "$VAL" > "$GKOI_WORK/v" )
+  awsc secretsmanager put-secret-value --secret-id "$SECRET" --secret-string file://v --query VersionId --output text >/dev/null \
+    || die "put-secret-value on $SECRET failed (is edge-alb applied with services.cms-api — does the secret exist?)"
+  rm -f "$GKOI_WORK/v"
+  back="$(read_secret)" || die "cannot read $SECRET back (attach iam/gkoi-orchestrator-site-roles-door.json)"
+  [ "$back" = "$VAL" ] || die "the stored value does not read back byte for byte (${#back} characters)"
+  say "stored and read back: $SECRET holds ${#back} characters of [A-Za-z0-9_-]; next: edge-alb site_roles_door = true"
+  exit 0
+fi
+
+case "$ACTION" in door|paths) ;; *) usage ;; esac
+
+# ---------- the request plan ----------
+# name | method | path | accepted statuses | must (header=value / body~text / nomiss)
+CHECKS_DOOR=(
+  "health answers from the API role|GET|/health|200|header:x-gkoi-role=api"
+  "liveness|GET|/api/v1/healthz|200|nomiss"
+  "readiness (the api task reaches the database)|GET|/api/v1/readyz|200|header:x-gkoi-role=api"
+  "app: /me without a token|GET|/api/v1/app/me|401|nomiss"
+  "game: labs regions|GET|/api/v1/labs/regions|200|nomiss"
+  "game: the identity keys (jwks)|GET|/.well-known/labs-jwks.json|200|body:\"keys\""
+  "build tool: /tool/info (the downloads tool manifest)|GET|/api/v1/app-updates/tool/info|200|nomiss"
+  "app: update check without a key|GET|/api/v1/app-updates/check?version=0.0.0&platform=linux|401|nomiss"
+  "webhook: commerce (stripe) unsigned|POST|/api/commerce/webhooks/stripe|401,503|nomiss"
+  "webhook: commerce (alchemy) unsigned|POST|/api/commerce/webhooks/alchemy|401,503|nomiss"
+  "browser: /events first bytes|GET|/events|200|header:x-gkoi-role=api"
+  "a PAGE through the door is the api role's role-miss|GET|/|404|header:x-gkoi-role-miss=api"
+)
+CHECKS_PATHS=(
+  "health (a front-end path) answers from the front end|GET|/health|200|header:x-gkoi-role!=api"
+  "browser: /events is the API role's|GET|/events|200|header:x-gkoi-role=api"
+  "app: /me without a token|GET|/api/v1/app/me|401|nomiss"
+  "game: labs regions|GET|/api/v1/labs/regions|200|nomiss"
+  "game: the identity keys (jwks)|GET|/.well-known/labs-jwks.json|200|body:\"keys\""
+  "build tool: /tool/info|GET|/api/v1/app-updates/tool/info|200|nomiss"
+  "app: update check without a key|GET|/api/v1/app-updates/check?version=0.0.0&platform=linux|401|nomiss"
+  "webhook: commerce (stripe) unsigned|POST|/api/commerce/webhooks/stripe|401,503|nomiss"
+  "the Labs page's fights read stays on the front end|GET|/api/v1/games/fights|200,302,401|nomiss"
+  "a page (home)|GET|/|200|nomiss"
+)
+
+if [ "$ACTION" = door ]; then
+  DOOR="${GKOI_ROLES_DOOR:-}"
+  if [ -z "$DOOR" ] && [ "$FROM_SECRET" = 1 ]; then DOOR="$(read_secret)" || DOOR=""; fi
+  [ -n "$DOOR" ] && [ "$DOOR" != None ] || { say "no door value: export GKOI_ROLES_DOOR (or --from-secret)"; exit 3; }
+  [[ "$DOOR" =~ ^[A-Za-z0-9_-]{32,128}$ ]] || { say "the door value is not 32–128 of [A-Za-z0-9_-] (${#DOOR} characters)"; exit 3; }
+  ALB_IP="$(getent ahostsv4 "$ALB_NAME" | awk 'NR == 1 { print $1 }')"
+  [ -n "$ALB_IP" ] || { say "cannot resolve $ALB_NAME (the ALB)"; exit 3; }
+  # The header travels in a 0600 curl config file: never on a command line (ps) or in this tool's output.
+  ( umask 077; printf 'header = "%s: %s"\n' "$HEADER" "$DOOR" > "$GKOI_WORK/door.curl" )
+  unset DOOR
+  CURL_EXTRA=(-K "$GKOI_WORK/door.curl" --resolve "$SITE_HOST:443:$ALB_IP")
+  CHECKS=("${CHECKS_DOOR[@]}")
+  say "THE DOOR: https://$SITE_HOST straight to the ALB ($ALB_NAME = $ALB_IP), with $HEADER"
+else
+  CURL_EXTRA=()
+  CHECKS=("${CHECKS_PATHS[@]}")
+  say "THE PATHS: https://$SITE_HOST (CloudFront → the ALB's path rules), no door header"
+fi
+
+pass=0 fail=0
+printf '%-4s %-6s %-62s %-5s %s\n' "" METHOD "PATH (check)" CODE "RESULT"
+for c in "${CHECKS[@]}"; do
+  IFS='|' read -r name method path want must <<<"$c"
+  hdr="$GKOI_WORK/h" body="$GKOI_WORK/b"
+  : > "$hdr"; : > "$body"
+  max=15; [ "$path" = /events ] && max=4   # a stream: its status + headers, then cut
+  code="$(curl -s -o "$body" -D "$hdr" -w '%{http_code}' --max-time "$max" -X "$method" "${CURL_EXTRA[@]}" \
+    -H 'accept: application/json' "https://$SITE_HOST$path" 2>/dev/null)" || true
+  [ -n "$code" ] || code=000
+  ok=1 why=""
+  case ",$want," in *",$code,"*) ;; *) ok=0; why="status $code, want $want" ;; esac
+  miss="$(awk -F': *' 'tolower($1) == "x-gkoi-role-miss" { gsub(/\r/, "", $2); print $2 }' "$hdr" | tail -1)"
+  role="$(awk -F': *' 'tolower($1) == "x-gkoi-role" { gsub(/\r/, "", $2); print $2 }' "$hdr" | tail -1)"
+  case "$must" in
+    nomiss) [ -z "$miss" ] || { ok=0; why="${why:+$why; }x-gkoi-role-miss: $miss (a role that does not serve it answered)"; } ;;
+    header:x-gkoi-role=*) [ "$role" = "${must#header:x-gkoi-role=}" ] || { ok=0; why="${why:+$why; }x-gkoi-role: ${role:-none}"; } ;;
+    header:x-gkoi-role!=*) [ -n "$role" ] && [ "$role" != "${must#header:x-gkoi-role!=}" ] || { ok=0; why="${why:+$why; }x-gkoi-role: ${role:-none}"; } ;;
+    header:x-gkoi-role-miss=*) [ "$miss" = "${must#header:x-gkoi-role-miss=}" ] || { ok=0; why="${why:+$why; }x-gkoi-role-miss: ${miss:-none}"; } ;;
+    body:*) grep -qF -- "${must#body:}" "$body" || { ok=0; why="${why:+$why; }body lacks ${must#body:}"; } ;;
+  esac
+  if [ "$ok" = 1 ]; then pass=$((pass + 1)); mark=PASS; else fail=$((fail + 1)); mark=FAIL; fi
+  printf '%-4s %-6s %-62s %-5s %s\n' "$mark" "$method" "$path" "$code" "$name${role:+ [role $role]}${why:+ — $why}"
+done
+say "$pass passed, $fail failed"
+[ "$fail" = 0 ] || exit 1

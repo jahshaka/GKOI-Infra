@@ -93,6 +93,13 @@ override_data {
   }
 }
 
+# The products' databases are their own since the C1 / C2 switches (envs/prod2/db-home.json: own), and these mocks have
+# no per-product stores: this file tests other things, so it pins the homes to shared (no-crossover.tftest.hcl tests
+# the switch itself). Added 2026-12-18: without it every run here stopped at the db_home preflight (red on main).
+variables {
+  db_home = { cms = "shared", engine = "shared", fm = "shared" }
+}
+
 run "release_118_secrets" {
   command = apply
   assert {

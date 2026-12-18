@@ -32,6 +32,7 @@ override_data {
     outputs = {
       home_cidr                   = "10.10.0.0/16"
       home_private_subnet_ids     = ["subnet-p1", "subnet-p2"]
+      home_private_cidrs          = ["10.10.128.0/20", "10.10.144.0/20"] # 2026-12-18: the private-calls defaults need it
       home_nat_public_ips         = ["32.189.104.202"]
       ecs_tasks_security_group_id = "sg-tasks"
     }
@@ -48,6 +49,12 @@ override_data {
         fm-web     = { arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmweb/1", min_capacity = 1, max_capacity = 1 }
       }
       engine_internal = { target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/int/1" }
+      # 2026-12-18: private_files_calls / engine_trust_private_callers default on since SPEC-INFRA-PRIVATE-SERVICE-CALLS-V1.
+      private_services = {
+        files_url           = "http://internal-gkoi-prod2-engine-internal.example:3200"
+        engine_url          = "http://internal-gkoi-prod2-engine-internal.example:3100"
+        fm_target_group_arn = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/fmint/1"
+      }
     }
   }
 }
@@ -84,11 +91,20 @@ override_data {
   }
 }
 
+# The products' databases are their own since the C1 / C2 switches (envs/prod2/db-home.json: own), and these mocks have
+# no per-product stores: this file tests other things, so it pins the homes to shared (no-crossover.tftest.hcl tests
+# the switch itself). Added 2026-12-18: without it every run here stopped at the db_home preflight (red on main).
+variables {
+  db_home = { cms = "shared", engine = "shared", fm = "shared" }
+}
+
 run "default_all_parked_live_bucket" {
   command = plan
   assert {
-    condition     = alltrue([for n, p in local.is_parked : p])
-    error_message = "default: every service parked"
+    # CHANGED 2026-12-18: parked_services defaults to [] since the switch-over (the services run); was "every service
+    # parked" (the pre-2026-11-11 default), red on main.
+    condition     = !anytrue([for n, p in local.is_parked : p])
+    error_message = "default: no service parked"
   }
 }
 
@@ -103,8 +119,9 @@ run "default_values" {
     error_message = "rehearsal off = today's IAM"
   }
   assert {
-    condition     = length(output.rehearsal.running) == 0 && !output.rehearsal.enabled
-    error_message = "nothing runs by default"
+    # CHANGED 2026-12-18 (as above): by default the live services run — and cms-api / cms-worker only once cms_split is on.
+    condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "engine-api", "engine-worker", "fm-api", "fm-worker"]) && !output.rehearsal.enabled
+    error_message = "by default the five live services run (no cms-api / cms-worker before cms_split)"
   }
 }
 

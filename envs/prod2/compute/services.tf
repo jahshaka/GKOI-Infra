@@ -195,7 +195,8 @@ module "cms" {
   cpu    = var.sizes["cms"].cpu
   memory = var.sizes["cms"].memory
 
-  container_definitions = jsonencode([local.cms_cache_init, local.cms_server, local.cms_nginx])
+  # Today's three containers while cms_frontend_role = "all"; the FRONT END's at STEP D (cms-roles.tf).
+  container_definitions = local.cms_frontend_containers_json
   efs_volumes = {
     content = {
       file_system_id  = local.data.efs_id
@@ -221,7 +222,9 @@ module "cms" {
   cpu_target_percent    = var.cpu_target_percent
   wait_for_steady_state = var.wait_for_steady_state
 
-  depends_on = [terraform_data.preflight, aws_ecs_cluster_capacity_providers.this]
+  # The site's roll order (SPEC-SITE-ROLES-V1 R9 / §6 (5)): the worker and the api roll first; with cms_roll_order_wait
+  # their apply waits until they are steady, and only then is the front end's service updated.
+  depends_on = [terraform_data.preflight, aws_ecs_cluster_capacity_providers.this, module.cms_api, module.cms_worker]
 }
 
 module "engine_api" {

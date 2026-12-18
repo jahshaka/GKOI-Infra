@@ -9,7 +9,11 @@
 #   fm-migrate      node apps/api/dist/migrate.js          (the fm-api image)
 
 locals {
+  # The site's migrator runs the WORKER's pin (SPEC-SITE-ROLES-V1 §6 (5)): a release with a migration always moves all
+  # three roles (gkoi-release refuses a migration in an --only release), so this is the release it prepares; a page-only
+  # release moves only the front end and changes no schema. Before any per-role pin it is the release's image, as before.
   cms_migrate = merge(local.cms_server, {
+    image            = local.cms_role_image.worker["cms-server"]
     name             = "migrate"
     portMappings     = []
     command          = ["node", "dist/index.js", "--migrate"]

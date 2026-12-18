@@ -1,0 +1,13 @@
+# The files a PAGE-ONLY site release may change (gkoi-release aisolver-www <tag> --only frontend; tools/lib/site-roles.sh).
+# One extended regex per line, matched against the path in the aisolver-www repo. Deliberately narrow: what only the
+# FRONT END serves — the theme (CSS, client scripts, page components, its text), the page views and their scripts, the
+# admin SPA — plus what never ships. Anything else (lib/, routes/, wire/, packages/* other than the theme, the
+# Dockerfile, nginx-conf/, infra/) may run in the api or the worker too: a full release. Migrations and infra/roles/
+# are refused before this list is read.
+# Known edge: a view the worker also renders (a notice's HTML) keeps the worker's older copy until the next full release.
+^packages/theme-aisolver/
+^apps/server/src/views/
+^apps/admin/
+^docs/
+\.md$
+^tests/

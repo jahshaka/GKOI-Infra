@@ -83,6 +83,18 @@ variable "services" {
       min_capacity = 1
       max_capacity = 1
     }
+    # The site's API role (GKOIBuilder SPEC-SITE-ROLES-V1 §6; site-roles.tf): its own task (the server with
+    # SERVER_ROLE=api + the same nginx sidecar, which forwards every path to its own server). No host of its own — the
+    # site-roles rules route the API PATHS of the cms hosts here (site_roles_door / site_roles_api_paths); until one
+    # of them is on, nothing is sent to it and compute does not create the service. The health path is answered by
+    # the api role itself (liveness: no database). Scale it here: min / max are the ECS bounds compute reads.
+    cms-api = {
+      port         = 8080 # the api task's nginx sidecar, as cms
+      health_path  = "/api/v1/healthz"
+      hosts        = []
+      min_capacity = 1
+      max_capacity = 1
+    }
   }
   validation {
     condition     = alltrue([for s in values(var.services) : s.min_capacity >= 0 && s.max_capacity >= s.min_capacity])
@@ -323,3 +335,47 @@ variable "engine_internal_idle_timeout" {
 }
 
 # (fm_publisher_cidrs — the build boxes allowed to the old /api/v1/admin/* — was removed with 1.1.8 P7, with its rule 319.)
+
+# --- the site's three roles (GKOIBuilder SPEC-SITE-ROLES-V1 §6; site-roles.tf; docs/runbooks/SITE-ROLES-PROD-SWITCH.md) --
+
+variable "site_roles_door" {
+  description = <<-EOT
+    The PRIVATE DOOR (spec §6 (3)): true = one rule (priority 140) on the site hosts (www / origin-www) that forwards a
+    request carrying site_roles_door_header = the secret site_roles_door_secret_name to the cms-api target group, ahead
+    of every site rule. Nothing else reaches the API service through it; it is how the new service is proven on PROD
+    before real traffic moves (tools/site-roles-door-check) and the listener rule that lets ECS register cms-api in its
+    target group before the path rules exist. Needs the secret FILLED first (`tools/site-roles-door-check put-secret`):
+    the plan reads it and stops when it is empty or malformed. Removed (false) as its own step after the switch.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "site_roles_door_header" {
+  description = "The door's header NAME (case-insensitive on the ALB). Not a secret; the value is."
+  type        = string
+  default     = "X-Gkoi-Roles-Door"
+  validation {
+    condition     = can(regex("^[A-Za-z0-9-]{1,40}$", var.site_roles_door_header)) && lower(var.site_roles_door_header) != "x-origin-verify"
+    error_message = "site_roles_door_header: 1–40 of [A-Za-z0-9-], and not X-Origin-Verify (the origin locks' header)."
+  }
+}
+
+variable "site_roles_door_secret_name" {
+  description = "The Secrets Manager entry (created EMPTY by this stack once cms-api is in var.services) holding the door's header value. Filled by tools/site-roles-door-check put-secret, never by Terraform; read only while site_roles_door is on."
+  type        = string
+  default     = "gkoi/prod2/edge/site-roles-door"
+}
+
+variable "site_roles_api_paths" {
+  description = <<-EOT
+    THE SWITCH (spec §6 (4)): true = the site's API PATHS go to the cms-api target group — rules GENERATED from the
+    vendored site-roles/service-paths.json (the site's front-end exceptions 150–159 → cms first, the api patterns
+    160–189 → cms-api; hosts www + origin-www; with the site-origin lock on they also demand the secret, one path per
+    rule), and the two existing cms rules that only ever carry api paths retarget to cms-api in place: origin-cdn's
+    character media (190 / 191) and origin-www's open upload door (228, lock on). false = every site path to cms
+    (today). Undo = false + apply (the generated rules are deleted: --allow-destroy).
+  EOT
+  type        = bool
+  default     = false
+}

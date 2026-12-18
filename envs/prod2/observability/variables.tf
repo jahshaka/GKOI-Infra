@@ -81,3 +81,15 @@ variable "valkey_replication_lag_high_s" {
   type        = number
   default     = 5
 }
+
+variable "ecs_cluster_name" {
+  description = "The compute stack's ECS cluster (its metrics' ClusterName)."
+  type        = string
+  default     = "gkoi-prod2"
+}
+
+variable "site_role_services" {
+  description = "The site's three ECS services (GKOIBuilder SPEC-SITE-ROLES-V1): the dashboard's per-role widget."
+  type        = list(string)
+  default     = ["cms", "cms-api", "cms-worker"]
+}

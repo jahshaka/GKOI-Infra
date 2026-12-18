@@ -606,7 +606,7 @@ resource "aws_lb_listener_rule" "cms_cdn_media" {
 
   action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.svc["cms"].arn
+    target_group_arn = local.site_roles_api_only_tg # cms; cms-api once site_roles_api_paths is on (site-roles.tf)
   }
 
   condition {
@@ -894,7 +894,7 @@ resource "aws_lb_listener_rule" "cms_origin_open" {
 
   action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.svc["cms"].arn
+    target_group_arn = local.site_roles_api_only_tg # cms; cms-api once site_roles_api_paths is on (site-roles.tf)
   }
 
   condition {

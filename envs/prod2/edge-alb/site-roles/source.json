@@ -1,0 +1,7 @@
+{
+  "_comment": "Where site-roles/service-paths.json came from: a BYTE COPY of the site's GENERATED infra/roles/service-paths.json (aisolver-www apps/server/src/wire/service-paths.ts, `node dist/index.js --print-service-paths json`). Never edit service-paths.json by hand: `tools/site-roles-paths-check update <site checkout or ref>` re-vendors it and rewrites this file; `tools/site-roles-paths-check check …` fails when they differ.",
+  "repo": "aisolver-www",
+  "path": "infra/roles/service-paths.json",
+  "commit": "b21680fc26ea8fedca58bf2e5526a4774e18f30f",
+  "sha256": "427bf4a971958dba65e706216ab5656bc7f4bb3fb6cbeff5a32262c972182b59"
+}

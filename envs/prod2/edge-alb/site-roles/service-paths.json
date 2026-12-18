@@ -1,0 +1,540 @@
+{
+  "generatedBy": "node dist/index.js --print-service-paths json (apps/server/src/wire/service-paths.ts)",
+  "api": [
+    "/streaming",
+    "/streaming/*",
+    "/events",
+    "/chat/events",
+    "/api/v1/gallery/webhooks/*",
+    "/api/commerce/webhooks/*",
+    "/api/v1/app",
+    "/api/v1/app/*",
+    "/api/v1/characters/0x*",
+    "/api/v1/characters/*/previews/*",
+    "/api/v1/characters/*/model-meta",
+    "/api/v1/characters/by-character-id/*",
+    "/api/v1/downloads/*",
+    "/api/v1/app-updates/*",
+    "/api/v1/labs/*",
+    "/.well-known/labs-jwks.json",
+    "/api/v1/app-diagnostics/*",
+    "/api/v1/feedback",
+    "/api/v1/feedback/*",
+    "/api/v1/publish/*"
+  ],
+  "apiOnly": [
+    "/streaming",
+    "/streaming/*",
+    "/events",
+    "/chat/events",
+    "/api/v1/gallery/webhooks/*",
+    "/api/commerce/webhooks/*",
+    "/api/v1/app",
+    "/api/v1/app/*",
+    "/api/v1/characters/0x*",
+    "/api/v1/characters/*/previews/*",
+    "/api/v1/characters/*/model-meta",
+    "/api/v1/characters/by-character-id/*",
+    "/api/v1/downloads/*",
+    "/api/v1/app-updates/*",
+    "/api/v1/labs/*",
+    "/.well-known/labs-jwks.json",
+    "/api/v1/app-diagnostics/*",
+    "/api/v1/publish/*"
+  ],
+  "frontendExceptions": [
+    "/api/v1/labs/fights"
+  ],
+  "health": [
+    "/health",
+    "/api/v1/healthz",
+    "/api/v1/readyz"
+  ],
+  "nginxMap": [
+    "map $uri $cms_role_upstream {",
+    "    default cms_app;",
+    "    /api/v1/labs/fights cms_app;",
+    "    /streaming cms_api;",
+    "    \"~^/streaming/.*$\" cms_api;",
+    "    /events cms_api;",
+    "    /chat/events cms_api;",
+    "    \"~^/api/v1/gallery/webhooks/.*$\" cms_api;",
+    "    \"~^/api/commerce/webhooks/.*$\" cms_api;",
+    "    /api/v1/app cms_api;",
+    "    \"~^/api/v1/app/.*$\" cms_api;",
+    "    \"~^/api/v1/characters/0x.*$\" cms_api;",
+    "    \"~^/api/v1/characters/.*/previews/.*$\" cms_api;",
+    "    \"~^/api/v1/characters/.*/model-meta$\" cms_api;",
+    "    \"~^/api/v1/characters/by-character-id/.*$\" cms_api;",
+    "    \"~^/api/v1/downloads/.*$\" cms_api;",
+    "    \"~^/api/v1/app-updates/.*$\" cms_api;",
+    "    \"~^/api/v1/labs/.*$\" cms_api;",
+    "    /.well-known/labs-jwks.json cms_api;",
+    "    \"~^/api/v1/app-diagnostics/.*$\" cms_api;",
+    "    /api/v1/feedback cms_api;",
+    "    \"~^/api/v1/feedback/.*$\" cms_api;",
+    "    \"~^/api/v1/publish/.*$\" cms_api;",
+    "}"
+  ],
+  "alb": {
+    "limits": {
+      "valuesPerRule": 5,
+      "valuesPerCondition": 3,
+      "wildcardsPerRule": 5
+    },
+    "limitsSource": "per the infra repo's own notes (edge-alb/main.tf ~:427: at most 3 values per condition, 5 per rule; 5 wildcards per rule) — to confirm against the AWS quota page in stage 4",
+    "scenarios": [
+      {
+        "name": "no-lock",
+        "assumption": "no origin lock: 2 host values → 3 paths per rule → 7 api rules + 1 front-end exception rules",
+        "otherValues": 2,
+        "pathsPerRule": 3,
+        "exceptionRules": [
+          [
+            "/api/v1/labs/fights"
+          ]
+        ],
+        "apiRules": [
+          [
+            "/streaming",
+            "/streaming/*",
+            "/events"
+          ],
+          [
+            "/chat/events",
+            "/api/v1/gallery/webhooks/*",
+            "/api/commerce/webhooks/*"
+          ],
+          [
+            "/api/v1/app",
+            "/api/v1/app/*",
+            "/api/v1/characters/0x*"
+          ],
+          [
+            "/api/v1/characters/*/previews/*",
+            "/api/v1/characters/*/model-meta",
+            "/api/v1/characters/by-character-id/*"
+          ],
+          [
+            "/api/v1/downloads/*",
+            "/api/v1/app-updates/*",
+            "/api/v1/labs/*"
+          ],
+          [
+            "/.well-known/labs-jwks.json",
+            "/api/v1/app-diagnostics/*",
+            "/api/v1/feedback"
+          ],
+          [
+            "/api/v1/feedback/*",
+            "/api/v1/publish/*"
+          ]
+        ]
+      },
+      {
+        "name": "lock-on",
+        "assumption": "origin lock on: 2 host + up to 2 secret header values → 1 path per rule → 20 api rules + 1 front-end exception rules",
+        "otherValues": 4,
+        "pathsPerRule": 1,
+        "exceptionRules": [
+          [
+            "/api/v1/labs/fights"
+          ]
+        ],
+        "apiRules": [
+          [
+            "/streaming"
+          ],
+          [
+            "/streaming/*"
+          ],
+          [
+            "/events"
+          ],
+          [
+            "/chat/events"
+          ],
+          [
+            "/api/v1/gallery/webhooks/*"
+          ],
+          [
+            "/api/commerce/webhooks/*"
+          ],
+          [
+            "/api/v1/app"
+          ],
+          [
+            "/api/v1/app/*"
+          ],
+          [
+            "/api/v1/characters/0x*"
+          ],
+          [
+            "/api/v1/characters/*/previews/*"
+          ],
+          [
+            "/api/v1/characters/*/model-meta"
+          ],
+          [
+            "/api/v1/characters/by-character-id/*"
+          ],
+          [
+            "/api/v1/downloads/*"
+          ],
+          [
+            "/api/v1/app-updates/*"
+          ],
+          [
+            "/api/v1/labs/*"
+          ],
+          [
+            "/.well-known/labs-jwks.json"
+          ],
+          [
+            "/api/v1/app-diagnostics/*"
+          ],
+          [
+            "/api/v1/feedback"
+          ],
+          [
+            "/api/v1/feedback/*"
+          ],
+          [
+            "/api/v1/publish/*"
+          ]
+        ]
+      }
+    ]
+  },
+  "roles": [
+    {
+      "name": "files",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "streaming-proxy",
+      "from": "hand",
+      "role": "api",
+      "paths": [
+        "/streaming",
+        "/streaming/*"
+      ]
+    },
+    {
+      "name": "health",
+      "from": "hand",
+      "role": "every",
+      "paths": [
+        "/health",
+        "/api/v1/healthz",
+        "/api/v1/readyz"
+      ]
+    },
+    {
+      "name": "api",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "site-modules",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "admin",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "preview",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "seo",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "track",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "profile-avatar",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "social-x",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "social-discord",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "social-twitch",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "social-connect",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "auth-prompts",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "moments",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "ugc-media",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "site-events",
+      "from": "hand",
+      "role": "api",
+      "paths": [
+        "/events"
+      ]
+    },
+    {
+      "name": "site",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "operations",
+      "from": "hand",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "streaming.channelImage",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "notifications.page",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "jobs.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "chat.events",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/chat/events"
+      ]
+    },
+    {
+      "name": "chat.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "comingsoon.invite",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "collections.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "nftgallery.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "nftgallery.webhook",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/v1/gallery/webhooks/*"
+      ]
+    },
+    {
+      "name": "commerce.webhook",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/commerce/webhooks/*"
+      ]
+    },
+    {
+      "name": "appapi.app",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/v1/app",
+        "/api/v1/app/*"
+      ]
+    },
+    {
+      "name": "characters.http",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/v1/characters/0x*",
+        "/api/v1/characters/*/previews/*",
+        "/api/v1/characters/*/model-meta",
+        "/api/v1/characters/by-character-id/*"
+      ]
+    },
+    {
+      "name": "player.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "prizes.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "coins.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "downloads.http",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "downloads.api",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/v1/downloads/*",
+        "/api/v1/app-updates/*"
+      ]
+    },
+    {
+      "name": "labs.http",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/v1/labs/*",
+        "/.well-known/labs-jwks.json"
+      ]
+    },
+    {
+      "name": "labs.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "games.http",
+      "from": "module",
+      "role": "frontend",
+      "paths": [
+        "/api/v1/labs/fights"
+      ]
+    },
+    {
+      "name": "diagnostics.app",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/v1/app-diagnostics/*"
+      ]
+    },
+    {
+      "name": "feedback.http",
+      "from": "module",
+      "role": "web",
+      "paths": [
+        "/api/v1/feedback",
+        "/api/v1/feedback/*"
+      ]
+    },
+    {
+      "name": "feedback.labs",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/v1/labs/feedback",
+        "/api/v1/labs/feedback/*"
+      ]
+    },
+    {
+      "name": "help.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "news.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "mediagallery.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "files.pages",
+      "from": "module",
+      "role": "frontend",
+      "paths": []
+    },
+    {
+      "name": "files.publish",
+      "from": "module",
+      "role": "api",
+      "paths": [
+        "/api/v1/publish/*"
+      ]
+    }
+  ]
+}

@@ -102,13 +102,23 @@ override_data {
   }
 }
 
+# CHANGED 2026-12-18: envs/prod2/db-home.json says "own" for every product since the C1 / C2 switches (these mocks have no
+# stores, so every run stopped at the db_home preflight — red on main). The runs below were written for the shared
+# default: the homes are pinned shared here; each run that moves a product sets its own; the FILE is tested by
+# db_home_file_is_the_switch (the last run).
+variables {
+  db_home = { cms = "shared", engine = "shared", fm = "shared" }
+}
+
 # (1) Defaults: every app on the shared instance, the final env exactly today's, every task SG list = [shared, own].
 run "defaults_shared_env_and_two_sgs" {
   # Revision 5 audit M3/M4: with no var.db_home, the homes come from envs/prod2/db-home.json (the ONE switch the copy
-  # task's DB_HOME, stats and ops also read), committed all shared.
+  # task's DB_HOME, stats and ops also read). CHANGED 2026-12-18: that file says "own" for every product since the C1 /
+  # C2 switches, so the "all shared" defaults are tested with the homes pinned to shared; the file is read by
+  # db_home_file_is_the_switch below (the file-level variables pin the homes for every other run).
   assert {
-    condition     = var.db_home == null && jsonencode(local.db_home) == jsonencode({ cms = "shared", engine = "shared", fm = "shared" })
-    error_message = "the default homes are envs/prod2/db-home.json's, all shared: ${jsonencode(local.db_home)}"
+    condition     = jsonencode(local.db_home) == jsonencode({ cms = "shared", engine = "shared", fm = "shared" })
+    error_message = "the homes, pinned shared: ${jsonencode(local.db_home)}"
   }
   command = apply
   assert {
@@ -442,4 +452,41 @@ run "db_home_bad_value_refused" {
     db_home = { cms = "shared", engine = "shared", fm = "mine" }
   }
   expect_failures = [var.db_home]
+}
+
+# The switch FILE (envs/prod2/db-home.json) is what decides when var.db_home is unset: every product "own" since the C1 /
+# C2 switches — each app then talks to its own instance (the stores given here as the data stack has them).
+run "db_home_file_is_the_switch" {
+  command = plan
+  variables {
+    db_home = null
+  }
+  override_data {
+    target = data.terraform_remote_state.data
+    values = {
+      outputs = {
+        db_endpoint                      = "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com"
+        db_port                          = 5432
+        efs_id                           = "fs-1"
+        efs_arn                          = "arn:aws:elasticfilesystem:us-west-2:127214190346:file-system/fs-1"
+        efs_cms_content_access_point_id  = "fsap-1"
+        efs_cms_content_access_point_arn = "arn:aws:elasticfilesystem:us-west-2:127214190346:access-point/fsap-1"
+        rehearsal_vods_bucket            = { name = "gkoi-prod2-rehearsal-vods-127214190346", arn = "arn:aws:s3:::gkoi-prod2-rehearsal-vods-127214190346", region = "us-west-2", days = 3 }
+        vod_archive_bucket               = { name = "gkoi-prod2-vod-archive-127214190346", arn = "arn:aws:s3:::gkoi-prod2-vod-archive-127214190346", region = "us-west-2" }
+        product_db = {
+          cms    = { instance_id = "gkoi-prod2-pg-cms", endpoint = "gkoi-prod2-pg-cms.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-cms", master_secret_arn = null }
+          engine = { instance_id = "gkoi-prod2-pg-engine", endpoint = "gkoi-prod2-pg-engine.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-engine", master_secret_arn = null }
+          fm     = { instance_id = "gkoi-prod2-pg-fm", endpoint = "gkoi-prod2-pg-fm.x.us-west-2.rds.amazonaws.com", port = 5432, security_group_id = "sg-pg-fm", master_secret_arn = null }
+        }
+      }
+    }
+  }
+  assert {
+    condition     = jsonencode(local.db_home) == jsonencode({ for p in ["cms", "engine", "fm"] : p => jsondecode(file("../db-home.json"))[p] })
+    error_message = "with no var.db_home the homes are envs/prod2/db-home.json's: ${jsonencode(local.db_home)}"
+  }
+  assert {
+    condition     = local.app_db["cms"].host == (local.db_home["cms"] == "own" ? "gkoi-prod2-pg-cms.x.us-west-2.rds.amazonaws.com" : "gkoi-prod2-pg.x.us-west-2.rds.amazonaws.com")
+    error_message = "the cms follows the file"
+  }
 }
