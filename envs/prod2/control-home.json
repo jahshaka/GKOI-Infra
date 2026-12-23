@@ -1,6 +1,6 @@
 {
   "home": "usw2",
-  "idle_boot": [],
+  "idle_boot": ["engine-api", "fm-api", "cms-api", "cms", "stats-app"],
   "hold": [
     "cms",
     "cms-api",
