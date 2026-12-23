@@ -7,6 +7,11 @@
 #
 # The remote states are mocked with the PROD output shapes after the retirement: data has product_db only.
 
+# Pinned: tf-run.sh runs these tests on both sides of the move to Virginia.
+variables {
+  control_home = "usw2"
+}
+
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }

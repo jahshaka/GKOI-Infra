@@ -8,6 +8,12 @@ variable "state_bucket" {
   default = "gkoi-tfstate-127214190346"
 }
 
+variable "control_home" {
+  description = "Where the control plane lives (usw2 | use1). null = envs/prod2/control-home.json; only the offline tests set it."
+  type        = string
+  default     = null
+}
+
 # -----------------------------------------------------------------------------------------------------------------
 # The two switches the apply order walks through (README "Apply order"); each step is a COMMIT of the new value.
 # -----------------------------------------------------------------------------------------------------------------

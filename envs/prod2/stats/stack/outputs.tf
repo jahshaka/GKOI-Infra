@@ -1,3 +1,8 @@
+output "origin_lock" {
+  value     = random_password.origin_verify.result
+  sensitive = true
+}
+
 output "secrets_to_fill" {
   description = "Every Secrets Manager entry created EMPTY: name → ARN."
   value       = { for k, s in aws_secretsmanager_secret.stats : s.name => s.arn }
@@ -108,6 +113,11 @@ output "shared_touch" {
     # The stats OWN instance SG (the data stack's, B2).
     { for k, r in aws_vpc_security_group_ingress_rule.rds_from_stats_own : "rds-stats-sg ${local.own_db_sg}" => "ingress ${r.from_port} <- ${k}"... },
   )
+}
+
+# Where stats-origin + stats-admin point (tests/control-home.tftest.hcl pins it on both sides of the move).
+output "alb_host_targets" {
+  value = { for k, r in aws_route53_record.alb_host : k => "${r.alias[0].name} ${r.alias[0].zone_id}" }
 }
 
 # The buffer's file-system policy: the Allow's conditions (tests/ pins the access-point lock).

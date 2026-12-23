@@ -4,7 +4,20 @@ output "repositories" {
 }
 
 output "stage" {
-  value = { stage = var.stage, parked = var.parked }
+  value = { stage = var.stage, parked = local.parked }
+}
+
+# va-stats puts this value in its own listener rules, so CloudFront's one header opens both load balancers.
+output "origin_lock" {
+  description = "The X-Origin-Verify value CloudFront sends (SENSITIVE; null before stage = full)."
+  value       = try(module.stack[0].origin_lock, null)
+  sensitive   = true
+
+  # Here because an output's precondition changes no resource and stops the plan.
+  precondition {
+    condition     = contains(["usw2", "use1"], local.control_home)
+    error_message = "envs/prod2/control-home.json: home is usw2 or use1 (any other value would run statd on both sides)."
+  }
 }
 
 # The rest exists only with stage = "full" (null before).

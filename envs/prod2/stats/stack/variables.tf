@@ -14,6 +14,14 @@ variable "edge" {
   type        = any
 }
 
+variable "alb_target" {
+  description = "The public load balancer stats-origin + stats-admin point at: the one of the home in control-home.json."
+  type = object({
+    dns_name = string
+    zone_id  = string
+  })
+}
+
 variable "data" {
   description = "The data stack's outputs."
   type        = any

@@ -13,6 +13,12 @@
 #   - statd.json / the app's env as the kit (statd 0.5.0 / app 0.4.0) needs them; no secret value anywhere.
 # The data state is mocked as on PROD after the old shared stores were retired (2026-12-18): product_db only.
 
+# This stack's own services at work: pinned, because tf-run.sh runs these tests on both sides of the move
+# (tests/control-home.tftest.hcl has the other side).
+variables {
+  control_home = "usw2"
+}
+
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }

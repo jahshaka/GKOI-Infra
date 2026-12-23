@@ -160,8 +160,8 @@ resource "aws_route53_record" "alb_host" {
   allow_overwrite = false
 
   alias {
-    name                   = local.edge.alb_dns_name
-    zone_id                = local.edge.alb_zone_id
+    name                   = var.alb_target.dns_name
+    zone_id                = var.alb_target.zone_id
     evaluate_target_health = false
   }
 }

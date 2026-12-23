@@ -51,6 +51,35 @@ data "terraform_remote_state" "compute" {
   }
 }
 
+# The move to Virginia (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B9): envs/prod2/control-home.json says where the control plane lives.
+#   usw2 → this stack runs statd + the app, as before.
+#   use1 → envs/prod2/va-stats runs them: both services here are held at 0 (whatever `parked` says) and stats-origin /
+#          stats-admin point at the new public load balancer. CloudFront, its certificate, the stats.gkoi.com records,
+#          the origin lock's value and the repositories stay HERE for good.
+locals {
+  # The committed file, unless the variable is set (tests).
+  control_home = var.control_home != null ? var.control_home : jsondecode(file("${path.module}/../control-home.json")).home
+  at_use1      = local.control_home == "use1"
+  parked       = var.parked || local.at_use1
+
+  # What stats-origin + stats-admin point at.
+  alb_target = {
+    dns_name = local.at_use1 ? data.terraform_remote_state.va_edge[0].outputs.alb_dns_name : data.terraform_remote_state.edge.outputs.alb_dns_name
+    zone_id  = local.at_use1 ? data.terraform_remote_state.va_edge[0].outputs.alb_zone_id : data.terraform_remote_state.edge.outputs.alb_zone_id
+  }
+}
+
+# The new public load balancer. Read only at use1, so a plan at usw2 needs no new state.
+data "terraform_remote_state" "va_edge" {
+  count   = local.at_use1 ? 1 : 0
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "prod2/va-edge-alb/terraform.tfstate"
+    region = "us-west-2"
+  }
+}
+
 # =================================================================================================================
 # ECR (the registry stack's pattern: immutable tags, scan on push, AES256, keep the last 20). The registry stack's
 # replication rule (prefix gkoi/) copies new pushes to the edge regions too — harmless, a few cents.
@@ -137,7 +166,9 @@ module "stack" {
   compute    = data.terraform_remote_state.compute.outputs
   repos      = { for k, r in aws_ecr_repository.stats : k => { name = r.name, url = r.repository_url, arn = r.arn } }
 
-  parked               = var.parked
+  alb_target = local.alb_target
+
+  parked               = local.parked
   app_parked           = var.app_parked
   statd_image_tag      = var.statd_image_tag
   stats_app_image_tag  = var.stats_app_image_tag
