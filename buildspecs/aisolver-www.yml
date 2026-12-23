@@ -27,7 +27,8 @@ env:
     # The CMS gate's fork cap + heap on BUILD_GENERAL1_LARGE (8 vCPU / 15 GB): plan §C14. The runtime build passes the
     # SAME values, so its test stage is a cache hit (the gate runs once).
     VITEST_MAX_FORKS: "4"
-    GATE_NODE_HEAP_MB: "4096"
+    # 6144 since 2026-12-23: the tests' typecheck needs ~4.1 GB (the site's Dockerfile default and DEV chain use 6144).
+    GATE_NODE_HEAP_MB: "6144"
 
 phases:
   install:
