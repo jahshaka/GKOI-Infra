@@ -46,7 +46,7 @@ if op in W["fail"] or f"{op} {region}" in W["fail"]:
     sys.stderr.write("An error occurred (AccessDeniedException)\n")
     sys.exit(254)
 here = W["regions"][region]
-if op in ("ssm get-parameter", "application-autoscaling register-scalable-target", "ecs update-service", "elbv2 describe-target-health"):
+if op in ("ssm get-parameter", "ssm put-parameter", "application-autoscaling register-scalable-target", "ecs update-service", "elbv2 describe-target-health"):
     with open(os.environ["GKOI_MOVE_LOCK"], "a") as m: # does the caller hold the marker lock?
         try:
             fcntl.flock(m, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -83,6 +83,11 @@ if op == "ssm get-parameter":
         sys.stderr.write("An error occurred (ParameterNotFound)\n")
         sys.exit(254)
     print(W["marker"])
+elif op == "ssm put-parameter":
+    with open(opt("--cli-input-json").removeprefix("file://")) as f:
+        r = json.load(f)
+    assert region == "us-east-1" and r["Name"] == "/gkoi/prod2/move/state" and r["Type"] == "String" and r["Overwrite"] is True
+    W["marker"] = r["Value"]
 elif op == "ecs describe-services":
     answer = {"services": [], "failures": []}
     names = opts("--services")

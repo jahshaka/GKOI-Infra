@@ -410,8 +410,8 @@ variable "parked_services" {
   description = <<-EOT
     The services held at 0 tasks (min = max = 0) ON TOP of what control-home.json holds. Default: none. cms-worker
     cannot be parked here while the front end is `frontend` (nothing would lead): that is `hold`'s to do, and only
-    before the first media box has rolled. So the engine-only rehearsal (rehearsal = true) is not possible here while the
-    move's two marker checks stand (main.tf).
+    before the first media box rolls. So the engine-only rehearsal (rehearsal = true) is not possible here while the
+    move's three marker checks stand (main.tf).
   EOT
   type        = set(string)
   default     = []

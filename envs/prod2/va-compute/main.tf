@@ -8,13 +8,16 @@
 # envs/prod2/README.md.
 #
 # DURING THE SWITCH: no apply of va-compute between S8 and S15 unless control-home.json hold is already []. The services are
-# started by tools/gkoi-home-services while `hold` still names them, so an apply would put them back to 0 / 0. From the
-# first box that rolls (S10, no return) the plan refuses it; between S8 and S10 nothing does. The plan also refuses to
-# start a service whose data is not final here ("the markers of the move" below).
+# started by tools/gkoi-home-services while `hold` still names them, so an apply would put them back to 0 / 0. The plan
+# refuses that per product from its first start on (marker started.<product>; the workers do not count), and for every name
+# in `hold` from the first box that rolls (S10, no return). The one exception is a repair in S8 or S9 (a bad environment
+# value): an apply with `hold` = the three workers. The plan also refuses to start a service whose data is not final here
+# ("the markers of the move" below).
 
-# The markers of the move (JSON; written by tools/gkoi-move-db, gkoi-move-efs and gkoi-media-move). Read only at home = use1.
-# va-move's aws_ssm_parameter.state makes it ("{}") in wave 3, long before S0 commits use1. Missing or unreadable = the plan
-# stops. DELETE this block, move_* and their two preconditions BEFORE va-move is destroyed (it takes the parameter with it).
+# The markers of the move (JSON; written by tools/gkoi-move-db, gkoi-move-efs, gkoi-media-move and gkoi-home-services). Read
+# only at home = use1. va-move's aws_ssm_parameter.state makes it ("{}") in wave 3, long before S0 commits use1. Missing or
+# unreadable = the plan stops. DELETE this block, move_* and their three preconditions BEFORE va-move is destroyed (it takes
+# the parameter with it).
 data "aws_ssm_parameter" "move_state" {
   count = local.at_home ? 1 : 0
   name  = "/gkoi/prod2/move/state"
@@ -301,6 +304,14 @@ locals {
       for k, want in local.move_needs[n] : "${n} needs ${k} = ${want}, it is ${coalesce(lookup(local.move_state, k, null), "not set")}" if lookup(local.move_state, k, null) != want
     ] if !local.is_parked[n] && (n != "fm-web" || var.fm_web_enabled)
   ])
+  # started.<product> = when gkoi-home-services first had a service of it healthy here. From then on this stack may not put
+  # an API-type service of that product at 0 / 0: product → its services that `hold` or parked_services would. The workers do
+  # not count: they start at S12 only, and an apply that holds just them is how a bad environment is mended in S8 and S9.
+  move_product = { cms = "cms", cms-api = "cms", cms-worker = "cms", engine-api = "engine", engine-worker = "engine", fm-api = "fm", fm-worker = "fm", fm-web = "fm" }
+  move_parked_live = { for p in local.products : p => [
+    for n in local.service_names : n if local.move_product[n] == p && !contains(local.workers, n) && local.is_parked[n] && (n != "fm-web" || var.fm_web_enabled)
+  ] if try(local.move_state["started.${p}"], null) != null }
+  move_reparked = [for p, names in local.move_parked_live : "the new side of ${p} is live since ${local.move_state["started.${p}"]}; remove it from hold first (held or parked: ${join(", ", names)})" if length(names) > 0]
 
   # Running beside the engine in rehearsal mode would put a live-bucket service next to a scratch-bucket engine.
   # cms-api / cms-worker only when they exist (cms_split).
@@ -442,6 +453,10 @@ resource "terraform_data" "preflight" {
     precondition {
       condition     = !local.at_home || length(local.hold) == 0 || coalesce(local.move_boxes, 0) < 1
       error_message = "The switch is past the point of no return (marker boxes >= 1 in SSM /gkoi/prod2/move/state) and control-home.json still holds ${join(", ", local.hold)}: this apply would put the live services back to 0 / 0. No apply of va-compute between S8 and S15 unless control-home.json hold is already []."
+    }
+    precondition {
+      condition     = length(local.move_reparked) == 0
+      error_message = "${join("; ", local.move_reparked)}. This apply would put it back to 0 / 0 (markers started.* in SSM /gkoi/prod2/move/state, written by gkoi-home-services). Before the first box rolls hold may still name the three workers."
     }
     precondition {
       condition     = local.at_home || local.private_svc != null

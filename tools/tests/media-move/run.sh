@@ -15,7 +15,8 @@ home() { echo "{\"home\":\"$1\",\"idle_boot\":[],\"hold\":[]}" >"$HOMEF"; }
 export GKOI_AWS="$D/fake-aws" GKOI_POLL_SECONDS=0 GKOI_MEDIA_MOVE_WAIT_CALL=60 GKOI_MEDIA_MOVE_WAIT_ROLL=60
 export GKOI_MOVE_LOCK="$W/move-state.lock" GKOI_MOVE_LOCK_WAIT=1
 unset GKOI_HOME_REGION
-OTHERS='{"db.engine":"final","db.cms":"final","db.cms.freshness":"ins=1,upd=2,del=3,sha=0123456789abcdef","efs.cms":"final"}' # other tools' markers
+OTHERS='{"db.engine":"final","db.cms":"final","db.cms.freshness":"ins=1,upd=2,del=3,sha=0123456789abcdef","db.fm":"final","db.stats":"final","efs.cms":"final","efs.stats":"final","started.engine":"2026-12-24T06:10:00Z"}' # other tools' markers
+PUB=gkoi-p2-engine-api-8443 INT=gkoi-prod2-engine-api-int # the new engine-api's two target groups
 REGIONS="us-west-2 eu-central-1 us-east-1 ap-northeast-1 ap-southeast-1"
 
 fails=0; n=0
@@ -24,6 +25,7 @@ expect() { # <name> <shell condition>
   if eval "$2"; then echo "ok   $n: $1"; else fails=$((fails + 1)); echo "FAIL $n: $1"; sed 's/^/       /' "$W/out"; fi
 }
 
+engine() { echo "{\"counts\":[$1,$2],\"groups\":{\"$PUB\":$3,\"$INT\":$4}}" >"$FAKE/new.json"; } # <wanted> <running> <public states> <internal states>
 # Five fresh boxes, in service, open and idle. The box side: the real media-lib.sh, a docker that plays the agent.
 fresh() {
   local r
@@ -58,6 +60,7 @@ STUB
   : >"$FAKE/sent"
   home use1
   echo '{"counts":[0,0,0],"tasks":{"arn:x/old1":"STOPPED"}}' >"$FAKE/ecs.json"
+  engine 1 1 '["healthy"]' '["draining","healthy"]'
   for r in $REGIONS; do printf 'i-%s\tInService\n' "${r//-/}" >"$FAKE/$r.asg"; done
 }
 run() { "$T" "$@" >"$W/out" 2>&1; rc=$?; }
@@ -163,6 +166,12 @@ for v in '{}' '{"db.engine":"ready"}' '{"db.engine":"copying","db.cms":"final"}'
   fresh; echo "$v" >"$FAKE/marker"; run roll
   expect "check 1 refuses, nothing sent, no marker written: markers = '$v'" 'refused " by check 1"'
 done
+for k in db.cms db.engine db.fm db.stats efs.cms efs.stats; do
+  for v in null '"ready"' '"copying-final"'; do
+    fresh; jq -c --arg k "$k" --argjson v "$v" 'if $v == null then del(.[$k]) | .[$k + ".at"] = "final" else .[$k] = $v end' <<<"$OTHERS" >"$FAKE/marker"; run roll
+    expect "check 1 refuses and names $k alone when it is $v" 'refused " by check 1" && has "not '"'final'"': $k = " && [ "$(grep -o " = " "$W/out" | wc -l)" = 1 ]'
+  done
+done
 fresh; rm "$FAKE/marker"; run roll
 expect "check 1 refuses when the markers cannot be read" 'refused " by check 1" && has ParameterNotFound'
 fresh; echo '{}' >"$FAKE/marker"; GKOI_HOME_REGION=us-west-2 run roll
@@ -177,6 +186,40 @@ for v in describe-services list-tasks describe-tasks; do
   fresh; echo "$v" >"$FAKE/ecs.fail"; run roll
   expect "check 2 refuses when $v fails" 'refused " by check 2" && has AccessDenied'
 done
+new_engine_is() { has "new engine: healthy $1" && [ "$(grep -c "new engine: healthy" "$W/out")" = 1 ]; }
+fresh; jq -c 'del(.["started.engine"])' <<<"$OTHERS" >"$FAKE/marker"; run roll
+expect "check 3 refuses without the marker started.engine" 'refused " by check 3" && has "started.engine is not set"'
+while read -r why want running pub int; do
+  fresh; engine "$want" "$running" "$pub" "$int"; run roll
+  expect "check 3 refuses, nothing sent, no marker written: ${why//_/ } ($want $running $pub $int)" 'refused " by check 3" && has "the new engine is not healthy: " && has "${why//_/ }"'
+  run status
+  expect "  … status says no, and why; the boxes' answer stands" '[ $rc = 0 ] && new_engine_is "no (" && has "${why//_/ }" && last "all idle: yes"'
+done <<EOF
+wanted_0,_running_0 0 0 ["healthy"] ["healthy"]
+wanted_1,_running_0 1 0 ["healthy"] ["healthy"]
+wanted_2,_running_1 2 1 ["healthy"] ["healthy"]
+wanted_1,_running_2 1 2 ["healthy"] ["healthy"]
+no_healthy_target_in_the_target_group_$PUB 1 1 [] ["healthy"]
+no_healthy_target_in_the_target_group_$PUB 1 1 ["unhealthy","initial"] ["healthy"]
+no_healthy_target_in_the_target_group_$INT 1 1 ["healthy"] ["draining"]
+cannot_read_the_health_of_the_target_group_$INT 1 1 ["healthy"] null
+EOF
+for k in "$PUB" "$INT"; do
+  fresh; jq -c --arg k "$k" 'del(.groups[$k])' "$FAKE/new.json" >"$FAKE/n" && mv "$FAKE/n" "$FAKE/new.json"; run roll
+  expect "check 3 refuses when the service is not in $k" 'refused " by check 3" && has "load balancer'"'"'s target group ${k%-8443}"'
+done
+fresh; echo '{"groups":{}}' >"$FAKE/new.json"; run roll
+expect "check 3 refuses when there is no such service" 'refused " by check 3" && has "cannot read the service engine-api in us-east-1"'
+for v in describe-services describe-target-health; do
+  fresh; echo "$v" >"$FAKE/new.fail"; run roll
+  expect "check 3 refuses when $v fails" 'refused " by check 3" && has AccessDenied'
+  run status
+  expect "  … status says no" '[ $rc = 0 ] && new_engine_is "no (cannot read"'
+done
+fresh; run status
+expect "status: the new engine is healthy" '[ $rc = 0 ] && new_engine_is yes && last "all idle: yes"'
+fresh; home usw2; run status
+expect "status at home = usw2 does not ask for the new engine" '[ $rc = 0 ] && ! has "new engine" && ! grep -Eq "^(ecs|elbv2)" "$FAKE/us-east-1.calls"'
 fresh; echo '{"home":"mars"}' >"$HOMEF"; run roll
 expect "no usable home: refused" 'refused ": no usable"'
 fresh; rm "$HOMEF"; run roll

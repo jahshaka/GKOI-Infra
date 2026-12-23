@@ -19,6 +19,12 @@
 # serves until S5): us-west-2 while the product's db.<product> is not final, us-east-1 once it is (stats-app and statd:
 # db.stats). Markers that cannot be read: BOTH sides count as live.
 #
+# THE MARKER started.<product> (cms | engine | fm | stats; the same SSM parameter) = the time of the first start in use1
+# that ended healthy. From then on va-compute and va-stats refuse a plan that would put a service of that product back to 0,
+# and gkoi-media-move does not roll without started.engine. A healthy start in usw2 (BACK) removes it. When only some of a
+# call's services get healthy, the products whose services all did are marked. Written under the markers' lock; no other key
+# is touched. A marker that could not be written = exit 1 with everything running, and the command to run again.
+#
 # A START IS REFUSED (nothing is changed for any service of the call) when
 #   - control-home.json has no usable "home", or the markers (SSM /gkoi/prod2/move/state, us-east-1) cannot be read or are
 #     not what the move tools write: unknown is never "fine"; or another move tool holds the markers' lock
@@ -47,7 +53,7 @@
 # (cms-worker 30 s, the others 60 s); 143 = SIGTERM came before the handler was there (still booting): nothing was drained.
 # Needs, in both regions: ecs:DescribeServices, UpdateService, ListTasks, DescribeTasks, DescribeTaskDefinition;
 # application-autoscaling:DescribeScalableTargets, RegisterScalableTarget; elasticloadbalancing:DescribeTargetHealth; and
-# ssm:GetParameter on the markers.
+# ssm:GetParameter and ssm:PutParameter on the markers.
 set -euo pipefail
 GKOI_POLL_SECONDS="${GKOI_POLL_SECONDS:-5}" # these waits are dark time
 # shellcheck disable=SC2034 # read by say/die in lib/gkoi-tools.sh
@@ -153,11 +159,30 @@ markers() { # → the JSON object, checked to be what the move tools write; anyt
   local v
   v="$(awsc ssm get-parameter --region "$STATE_REGION" --name "$STATE_PARAM" --query Parameter.Value --output text)" || return 1
   jq -ces 'if length == 1 and (.[0] | type) == "object"
-      and ([.[0] | to_entries[] | select(.key | startswith("db.") or startswith("efs.")) | .value | type == "string"] | all)
+      and ([.[0] | to_entries[] | select(.key | startswith("db.") or startswith("efs.") or startswith("started.")) | .value | type == "string"] | all)
       and (.[0] | (has("boxes") | not) or (.boxes | type == "number" and . >= 0 and . <= 5 and . == floor))
     then .[0] else error("not the markers") end' <<<"$v" 2>/dev/null
 }
 marker() { jq -r --arg k "$1" --arg d "$2" '.[$k] // $d | tostring' <<<"$MARKERS"; } # <key> <default>
+# started.<product>, and no other key. "set" keeps a time that is there: it is the FIRST start. Nothing to change = no write.
+mark_started() { # set | clear <product…>
+  local how="$1" now new; shift
+  exec 9>"$LOCK"
+  if ! flock -w "${GKOI_MOVE_LOCK_WAIT:-60}" 9; then say "the marker lock $LOCK is held: started.* was NOT changed" >&2; exec 9>&-; return 1; fi
+  if ! now="$(markers)" || ! new="$(jq -ce --arg how "$how" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --args '
+      reduce $ARGS.positional[] as $p (.; ("started." + $p) as $k | if $how == "clear" then del(.[$k]) elif has($k) then . else .[$k] = $at end)' "$@" <<<"$now")"; then
+    say "the markers cannot be read (SSM $STATE_PARAM in $STATE_REGION): started.* was NOT changed" >&2; exec 9>&-; return 1
+  fi
+  if [ "$new" != "$now" ]; then
+    jq -n --arg n "$STATE_PARAM" --arg v "$new" '{Name: $n, Type: "String", Overwrite: true, Value: $v}' >"$GKOI_WORK/put.json"
+    if ! awsc ssm put-parameter --region "$STATE_REGION" --cli-input-json file://put.json >/dev/null; then
+      say "cannot write SSM $STATE_PARAM: started.* was NOT changed" >&2; exec 9>&-; return 1
+    fi
+    say "started markers: $(started_of "$new")"
+  fi
+  exec 9>&-
+}
+started_of() { jq -r 'to_entries | map(select(.key | startswith("started.")) | "\(.key)=\(.value)") | if length == 0 then "none" else join(" ") end' <<<"$1"; }
 
 # Every one of the services at 0: wanted, running, pending 0, and no task that is not STOPPED. A service that is not there
 # is at 0. An answer that fails or leaves a service out is not. Leaves the answers in at_zero.services and at_zero.tasks.
@@ -280,7 +305,8 @@ if [ "$CMD" = status ]; then
   bad=0
   say "control-home.json: home = $(home_now || echo "UNKNOWN")"
   if MARKERS="$(markers)"; then say "markers: $(jq -r 'to_entries | map(select(.key | test("^(db|efs)\\.[a-z]+$|^boxes$")) | "\(.key)=\(.value)") | if length == 0 then "none set" else join(" ") end' <<<"$MARKERS")"
-  else say "markers: UNKNOWN: cannot read SSM $STATE_PARAM in $STATE_REGION"; bad=1; fi
+    say "started markers: $(started_of "$MARKERS")"
+  else say "markers: UNKNOWN: cannot read SSM $STATE_PARAM in $STATE_REGION"; say "started markers: UNKNOWN"; bad=1; fi
   if [ "$SIDE" = both ]; then sides=(usw2 use1); else sides=("$SIDE"); fi
   for side in "${sides[@]}"; do rows "$side" "${SERVICES[@]}" || bad=1; done
   exit $bad
@@ -444,7 +470,7 @@ not_healthy() {
 }
 
 do_start() {
-  local s min max where j row why i left last="" arn full
+  local s min max where j row why i left last="" arn full healthy p live=() marked=1
   may_start
   the_services_exist
   : >"$GKOI_WORK/plan"
@@ -461,7 +487,7 @@ do_start() {
   : >"$GKOI_WORK/errors"
   for ((i = 0; i < ${GKOI_POLL_MAX:-120}; i++)); do
     sleep "$GKOI_POLL_SECONDS"
-    left="" full=()
+    left="" full=() healthy=()
     if j="$(describe "$REGION" "${SERVICES[@]}")"; then
       while read -r s min max; do
         row="$(jq -c --arg s "$s" '.services[] | select(.serviceName == $s)' <<<"$j")"
@@ -476,13 +502,29 @@ do_start() {
       wait
       for s in "${full[@]}"; do
         why="$(not_healthy "${s% *}" "${s#* }" "$(cat "$GKOI_WORK/row.${s% *}")")"
-        [ -z "$why" ] || left="$left${left:+; }${s% *}: $why"
+        if [ -z "$why" ]; then healthy+=("${s% *}"); else left="$left${left:+; }${s% *}: $why"; fi
       done
     else left="cannot read the services"; fi
     [ -n "$left" ] || break
     [ "$left" = "$last" ] || { say "waiting ($(date -u +%H:%M:%S)Z): $left"; last="$left"; }
     [[ "$left" != *"rollout FAILED"* ]] || break
   done
+  # The products of which every service of this call is healthy now: they are live on this side.
+  for p in cms engine fm stats; do
+    why=none
+    for s in "${SERVICES[@]}"; do
+      [ "$(product_of "$s")" = "$p" ] || continue
+      if [[ " ${healthy[*]} " == *" $s "* ]]; then why=all; else why=none; break; fi
+    done
+    [ $why = none ] || live+=("$p")
+  done
+  if [ ${#live[@]} != 0 ]; then mark_started "$([ "$SIDE" = use1 ] && echo set || echo clear)" "${live[@]}" || marked=0; fi
+  if [ $marked = 0 ]; then
+    p="$(printf ' started.%s' "${live[@]}")"
+    if [ "$SIDE" = use1 ]; then why="NOT set:$p. Without it a plan can put the live services back to 0 (and without started.engine no media box rolls)"
+    else why="NOT cleared:$p. While it stands the next S0 is refused (va-compute, va-stats)"; fi
+    say "!!!! MARKER $why. Run exactly this again: tools/gkoi-home-services start --home $SIDE$([ "$BACK" = 0 ] || echo " --back") ${SERVICES[*]}" >&2
+  fi
   why="$(limits_read_back)"
   [ -z "$why" ] || left="$left${left:+; }$why"
   rows "$SIDE" "${SERVICES[@]}" || true
@@ -491,6 +533,7 @@ do_start() {
     [ ! -s "$GKOI_WORK/errors" ] || tail -n 5 "$GKOI_WORK/errors" >&2
     die "NOT HEALTHY: $left. The services stay STARTED: stop them, or look again with status"
   fi
+  [ $marked = 1 ] || die "started and healthy: ${SERVICES[*]}, but a marker was not written: run the command printed above (!!!! MARKER) before any apply"
   say "OK: started and healthy: ${SERVICES[*]}"
 }
 

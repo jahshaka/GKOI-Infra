@@ -226,6 +226,10 @@ run "va_stats" {
     target = data.terraform_remote_state.stats
     values = { outputs = { origin_lock = "lock0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab" } }
   }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\"}" }
+  }
 
   assert {
     condition     = output.services.statd.running && output.services["stats-app"].running

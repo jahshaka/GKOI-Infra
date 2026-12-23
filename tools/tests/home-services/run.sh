@@ -45,7 +45,7 @@ step() { # <expected rc> <expected text> <args…>; a stop also gets what YES ho
   else bad "$* -> rc $rc (want $want), want text '$text'"; printf '     %s\n' "$OUT"; fi
 }
 changes() { grep -E 'register-scalable-target|update-service' "$W/calls.log"; }
-nothing() { if changes >/dev/null; then bad "something was changed: $(changes)"; else ok "nothing changed"; fi; }
+nothing() { if changes >/dev/null || grep -q put-parameter "$W/calls.log"; then bad "something was changed: $(grep -E 'register-scalable-target|update-service|put-parameter' "$W/calls.log")"; else ok "nothing changed"; fi; }
 refused() { step 1 "$1" "${@:2}"; nothing; }
 of() { jq -r --arg r "$1" --arg s "$2" '.regions[$r][$s] | "\(.desired) \(.running) \(.limits | join("/"))"' "$W/world.json"; }
 
@@ -133,11 +133,11 @@ exec 8>&-
 step 0 "OK: started" start --home use1 cms
 lock_during() { jq -r '.lock_seen | to_entries | map("\(.key)=\(.value)") | sort | join(" ")' "$W/world.json"; }
 eq "held from the markers to the last change, not while waiting" "$(lock_during)" \
-  "application-autoscaling register-scalable-target=held ecs update-service=held elbv2 describe-target-health=free ssm get-parameter=held"
+  "application-autoscaling register-scalable-target=held ecs update-service=held elbv2 describe-target-health=free ssm get-parameter=held ssm put-parameter=held"
 
 echo "--- unknown is never fine"
 for side in usw2 use1; do
-  for m in null 'None' '[]' '"final"' '{} {}' '{"boxes":"5"}' '{"boxes":null}' '{"boxes":6}' '{"boxes":2.5}' '{"db.cms":true}' '{"efs.cms":1}'; do
+  for m in null 'None' '[]' '"final"' '{} {}' '{"boxes":"5"}' '{"boxes":null}' '{"boxes":6}' '{"boxes":2.5}' '{"db.cms":true}' '{"efs.cms":1}' '{"started.cms":true}'; do
     world "$side" "$m" down down; refused "the markers cannot be read" start --home "$side" cms
   done
   world "$side" "$FINAL" down down '.fail = ["ssm get-parameter"]'; refused "the markers cannot be read" start --home "$side" cms
@@ -192,6 +192,46 @@ step 0 "OK: started and healthy: engine-api cms-worker" start --home usw2 --back
 eq "all in us-west-2" "$(changes | grep -vc -- '--region us-west-2')" 0
 world usw2 '{"db.cms":"unfenced"}' down down; step 0 "OK: started" start --home usw2 --back statd # the home commit is reverted already
 world usw2 '{}' down down; step 0 "OK: started" start --home usw2 cms
+
+echo "--- the marker started.<product>"
+started() { jq -r '.marker | fromjson | with_entries(select(.key | startswith("started."))) | keys | map(ltrimstr("started.")) | join(" ")' "$W/world.json"; }
+kept() { eq "the other keys" "$(jq -cS '.marker | fromjson | with_entries(select(.key | startswith("started.") | not))' "$W/world.json")" "$(jq -cS . <<<"$1")"; }
+puts() { grep -c put-parameter "$W/calls.log"; }
+world use1 "$S8" down down; step 0 "OK: started" start --home use1 engine-api fm-api cms-api cms stats-app statd
+eq "S8 marks all four" "$(started)" "cms engine fm stats"; kept "$S8"; eq "in one write" "$(puts)" 1
+eq "each an ISO time" "$(jq -r '.marker | fromjson | [to_entries[] | select(.key | startswith("started.")) | .value | test("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")] | all' "$W/world.json")" true
+for x in "${ALL[@]}"; do
+  case "$x" in cms*) p=cms ;; engine*) p=engine ;; fm*) p=fm ;; *) p=stats ;; esac
+  world use1 "$FINAL" down down; step 0 "started.$p=20" start --home use1 "$x"; eq "$x marks its product only" "$(started)" "$p"
+done
+FIRST="$(jq -c '.["started.fm"] = "2026-12-24T06:10:00Z"' <<<"$FINAL")"
+world use1 "$FIRST" down down; step 0 "OK: started" start --home use1 fm-worker
+eq "the first time stays, nothing is written" "$(jq -r '.marker | fromjson | .["started.fm"]' "$W/world.json") $(puts)" "2026-12-24T06:10:00Z 0"
+world use1 "$FINAL" down down; step 0 "DRY RUN" start --home use1 --dry-run cms; nothing
+world use1 "$FINAL" down down '.unhealthy = ["cms"]'; step 1 "NOT HEALTHY" start --home use1 cms cms-api fm-api
+eq "a call that is not healthy marks the products that are" "$(started)" fm
+world use1 "$FINAL" down down '.fail = ["ecs update-service"]'; step 1 "FAILED: aws ecs update-service" start --home use1 cms; eq "a start that failed marks nothing" "$(started)" ""
+world use1 "$FINAL" down down '.fail = ["ssm put-parameter"]'; step 1 "MARKER NOT set: started.cms. Without it a plan can put the live services back to 0 (and without started.engine no media box rolls). Run exactly this again: tools/gkoi-home-services start --home use1 cms" start --home use1 cms
+jq -c '.fail = []' "$W/world.json" >"$W/w" && mv "$W/w" "$W/world.json"
+step 0 "started.cms=20" start --home use1 cms # the same start again
+BACKM='{"db.cms":"unfenced","db.engine":"unfenced","efs.cms":"final","boxes":0}'
+BACKS="$(jq -c '.["started.cms"] = "t" | .["started.engine"] = "t" | .["started.fm"] = "t"' <<<"$BACKM")"
+world use1 "$BACKS" down down; step 0 "OK: started" start --home usw2 --back engine-api cms-worker
+eq "BACK clears the products it started" "$(started)" fm; kept "$BACKM"
+world usw2 "$BACKS" down down; step 0 "OK: started" start --home usw2 fm-api # the home commit is reverted already
+eq "a plain start of the old side clears too" "$(started)" "cms engine"
+world use1 "$BACKS" down down '.unhealthy = ["cms"]'; step 1 "NOT HEALTHY" start --home usw2 --back cms; eq "not healthy: not cleared" "$(started)" "cms engine fm"
+world use1 "$BACKM" down down; step 0 "OK: started" start --home usw2 --back cms; eq "nothing to clear: no write" "$(puts)" 0
+for h in use1 usw2; do # a marker that cannot be cleared: the command to run again, and that it works
+  if [ $h = use1 ]; then S=(start --home usw2 --back cms fm-api); else S=(start --home usw2 cms fm-api); fi
+  world $h "$BACKS" down down '.fail = ["ssm put-parameter"]'; step 1 "MARKER NOT cleared: started.cms started.fm. While it stands the next S0 is refused (va-compute, va-stats). Run exactly this again: tools/gkoi-home-services ${S[*]}" "${S[@]}"
+  if grep -qF "started and healthy: cms fm-api, but a marker was not written" <<<"$OUT" && ! grep -qF "OK: started" <<<"$OUT"; then ok "healthy, no OK"; else bad "$OUT"; fi
+  jq -c '.fail = []' "$W/world.json" >"$W/w" && mv "$W/w" "$W/world.json"
+  step 0 "OK: started" "${S[@]}"; eq "the same start again clears them" "$(started)" engine
+done
+world use1 "$BACKS" down down '.fail = ["ssm put-parameter"] | .unhealthy = ["cms"]'; step 1 "MARKER NOT cleared: started.fm." start --home usw2 --back cms fm-api
+if grep -qF "NOT HEALTHY" <<<"$OUT"; then ok "both are said"; else bad "$OUT"; fi
+world use1 "$BACKS" down up; step 0 "OK: stopped" stop --home use1 "${ALL[@]}"; eq "a stop leaves the markers alone" "$(puts)" 0
 
 echo "--- stop"
 world use1 '{}' up down
@@ -254,8 +294,12 @@ world use1 '{}' up up; echo 'not json' >"$R/envs/prod2/control-home.json"; step 
 YES=(--yes --stop-live-side)
 
 echo "--- status"
-world use1 "$FINAL" down up
+world use1 "$FIRST" down up
 step 0 "home = use1" status --home both; nothing
+if grep -q "started markers: started.fm=2026-12-24T06:10:00Z$" <<<"$OUT"; then ok "status prints started.*"; else bad "no started.fm in: $OUT"; fi
+world use1 "$S8" down up; step 0 "started markers: none" status --home use1 cms
+world use1 null down up; step 1 "started markers: UNKNOWN" status --home use1 cms
+world use1 "$FIRST" down up; step 0 "home = use1" status --home both
 for l in "usw2 cms: desired 0, running 0, pending 0, stopping 0, limits 0/0, task definition gkoi-prod2-cms:3" "use1 statd: desired 1, running 1, pending 0, stopping 0, limits 1/1" \
   "would run server sha256:cdcd" "runs server sha256:abab" "db.cms=final" "boxes=5"; do
   if grep -qF "$l" <<<"$OUT"; then ok "$l"; else bad "no '$l' in: $OUT"; fi

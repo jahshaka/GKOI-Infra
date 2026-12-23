@@ -19,6 +19,10 @@ mock_provider "aws" {
   mock_data "aws_subnet" {
     defaults = { cidr_block = "10.60.0.0/20" }
   }
+  # The markers of the move as va-move makes them: none yet. A run that starts something overrides this.
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{}" }
+  }
   mock_data "aws_ec2_managed_prefix_list" {
     defaults = { id = "pl-s3use1" }
   }
@@ -314,6 +318,10 @@ run "hold_is_per_service" {
     control_idle_boot = ["stats-app"]
     control_hold      = ["stats-app"]
   }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\"}" }
+  }
   assert {
     condition     = jsonencode(output.control.capacity) == jsonencode({ statd = 1, stats-app = 0 })
     error_message = "a held name is at 0 whatever idle_boot says, the other runs: ${jsonencode(output.control)}"
@@ -325,6 +333,10 @@ run "nothing_held_runs_both" {
   variables {
     control_home = "use1"
     control_hold = []
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\",\"boxes\":5,\"started.stats\":\"2026-12-24T06:10:00Z\"}" }
   }
   assert {
     condition     = jsonencode(output.control.capacity) == jsonencode({ statd = 1, stats-app = 1 }) && output.services.statd.running && output.services["stats-app"].running
@@ -338,6 +350,10 @@ run "app_parked_holds_the_app_only" {
     control_home = "use1"
     control_hold = []
     app_parked   = true
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\"}" }
   }
   assert {
     condition     = jsonencode(output.control.capacity) == jsonencode({ statd = 1, stats-app = 0 })
@@ -367,6 +383,11 @@ run "committed_switch" {
     control_idle_boot = null
     control_hold      = null
   }
+  # It must pass at every step the file will be committed at: a full hold (S0, nothing started) and an empty one (S15).
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\"}" }
+  }
   assert {
     condition     = jsonencode([output.control.home, output.control.idle_boot, output.control.hold]) == jsonencode([for k in ["home", "idle_boot", "hold"] : jsondecode(file("${path.module}/../control-home.json"))[k]])
     error_message = "without the variables the stack follows envs/prod2/control-home.json"
@@ -386,6 +407,143 @@ run "misspelt_service_refused" {
   variables {
     control_home = "use1"
     control_hold = ["stats_app", "statd"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\"}" }
+  }
+  expect_failures = [output.control]
+}
+
+# --- the markers of the move ------------------------------------------------------------------------------------------
+# Each refusal below lacks ONE marker (or has one too many) and is otherwise a plan that passes.
+
+run "usw2_does_not_read_the_markers" {
+  command = plan
+  variables {
+    control_idle_boot = ["stats-app"]
+  }
+  assert {
+    condition     = length(data.aws_ssm_parameter.move_state) == 0
+    error_message = "before the switch no plan needs the parameter"
+  }
+}
+
+run "the_app_needs_the_database_only" {
+  command = plan
+  variables {
+    control_home = "use1"
+    control_hold = ["statd"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"started.cms\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  assert {
+    condition     = jsonencode(output.control.capacity) == jsonencode({ statd = 0, stats-app = 1 })
+    error_message = "stats-app mounts no copied disk, and another product's start is not this stack's: ${jsonencode(output.control)}"
+  }
+}
+
+run "the_app_without_the_final_database_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+    control_hold = ["statd"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"ready\",\"efs.stats\":\"final\"}" }
+  }
+  expect_failures = [output.control]
+}
+
+run "statd_without_the_final_database_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+    control_hold = ["stats-app"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"efs.stats\":\"final\"}" }
+  }
+  expect_failures = [output.control]
+}
+
+run "statd_without_the_final_disk_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+    control_hold = ["stats-app"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"copied\",\"efs.stats.at\":\"final\"}" }
+  }
+  expect_failures = [output.control]
+}
+
+run "markers_that_are_not_json_are_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "db.stats final" }
+  }
+  expect_failures = [output.control]
+}
+
+run "markers_that_are_not_an_object_are_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "[\"final\"]" }
+  }
+  expect_failures = [output.control]
+}
+
+# S8 on: the services run, started by the tool, and the file still holds them until S15.
+run "holding_the_live_stats_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\",\"started.stats\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  expect_failures = [output.control]
+}
+
+run "holding_one_of_the_two_live_stats_services_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+    control_hold = ["statd"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\",\"started.stats\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  expect_failures = [output.control]
+}
+
+run "parking_the_live_stats_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+    control_hold = []
+    parked       = true
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.stats\":\"final\",\"efs.stats\":\"final\",\"started.stats\":\"2026-12-24T06:10:00Z\"}" }
   }
   expect_failures = [output.control]
 }

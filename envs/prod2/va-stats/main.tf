@@ -12,6 +12,18 @@
 #
 # network.tf = the security groups; alb.tf = the target groups, the listener rules 500–509 and the internal :8860
 # listener; iam.tf = the roles; services.tf = the two services and WHEN they run (envs/prod2/control-home.json).
+#
+# DURING THE SWITCH: tools/gkoi-home-services starts the services (S8) while `hold` still names them, so an apply would put
+# them back to 0. From that start on (marker started.stats) the plan refuses it, and it never starts a service whose
+# database or disk is not final here.
+
+# The markers of the move (JSON; written by the tools/gkoi-move-* tools and gkoi-home-services), as va-compute reads them:
+# only at home = use1; missing or unreadable = the plan stops. DELETE this block, the move_* locals and their two
+# preconditions (outputs.tf) BEFORE va-move is destroyed: it takes the parameter with it.
+data "aws_ssm_parameter" "move_state" {
+  count = local.is_home ? 1 : 0
+  name  = "/gkoi/prod2/move/state"
+}
 
 data "terraform_remote_state" "network" {
   backend = "s3"

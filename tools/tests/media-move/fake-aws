@@ -47,6 +47,20 @@ case "$1 $2" in
       1) echo '{"Status":"InProgress","ResponseCode":-1}' ;;
       *) cat "$FAKE/$region.$id" ;;
     esac ;;
+  "ecs describe-services"|"elbv2 describe-target-health") # us-east-1: the NEW engine-api
+    #   $FAKE/new.json {counts: [desired, running], groups: {name: [target states]}}; new.fail = the operation that fails
+    if [ "$region" = us-east-1 ]; then
+      if [ "$(cat "$FAKE/new.fail" 2>/dev/null)" = "$2" ]; then echo "An error occurred (AccessDeniedException) $2" >&2; exit 254; fi
+      if [ "$2" = describe-services ]; then
+        [ "$(opt --cluster) $(opt --services)" = "gkoi-prod2 engine-api" ] || exit 252
+        jq '{services: (if .counts then [{serviceName: "engine-api", status: "ACTIVE", desiredCount: .counts[0], runningCount: .counts[1],
+          loadBalancers: [.groups | keys[] | {targetGroupArn: "arn:aws:elasticloadbalancing:us-east-1:127214190346:targetgroup/\(.)/abc"}]}] else [] end)}' "$FAKE/new.json"
+      else
+        g="$(opt --target-group-arn)"; g="${g#*targetgroup/}"
+        jq --arg g "${g%/*}" '.groups[$g] | if type == "array" then {TargetHealthDescriptions: map({TargetHealth: {State: .}})} else {} end' "$FAKE/new.json"
+      fi
+      exit 0
+    fi ;;&
   "ecs "*) # the OLD engine-api: $FAKE/ecs.json {counts: [desired, running, pending], tasks: {id: lastStatus}, lost: [id]}
     [ "$region $(opt --cluster)" = "us-west-2 gkoi-prod2" ] || exit 252
     if [ "$(cat "$FAKE/ecs.fail" 2>/dev/null)" = "$2" ]; then echo "An error occurred (AccessDeniedException) $2" >&2; exit 254; fi

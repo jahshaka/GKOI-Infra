@@ -19,6 +19,22 @@ locals {
     stats-app = local.wanted["stats-app"] && !var.parked && !var.app_parked ? 1 : 0
   }
 
+  # The markers of the move: what must be true before a service may run at home = use1 (the rules of
+  # `tools/gkoi-home-services start`). null = not one flat JSON object.
+  move_state = local.is_home ? try({ for k in keys(jsondecode(data.aws_ssm_parameter.move_state[0].insecure_value)) : k => tostring(jsondecode(data.aws_ssm_parameter.move_state[0].insecure_value)[k]) }, null) : {}
+  move_needs = {
+    statd     = { "db.stats" = "final", "efs.stats" = "final" }
+    stats-app = { "db.stats" = "final" }
+  }
+  move_problems = !local.is_home ? [] : local.move_state == null ? ["the parameter is not one flat JSON object"] : flatten([
+    for n in ["statd", "stats-app"] : [
+      for k, want in local.move_needs[n] : "${n} needs ${k} = ${want}, it is ${coalesce(lookup(local.move_state, k, null), "not set")}" if lookup(local.move_state, k, null) != want
+    ] if local.capacity[n] > 0
+  ])
+  # started.stats = when gkoi-home-services first had one of the two healthy here: from then on neither goes to 0 by a plan.
+  move_started  = try(local.move_state["started.stats"], null)
+  move_reparked = local.move_started == null ? [] : [for n in ["statd", "stats-app"] : n if local.capacity[n] == 0]
+
   awslogs = { for n, g in aws_cloudwatch_log_group.stats : n => {
     logDriver = "awslogs"
     options = {

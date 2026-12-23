@@ -25,6 +25,8 @@ env:
 phases:
   install:
     commands:
+      # tools/tf-run.sh asks ECS about the old services with the AWS CLI: a runner without it must fail here, not there.
+      - aws --version
       - curl -fsSL -o /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip"
       - echo "${TF_SHA256}  /tmp/terraform.zip" | sha256sum -c -
       - unzip -o -q /tmp/terraform.zip -d /usr/local/bin terraform

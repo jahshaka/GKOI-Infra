@@ -530,6 +530,107 @@ run "holding_the_live_side_after_the_first_box_is_refused" {
   expect_failures = [terraform_data.preflight]
 }
 
+# S8 to S10: no box has rolled yet, the services run, and the file still holds them.
+run "holding_the_started_engine_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.engine\":\"final\",\"started.engine\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+run "holding_the_started_site_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.cms\":\"final\",\"efs.cms\":\"final\",\"started.cms\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+run "holding_one_service_of_the_started_file_server_is_refused" {
+  command = plan
+  variables {
+    control_home = "use1"
+    hold         = ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.fm\":\"final\",\"started.fm\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+# S8 / S9: the engine is healthy, the site is not (a bad environment value). The repair is an apply that holds the workers.
+run "holding_only_the_workers_beside_a_started_engine_is_allowed" {
+  command = plan
+  variables {
+    control_home = "use1"
+    hold         = ["cms-worker", "engine-worker", "fm-worker"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":0,\"started.engine\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  assert {
+    condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "engine-api", "fm-api"])
+    error_message = "the four API-type services run, the three workers are held"
+  }
+}
+
+run "parking_a_service_of_a_started_product_is_refused" {
+  command = plan
+  variables {
+    control_home    = "use1"
+    hold            = []
+    parked_services = ["fm-api"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5,\"started.fm\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  expect_failures = [terraform_data.preflight]
+}
+
+run "use1_a_started_product_does_not_stop_the_held_others" {
+  command = plan
+  variables {
+    control_home = "use1"
+    hold         = ["engine-api", "engine-worker", "fm-api", "fm-worker", "stats-app", "statd"]
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.cms\":\"final\",\"efs.cms\":\"final\",\"started.cms\":\"2026-12-24T06:10:00Z\",\"started.stats\":\"2026-12-24T06:10:00Z\"}" }
+  }
+  assert {
+    condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "cms-worker"]) && length(local.move_reparked) == 0
+    error_message = "the site runs, the others are held and not started; the stats are va-stats' business"
+  }
+}
+
+run "use1_all_started_with_an_empty_hold" {
+  command = plan
+  variables {
+    control_home = "use1"
+    hold         = []
+  }
+  override_data {
+    target = data.aws_ssm_parameter.move_state
+    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5,\"started.cms\":\"t\",\"started.engine\":\"t\",\"started.fm\":\"t\",\"started.stats\":\"t\"}" }
+  }
+  assert {
+    condition     = length(output.rehearsal.running) == 7
+    error_message = "S15: the seven services run"
+  }
+}
+
 # ---------- both ----------
 
 run "server_role_of_each_site_service" {
