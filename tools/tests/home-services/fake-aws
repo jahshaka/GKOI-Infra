@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""A stand-in for gkoi-aws: the ssm / ecs / application-autoscaling / elbv2 calls of tools/gkoi-home-services, with ECS
+that takes its time. State in $FAKE_DIR/world.json (made by run.sh):
+  mute       services DescribeServices says nothing about;  halflist  a region where DescribeTasks leaves one task out
+  marker     the SSM parameter's text; null = not readable
+  fail       calls that fail: "<service> <operation>" or "<service> <operation> <region>"
+  regions    region → service → {desired, running, limits: [min, max], tasks: {id: {last, exit, left}}}
+             left = how many DescribeTasks reads a task still drains after its service counts 0
+  exit       service → the exit code its task will end with (default 0; "none" = no code)
+  unhealthy  services whose targets never get healthy;  sick  services whose tasks are never HEALTHY
+  stuck      services whose tasks never end;  rollback  services whose rollout FAILS;  forgets  limits that do not stick
+  oneoff     region → task id → [family, last status]: tasks no service owns
+Calls run one after another (a lock), as many as come at once. $FAKE_DIR/calls.log: one line per call. No network."""
+import fcntl, json, os, sys
+
+D = os.environ["FAKE_DIR"]
+A = sys.argv[1:]
+op = " ".join(A[:2])
+NOCHECK = {"fm-worker"}
+NO_LB = {"cms-worker", "engine-worker", "fm-worker"}
+
+
+def opt(name):
+    return A[A.index(name) + 1] if name in A else None
+
+
+def opts(name):
+    out = []
+    for a in A[A.index(name) + 1:]:
+        if a.startswith("--"):
+            break
+        out.append(a)
+    return out
+
+
+guard = open(f"{D}/lock", "w")
+fcntl.flock(guard, fcntl.LOCK_EX)
+with open(f"{D}/calls.log", "a") as f:
+    f.write(" ".join(A) + "\n")
+with open(f"{D}/world.json") as f:
+    W = json.load(f)
+region = opt("--region")
+if region not in ("us-east-1", "us-west-2"):
+    sys.exit(f"fake-aws: region {region}")
+if op in W["fail"] or f"{op} {region}" in W["fail"]:
+    sys.stderr.write("An error occurred (AccessDeniedException)\n")
+    sys.exit(254)
+here = W["regions"][region]
+if op in ("ssm get-parameter", "application-autoscaling register-scalable-target", "ecs update-service", "elbv2 describe-target-health"):
+    with open(os.environ["GKOI_MOVE_LOCK"], "a") as m: # does the caller hold the marker lock?
+        try:
+            fcntl.flock(m, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            W.setdefault("lock_seen", {})[op] = "free"
+        except BlockingIOError:
+            W.setdefault("lock_seen", {})[op] = "held"
+
+
+def arn(kind, name):
+    return f"arn:aws:ecs:{region}:127214190346:{kind}/gkoi-prod2/{name}"
+
+
+def td(s):
+    return f"arn:aws:ecs:{region}:127214190346:task-definition/gkoi-prod2-{s}:3"
+
+
+def settle(name, s):
+    """One step of ECS: the running tasks follow the desired count."""
+    live = [t for t in s["tasks"].values() if t["last"] == "RUNNING" and not t.get("stopping")]
+    if len(live) > s["desired"]:
+        for t in live[s["desired"]:]:
+            t["stopping"] = True
+            s["running"] -= 1
+    elif len(live) < s["desired"]:
+        n = f"{name}-t{len(s['tasks']) + 1}"
+        s["tasks"][n] = {"last": "RUNNING", "exit": None, "left": W.get("drain", 1)}
+        s["running"] += 1
+
+
+answer = None
+if op == "ssm get-parameter":
+    assert region == "us-east-1" and opt("--name") == "/gkoi/prod2/move/state"
+    if W["marker"] is None:
+        sys.stderr.write("An error occurred (ParameterNotFound)\n")
+        sys.exit(254)
+    print(W["marker"])
+elif op == "ecs describe-services":
+    answer = {"services": [], "failures": []}
+    names = opts("--services")
+    assert opt("--cluster") == "gkoi-prod2" and 1 <= len(names) <= 10
+    for n in names:
+        if n in W["mute"]:
+            continue
+        if n not in here:
+            answer["failures"].append({"arn": arn("service", n), "reason": "MISSING"})
+            continue
+        s = here[n]
+        settle(n, s)
+        answer["services"].append({
+            "serviceName": n, "status": "ACTIVE", "desiredCount": s["desired"], "runningCount": s["running"], "pendingCount": 0,
+            "taskDefinition": td(n),
+            "deployments": [{"status": "PRIMARY", "rolloutState": "FAILED" if n in W["rollback"] else "COMPLETED"}],
+            "loadBalancers": [] if n in NO_LB else [{"targetGroupArn": f"arn:aws:elasticloadbalancing:{region}:127214190346:targetgroup/gkoi-p2-{n}/abc"}],
+            "events": [{"createdAt": "2026-12-23T05:00:00+00:00", "message": f"(service {n}) an event"}],
+        })
+elif op == "ecs list-tasks":
+    only = opt("--service-name")
+    if only is not None and only not in here: # as AWS does: ServiceNotFoundException
+        sys.stderr.write("An error occurred (ServiceNotFoundException)\n")
+        sys.exit(254)
+    want = opt("--desired-status")
+    answer = {"taskArns": [arn("task", i) for n, s in here.items() if only in (None, n) for i, t in s["tasks"].items()
+                           if (want == "RUNNING") == (t["last"] == "RUNNING" and not t.get("stopping"))]}
+    if only is None:
+        answer["taskArns"] += [arn("task", i) for i, t in W["oneoff"].get(region, {}).items() if (want == "RUNNING") == (t[1] in ("RUNNING", "PENDING"))]
+elif op == "ecs describe-tasks":
+    answer = {"tasks": [], "failures": []}
+    assert 1 <= len(opts("--tasks")) <= 100
+    for a in opts("--tasks"):
+        i = a.split("/")[-1]
+        if region in W["halflist"] and not answer["failures"]:
+            answer["failures"].append({"arn": a, "reason": "MISSING"})
+            continue
+        if i in W["oneoff"].get(region, {}):
+            family, last = W["oneoff"][region][i]
+            answer["tasks"].append({"taskArn": a, "taskDefinitionArn": f"arn:aws:ecs:{region}:127214190346:task-definition/{family}:7",
+                                    "group": f"family:{family}", "lastStatus": last,
+                                    "desiredStatus": "RUNNING" if last in ("RUNNING", "PENDING") else "STOPPED", "containers": []})
+            continue
+        n =i.rsplit("-t", 1)[0]
+        t = here.get(n, {"tasks": {}})["tasks"].get(i)
+        if t is None:
+            answer["failures"].append({"arn": a, "reason": "MISSING"})
+            continue
+        if t.get("stopping") and t["last"] == "RUNNING" and n not in W["stuck"]:
+            if t["left"] == 0:
+                t["last"] = "STOPPED"
+                code = W["exit"].get(n, 0)
+                t["exit"] = None if code == "none" else code
+            else:
+                t["left"] -= 1
+        c = {"name": "server", "lastStatus": t["last"], "imageDigest": "sha256:" + "ab" * 32}
+        if t["exit"] is not None:
+            c["exitCode"] = t["exit"]
+        answer["tasks"].append({"taskArn": a, "taskDefinitionArn": td(n), "containers": [c], "group": f"service:{n}",
+                                "lastStatus": "STOPPING" if t.get("stopping") and t["last"] == "RUNNING" else t["last"],
+                                "desiredStatus": "STOPPED" if t.get("stopping") or t["last"] == "STOPPED" else "RUNNING",
+                                **({"stoppedAt": t.get("at", "2026-12-23T05:05:00.123000+00:00")} if t["last"] == "STOPPED" else {}),
+                                "healthStatus": "UNKNOWN" if n in NOCHECK else "UNHEALTHY" if n in W["sick"] else "HEALTHY",
+                                "stoppedReason": "Scaling activity initiated by (deployment ecs-svc/1)"})
+elif op == "ecs describe-task-definition":
+    n = opt("--task-definition").split("gkoi-prod2-")[1].split(":")[0]
+    c = {"name": "server", "image": f"127214190346.dkr.ecr.{region}.amazonaws.com/gkoi/x@sha256:" + "cd" * 32}
+    if n not in NOCHECK:
+        c["healthCheck"] = {"command": ["CMD", "true"]}
+    answer = {"taskDefinition": {"containerDefinitions": [c]}}
+elif op == "ecs update-service":
+    assert opt("--cluster") == "gkoi-prod2"
+    here[opt("--service")]["desired"] = int(opt("--desired-count"))
+    answer = {}
+elif op == "application-autoscaling describe-scalable-targets":
+    ids = [i.split("/")[-1] for i in opts("--resource-ids")]
+    answer = {"ScalableTargets": [{"ResourceId": f"service/gkoi-prod2/{n}", "MinCapacity": here[n]["limits"][0], "MaxCapacity": here[n]["limits"][1]}
+                                  for n in ids if n in here and here[n]["limits"]]}
+elif op == "application-autoscaling register-scalable-target":
+    assert opt("--scalable-dimension") == "ecs:service:DesiredCount" and opt("--service-namespace") == "ecs"
+    n = opt("--resource-id").removeprefix("service/gkoi-prod2/")
+    if n not in W["forgets"]:
+        here[n]["limits"] = [int(opt("--min-capacity")), int(opt("--max-capacity"))]
+    answer = {}
+elif op == "elbv2 describe-target-health":
+    n = opt("--target-group-arn").split("gkoi-p2-")[1].split("/")[0]
+    answer = {"TargetHealthDescriptions": [{"TargetHealth": {"State": "unhealthy" if n in W["unhealthy"] else "healthy"}}] * here[n]["running"]}
+else:
+    sys.exit(f"fake-aws: unexpected call: {A}")
+if answer is not None:
+    print(json.dumps(answer))
+with open(f"{D}/world.json", "w") as f:
+    json.dump(W, f)

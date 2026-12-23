@@ -1,0 +1,497 @@
+#!/usr/bin/env bash
+# gkoi-home-services: stop, start or show the nine control-plane services of PROD, by direct calls
+# (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B13; runbook S5, S8, S12 and BACK).
+#
+#   gkoi-home-services stop   --home usw2|use1 --yes <service…>    limits 0/0, then desired 0, then wait until every task ended
+#   gkoi-home-services start  --home usw2|use1 <service…>          normal limits, desired count, then wait until healthy
+#   gkoi-home-services start  --home usw2 --back <service…>        the old side again, although home = use1 (BACK, step 2)
+#   gkoi-home-services status --home usw2|use1|both [<service…>]   counts, limits, task definition, image digests (default: all
+#                                                                  nine), and the cluster's one-off tasks (a copy refuses beside one)
+#
+#   <service>  cms cms-api cms-worker engine-api engine-worker fm-api fm-worker stats-app statd   (cluster gkoi-prod2)
+#   --stop-live-side   (stop) needed besides --yes on a product's LIVE side: S5 and BACK step 1 use --yes --stop-live-side
+#   --dry-run  (stop, start) make every check, print the changing calls, change nothing (stop: without --yes)
+#
+# usw2 = us-west-2, use1 = us-east-1. One call works on all its services side by side: at S5 give the workers first, on
+# their own. Idle boots before the switch go through Terraform (control-home.json "idle_boot"), never through this tool.
+#
+# THE LIVE SIDE is decided per product by the markers, not by control-home.json (which says use1 from S0 on, while us-west-2
+# serves until S5): us-west-2 while the product's db.<product> is not final, us-east-1 once it is (stats-app and statd:
+# db.stats). Markers that cannot be read: BOTH sides count as live.
+#
+# A START IS REFUSED (nothing is changed for any service of the call) when
+#   - control-home.json has no usable "home", or the markers (SSM /gkoi/prod2/move/state, us-east-1) cannot be read or are
+#     not what the move tools write: unknown is never "fine"; or another move tool holds the markers' lock
+#     (~/.cache/gkoi/move-state.lock; a start holds it from its look at the markers until its last changing call)
+#   - the OTHER side is not off. Off = every service of the same product: wanted, running and pending 0, limits 0/0, and no
+#     task that has not STOPPED (a task still draining counts 0 but still writes). A service that does not exist is off. An
+#     answer that fails or is incomplete = refused
+#   - in usw2: a marker db.* is final (its database is fenced; --back does not change that: `gkoi-move-db unfence` first);
+#     a media box is on the new side (boxes > 0); home = use1, unless --back; besides the product's services, any worker in
+#     us-east-1 is not off, or with --back any of the nine
+#   - in use1: home is not use1; the product's db.<product> is not final; for cms, cms-api and cms-worker efs.cms, for statd
+#     efs.stats is not final; for engine-worker boxes is not 5
+# The home is read from the file: the variable GKOI_HOME_REGION, which the other tools accept, does not count here.
+#
+# The normal limits come from the committed code of the stack that owns the service (printed with each start): <edge-alb>
+# variables.tf "services" (cms, cms-api, engine-api, fm-api), <compute> variables.tf "worker_capacity" (engine-worker,
+# fm-worker), site-roles.json "worker" (cms-worker), <stats> statd_desired_count and services.tf capacity (stats-app).
+#
+# Healthy = running = desired, one deployment, rolled out; every target group of the service has that many healthy targets;
+# every task whose definition has a health check is HEALTHY (fm-worker has none: it must be seen running three times).
+# Exit: 0 = done; 1 = refused, a failed call, or not there in time (it says what was changed); 2 = usage;
+#       3 = stopped, but a WORKER did not end cleanly DURING this call (any exit code but 0, or none): read its log first.
+#       Tasks that had ended before this call are printed as "earlier" and do not count.
+# Why only 0 is clean: all three workers catch SIGTERM, drain and call process.exit(0); ECS starts them under an init process
+# that hands their code on. 1 = cms-worker's drain did not finish in its 8 s, or an error; 137 = killed after stopTimeout
+# (cms-worker 30 s, the others 60 s); 143 = SIGTERM came before the handler was there (still booting): nothing was drained.
+# Needs, in both regions: ecs:DescribeServices, UpdateService, ListTasks, DescribeTasks, DescribeTaskDefinition;
+# application-autoscaling:DescribeScalableTargets, RegisterScalableTarget; elasticloadbalancing:DescribeTargetHealth; and
+# ssm:GetParameter on the markers.
+set -euo pipefail
+GKOI_POLL_SECONDS="${GKOI_POLL_SECONDS:-5}" # these waits are dark time
+# shellcheck disable=SC2034 # read by say/die in lib/gkoi-tools.sh
+GKOI_TOOL=gkoi-home-services
+# shellcheck source=lib/gkoi-tools.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+CLUSTER=gkoi-prod2
+NINE=(cms cms-api cms-worker engine-api engine-worker fm-api fm-worker stats-app statd)
+P="$GKOI_INFRA/envs/prod2"
+STATE_REGION=us-east-1 STATE_PARAM=/gkoi/prod2/move/state
+LOCK="${GKOI_MOVE_LOCK:-$HOME/.cache/gkoi/move-state.lock}"
+
+region_of() { case "$1" in usw2) echo us-west-2 ;; use1) echo us-east-1 ;; *) return 1 ;; esac; }
+is_worker() { case "$1" in cms-worker|engine-worker|fm-worker) return 0 ;; *) return 1 ;; esac; }
+product_of() { case "$1" in cms*) echo cms ;; engine-*) echo engine ;; fm-*) echo fm ;; *) echo stats ;; esac; }
+home_now() { # control-home.json "home", or nothing
+  jq -er '.home | select(. == "usw2" or . == "use1")' "$P/control-home.json" 2>/dev/null
+}
+
+# --- arguments -----------------------------------------------------------------------------------------------------
+[ $# -ge 1 ] || usage
+CMD="$1"; shift
+case "$CMD" in stop|start|status) ;; *) usage ;; esac
+SIDE="" BACK=0 DRY=0 YES=0 LIVE=0 SERVICES=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --home) [ -n "${2:-}" ] || usage; [ -z "$SIDE" ] || die "--home given twice"; SIDE="$2"; shift 2 ;;
+    --back) BACK=1; shift ;;
+    --dry-run) DRY=1; shift ;;
+    --yes) YES=1; shift ;;
+    --stop-live-side) LIVE=1; shift ;;
+    -*) die "unknown argument $1" ;;
+    *)
+      [[ " ${NINE[*]} " == *" $1 "* && "$1" != *" "* ]] || die "unknown service '$1' (${NINE[*]})"
+      [[ " ${SERVICES[*]} " == *" $1 "* ]] || SERVICES+=("$1")
+      shift ;;
+  esac
+done
+case "$CMD:$SIDE" in
+  status:both|*:usw2|*:use1) ;;
+  *:) die "--home is required (usw2 | use1$([ "$CMD" != status ] || echo ' | both'))" ;;
+  *) die "--home $SIDE: not a side $CMD knows" ;;
+esac
+[ "$BACK" = 0 ] || [ "$CMD:$SIDE" = start:usw2 ] || die "--back belongs to: start --home usw2"
+[ "$YES$LIVE" = 00 ] || [ "$CMD" = stop ] || die "--yes and --stop-live-side belong to stop"
+[ "$CMD:$DRY" != status:1 ] || die "status changes nothing: no --dry-run"
+if [ ${#SERVICES[@]} = 0 ]; then
+  [ "$CMD" = status ] || die "name the services to $CMD (${NINE[*]})"
+  SERVICES=("${NINE[@]}")
+fi
+[ "$CMD$YES$DRY" != stop00 ] || die "stop REFUSED, nothing was changed: it stops ${SERVICES[*]} in $SIDE: add --yes"
+
+GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/gkoi-home-services.XXXXXX")"
+trap 'rm -rf "$GKOI_WORK"; say "elapsed: $SECONDS s"' EXIT
+
+# --- reads ---------------------------------------------------------------------------------------------------------
+# Every AWS call costs a start of the CLI: one call asks for as many things as AWS takes, and calls that do not depend on
+# each other run side by side (fetch … &, then wait).
+fetch() { # <file> <aws arguments…>: the file exists only when the call has succeeded
+  local f="$GKOI_WORK/$1"; shift
+  rm -f "$f"
+  if awsc "$@" --output json >"$f.part" 2>"$f.err"; then mv "$f.part" "$f"; else tail -n 2 "$f.err" >>"$GKOI_WORK/errors"; return 1; fi
+}
+describe() { # <region> <service…> → the DescribeServices answer
+  local r="$1"; shift
+  awsc ecs describe-services --region "$r" --cluster "$CLUSTER" --services "$@" --output json
+}
+limits_now() { # <region> <service…> → {service: "min/max"}
+  local r="$1"; shift
+  awsc application-autoscaling describe-scalable-targets --region "$r" --service-namespace ecs \
+    --scalable-dimension ecs:service:DesiredCount --resource-ids "${@/#/service/$CLUSTER/}" --output json \
+    | jq -ce '.ScalableTargets | map({(.ResourceId | split("/") | last): "\(.MinCapacity)/\(.MaxCapacity)"}) | add // {}'
+}
+# Every task of the cluster: running, stopping, and ended within about the last hour. ECS lists a stopping task under
+# STOPPED, so both lists are read, RUNNING first (a task moves that way only). Fails unless every listed task was read.
+cluster_tasks() { # <region> → [{id, service or null, family, last, desired, raw}]
+  local s j i arns=() all='[]'
+  for s in RUNNING STOPPED; do
+    if ! j="$(awsc ecs list-tasks --region "$1" --cluster "$CLUSTER" --desired-status "$s" --output json)" \
+      || ! j="$(jq -r '.taskArns | if type == "array" then .[] else error("no list") end' <<<"$j")"; then
+      say "cannot list the tasks in $1" >&2; return 1
+    fi
+    while IFS= read -r i; do [ -z "$i" ] || [[ " ${arns[*]} " == *" $i "* ]] || arns+=("$i"); done <<<"$j"
+  done
+  for ((i = 0; i < ${#arns[@]}; i += 100)); do # one call takes 100
+    s=("${arns[@]:i:100}")
+    if ! j="$(awsc ecs describe-tasks --region "$1" --cluster "$CLUSTER" --tasks "${s[@]}" --output json)" \
+      || ! jq -e --argjson n "${#s[@]}" '(.tasks | length) == $n and (.tasks | all(.lastStatus | type == "string"))' <<<"$j" >/dev/null 2>&1; then
+      say "cannot read every task in $1 (try again)" >&2; return 1
+    fi
+    all="$(printf '%s\n' "$all" "$j" | jq -cs '.[0] + [.[1].tasks[] | (.taskDefinitionArn | split("/") | last | split(":")[0]) as $f
+      | {id: (.taskArn | split("/") | last), family: $f, last: .lastStatus, desired: .desiredStatus, raw: .,
+         service: (if (.group // "") | startswith("service:") then .group[8:] else null end)}]')" || return 1
+  done
+  echo "$all"
+}
+# A service's tasks: those it owns, and any run by hand from its task definition.
+# shellcheck disable=SC2016 # $s is jq's
+MINE='def mine($s): select(.service == $s or (.service == null and .family == "gkoi-prod2-" + $s));'
+markers() { # → the JSON object, checked to be what the move tools write; anything else is an error
+  local v
+  v="$(awsc ssm get-parameter --region "$STATE_REGION" --name "$STATE_PARAM" --query Parameter.Value --output text)" || return 1
+  jq -ces 'if length == 1 and (.[0] | type) == "object"
+      and ([.[0] | to_entries[] | select(.key | startswith("db.") or startswith("efs.")) | .value | type == "string"] | all)
+      and (.[0] | (has("boxes") | not) or (.boxes | type == "number" and . >= 0 and . <= 5 and . == floor))
+    then .[0] else error("not the markers") end' <<<"$v" 2>/dev/null
+}
+marker() { jq -r --arg k "$1" --arg d "$2" '.[$k] // $d | tostring' <<<"$MARKERS"; } # <key> <default>
+
+# Every one of the services at 0: wanted, running, pending 0, and no task that is not STOPPED. A service that is not there
+# is at 0. An answer that fails or leaves a service out is not. Leaves the answers in at_zero.services and at_zero.tasks.
+at_zero() { # <region> <service…>
+  local r="$1" busy; shift
+  rm -f "$GKOI_WORK/at_zero.services" "$GKOI_WORK/at_zero.tasks"
+  describe "$r" "$@" >"$GKOI_WORK/at_zero.services" || { say "cannot read the services in $r" >&2; return 1; }
+  jq -e --args '([.services[].serviceName] + [.failures[]? | select(.reason == "MISSING") | .arn | split("/") | last] | sort) == ($ARGS.positional | sort)
+      and ([.services[] | .desiredCount, .runningCount, .pendingCount | type == "number"] | all)' "$@" <"$GKOI_WORK/at_zero.services" >/dev/null 2>&1 \
+    || { say "$r did not answer for every service" >&2; return 1; }
+  busy="$(jq -r '[.services[] | select(.desiredCount + .runningCount + .pendingCount > 0)
+    | "\(.serviceName) (wanted \(.desiredCount), running \(.runningCount), pending \(.pendingCount))"] | join(", ")' "$GKOI_WORK/at_zero.services")" || return 1
+  [ -z "$busy" ] || { say "not at 0 in $r: $busy" >&2; return 1; }
+  cluster_tasks "$r" >"$GKOI_WORK/at_zero.tasks" || return 1
+  busy="$(jq -r --args "$MINE"' [.[] | mine($ARGS.positional[]) | select(.last != "STOPPED") | "\(.family) \(.id) is \(.last)"] | join(", ")' "$@" <"$GKOI_WORK/at_zero.tasks")" || return 1
+  [ -z "$busy" ] || { say "counts 0, but a task has not ended in $r: $busy" >&2; return 1; }
+}
+# At 0, and nothing can scale it up again.
+is_off() { # <region> <service…>
+  local r="$1" lim open; shift
+  at_zero "$r" "$@" || return 1
+  lim="$(limits_now "$r" "$@")" || { say "cannot read the limits in $r" >&2; return 1; }
+  open="$(jq -r --argjson l "$lim" '[.services[] | select(.status != "INACTIVE") | .serviceName | select($l[.] != "0/0") | "\(.) \($l[.] // "none")"] | join(", ")' \
+    "$GKOI_WORK/at_zero.services")" || return 1
+  [ -z "$open" ] || { say "at 0, but the limits in $r are not 0/0: $open" >&2; return 1; }
+}
+# --- the normal limits, from the committed code ----------------------------------------------------------------------
+normal_limits() { # <side> <service> → "<min> <max> <where it stands>"; fails when the code does not say it plainly
+  python3 -I - "$P" "$1" "$2" <<'PY'
+import json, re, sys
+root, side, svc = sys.argv[1:4]
+va = "va-" if side == "use1" else ""
+
+def text(path):
+    with open(f"{root}/{path}", encoding="utf-8") as f:
+        return re.sub(r"#.*", "", f.read())
+
+def variable(path, name):
+    found = re.findall(r'^variable "%s" \{\n(.*?)^\}' % name, text(path), re.M | re.S)
+    if len(found) != 1:
+        sys.exit(f"{path}: variable {name}: found {len(found)} times")
+    return found[0]
+
+def one(where, pattern, body, flags=re.M | re.S):
+    found = re.findall(pattern, body, flags)
+    if len(found) != 1:
+        sys.exit(f"{where}: {svc}: found {len(found)} times")
+    return found[0]
+
+if svc in ("cms", "cms-api", "engine-api", "fm-api"):
+    where = f"{va}edge-alb/variables.tf"
+    body = one(where, r"^    %s = \{\n(.*?)^    \}" % svc, variable(where, "services"))
+    lo, hi = (one(where, r"^\s*%s_capacity\s*=\s*(\d+)\s*$" % k, body) for k in ("min", "max"))
+elif svc in ("engine-worker", "fm-worker"):
+    where = f"{va}compute/variables.tf"
+    lo, hi = one(where, r"^\s*%s\s*=\s*\{\s*min\s*=\s*(\d+),\s*max\s*=\s*(\d+)\s*\}" % svc, variable(where, "worker_capacity"))
+elif svc == "cms-worker":
+    where = "site-roles.json"
+    with open(f"{root}/{where}", encoding="utf-8") as f:
+        w = json.load(f)["worker"]
+    lo, hi = w["min"], w["max"]
+elif svc == "statd":
+    where = f"{va}stats/variables.tf"
+    lo = hi = one(where, r"^  default\s*=\s*(\d+)\s*$", variable(where, "statd_desired_count"))
+else:
+    where = "va-stats/services.tf" if va else "stats/stack/services.tf"
+    a, b = one(where, r"^\s*stats-app\s*=[^?\n]*\?\s*(\d+)\s*:\s*(\d+)\s*$", text(where), re.M)
+    if (a == "0") == (b == "0"):
+        sys.exit(f"{where}: stats-app: not one parked and one normal count")
+    lo = hi = b if a == "0" else a
+lo, hi = int(lo), int(hi)
+if not 1 <= lo <= hi:
+    sys.exit(f"{where}: {svc}: {lo}/{hi} are not limits of a running service")
+print(lo, hi, f"envs/prod2/{where}")
+PY
+}
+
+# --- show ------------------------------------------------------------------------------------------------------------
+rows() { # <side> <service…>: one block per service; 1 when something could not be read. Leaves the tasks in rows.tasks
+  local side="$1" region j lim s row n td bad=0 tasks=1; shift
+  region="$(region_of "$side")"
+  j="$(describe "$region" "$@")" || { say "$side: UNKNOWN: cannot read the services"; return 1; }
+  lim="$(limits_now "$region" "$@")" || { say "$side: the limits cannot be read"; lim=""; bad=1; }
+  cluster_tasks "$region" >"$GKOI_WORK/rows.tasks" || { tasks=0; bad=1; }
+  for s in "$@"; do # with no task, what would run is the definition's
+    row="$(jq -r --arg s "$s" '.services[] | select(.serviceName == $s and .status != "INACTIVE" and .runningCount == 0) | .taskDefinition' <<<"$j")"
+    rm -f "$GKOI_WORK/td.$s"
+    [ -z "$row" ] || { fetch "td.$s" ecs describe-task-definition --region "$region" --task-definition "$row" & }
+  done
+  wait
+  for s in "$@"; do
+    row="$(jq -c --arg s "$s" '.services[] | select(.serviceName == $s and .status != "INACTIVE")' <<<"$j")"
+    if [ -z "$row" ]; then
+      if jq -e --arg s "$s" '[.failures[]? | select(.reason == "MISSING" and (.arn | split("/") | last) == $s)]
+          + [.services[] | select(.serviceName == $s)] | length > 0' <<<"$j" >/dev/null; then echo "$side $s: no such service"
+      else echo "$side $s: UNKNOWN: no answer for it"; bad=1; fi
+      continue
+    fi
+    n="?"; [ $tasks = 0 ] || n="$(jq -r --arg s "$s" "$MINE"' [.[] | mine($s) | select(.last != "STOPPED" and .desired == "STOPPED")] | length' "$GKOI_WORK/rows.tasks")"
+    jq -r --arg side "$side" --arg s "$s" --arg n "$n" --arg l "$(if [ -n "$lim" ]; then jq -r --arg s "$s" '.[$s] // "none"' <<<"$lim"; else echo unknown; fi)" '
+      "\($side) \($s): desired \(.desiredCount), running \(.runningCount), pending \(.pendingCount), stopping \($n), limits \($l), task definition \(.taskDefinition | split("/") | last), rollout \([.deployments[].rolloutState // "-"] | join("+"))"' <<<"$row"
+    td="$(jq -r '.taskDefinition | split("/") | last' <<<"$row")"
+    if [ "$(jq .runningCount <<<"$row")" != 0 ]; then
+      if [ $tasks = 1 ]; then
+        jq -r --arg s "$s" "$MINE"' [.[] | mine($s) | select(.last != "STOPPED") | .raw | (.taskDefinitionArn | split("/") | last) as $d
+          | .containers[] | "    runs \(.name) \(.imageDigest // "digest unknown") (\($d))"] | unique[]' "$GKOI_WORK/rows.tasks"
+      else echo "    images UNKNOWN: cannot read its tasks"; fi
+    elif [ -f "$GKOI_WORK/td.$s" ]; then
+      jq -r '.taskDefinition.containerDefinitions[] | "    would run \(.name) \(.image | if contains("@") then split("@")[1] else . end)"' "$GKOI_WORK/td.$s"
+    else echo "    images UNKNOWN: cannot read $td"; bad=1; fi
+  done
+  # Tasks no service owns (copies, migrations, SQL) that have not ended: the copy tools refuse while one exists.
+  if [ $tasks = 0 ]; then echo "$side one-off tasks: UNKNOWN: cannot read the cluster's tasks"
+  else jq -r --arg side "$side" '[.[] | select(.service == null and .last != "STOPPED") | "\(.family) \(.last)"] | group_by(.) | map("\(.[0]) x\(length)")
+    | "\($side) one-off tasks: \(if length == 0 then "none" else join(", ") end)"' "$GKOI_WORK/rows.tasks"; fi
+  return $bad
+}
+
+if [ "$CMD" = status ]; then
+  bad=0
+  say "control-home.json: home = $(home_now || echo "UNKNOWN")"
+  if MARKERS="$(markers)"; then say "markers: $(jq -r 'to_entries | map(select(.key | test("^(db|efs)\\.[a-z]+$|^boxes$")) | "\(.key)=\(.value)") | if length == 0 then "none set" else join(" ") end' <<<"$MARKERS")"
+  else say "markers: UNKNOWN: cannot read SSM $STATE_PARAM in $STATE_REGION"; bad=1; fi
+  if [ "$SIDE" = both ]; then sides=(usw2 use1); else sides=("$SIDE"); fi
+  for side in "${sides[@]}"; do rows "$side" "${SERVICES[@]}" || bad=1; done
+  exit $bad
+fi
+
+REGION="$(region_of "$SIDE")"
+
+# --- may these services start? ----------------------------------------------------------------------------------------
+refuse() { die "start REFUSED, nothing was changed: $*"; }
+may_start() {
+  local home boxes final s product v other=()
+  home="$(home_now)" || refuse "no usable \"home\" in $P/control-home.json"
+  # From here to the last changing call no other move tool of this box writes a marker (a fence, a box roll).
+  mkdir -p "$(dirname "$LOCK")"
+  exec 9>"$LOCK"
+  flock -w "${GKOI_MOVE_LOCK_WAIT:-60}" 9 || refuse "the marker lock $LOCK is held: another move tool is writing"
+  MARKERS="$(markers)" || refuse "the markers cannot be read (SSM $STATE_PARAM in $STATE_REGION)"
+  boxes="$(marker boxes 0)"
+  for v in "${NINE[@]}"; do
+    for s in "${SERVICES[@]}"; do if [ "$(product_of "$v")" = "$(product_of "$s")" ]; then other+=("$v"); break; fi; done
+  done
+  if [ "$SIDE" = usw2 ]; then
+    final="$(jq -r '[to_entries[] | select((.key | startswith("db.")) and .value == "final") | .key] | join(", ")' <<<"$MARKERS")"
+    [ -z "$final" ] || refuse "$final = final: the old side never starts again on a fenced database (BACK: gkoi-move-db unfence first, for every product)"
+    [ "$boxes" = 0 ] || refuse "$boxes media box(es) already use the new side: past the point of no return"
+    if [ "$home" = use1 ] && [ "$BACK" = 0 ]; then refuse "control-home.json says home = use1: the old side does not start (--back only for the runbook's BACK)"; fi
+    for v in "${NINE[@]}"; do
+      if [ "$BACK" = 1 ] || is_worker "$v"; then [[ " ${other[*]} " == *" $v "* ]] || other+=("$v"); fi
+    done
+    is_off us-east-1 "${other[@]}" || refuse "us-east-1 is not off: one side at a time"
+    return 0
+  fi
+  [ "$home" = use1 ] || refuse "control-home.json says home = $home: before the switch nothing starts in us-east-1 by this tool (an idle boot: idle_boot + Terraform)"
+  for s in "${SERVICES[@]}"; do
+    product="$(product_of "$s")"
+    v="$(marker "db.$product" none)"
+    [ "$v" = final ] || refuse "$s: db.$product = $v, not final: its database does not hold the last copy"
+    case "$s" in
+      cms*) v="$(marker efs.cms none)"; [ "$v" = final ] || refuse "$s: efs.cms = $v, not final: the site's disk does not hold the last copy" ;;
+      statd) v="$(marker efs.stats none)"; [ "$v" = final ] || refuse "$s: efs.stats = $v, not final: its disk does not hold the last copy" ;;
+      engine-worker) [ "$boxes" = 5 ] || refuse "engine-worker: boxes = $boxes, not 5: its reaper would end the streams of a box that is not on the new engine" ;;
+    esac
+  done
+  is_off us-west-2 "${other[@]}" || refuse "us-west-2 is not off: one side at a time"
+}
+
+# --- change ----------------------------------------------------------------------------------------------------------
+# One kind of change for every line of the file "plan" (<service> <min> <max>), side by side; the next kind only when all
+# of them have been taken.
+change_all() { # limits | desired
+  local s min max failed="" args
+  while read -r s min max; do
+    if [ "$1" = limits ]; then
+      args=(application-autoscaling register-scalable-target --region "$REGION" --service-namespace ecs --resource-id "service/$CLUSTER/$s"
+        --scalable-dimension ecs:service:DesiredCount --min-capacity "$min" --max-capacity "$max")
+    else args=(ecs update-service --region "$REGION" --cluster "$CLUSTER" --service "$s" --desired-count "$min"); fi
+    if [ "$DRY" = 1 ]; then show aws "${args[@]}"; else fetch "$1.$s" "${args[@]}" & fi
+  done <"$GKOI_WORK/plan"
+  wait
+  [ "$DRY" = 0 ] || return 0
+  while read -r s min max; do
+    if [ -f "$GKOI_WORK/$1.$s" ]; then say "$SIDE $s: $([ "$1" = limits ] && echo "limits $min/$max" || echo "desired $min")"
+    else failed="$failed $s"; cat "$GKOI_WORK/$1.$s.err" >&2; fi
+  done <"$GKOI_WORK/plan"
+  [ -z "$failed" ] || die "FAILED: aws ${args[0]} ${args[1]} for:$failed. The changes printed above ARE made: look with status, then run the same command again"
+}
+limits_read_back() { # which services' limits are not what the plan says; empty = all as planned
+  local j s min max
+  j="$(limits_now "$REGION" "${SERVICES[@]}")" || { echo "the limits cannot be read back"; return; }
+  while read -r s min max; do
+    [ "$(jq -r --arg s "$s" '.[$s] // "none"' <<<"$j")" = "$min/$max" ] || printf '%s: its limits do not read back as %s; ' "$s" "$min/$max"
+  done <"$GKOI_WORK/plan"
+}
+the_services_exist() {
+  local j gone
+  j="$(describe "$REGION" "${SERVICES[@]}")" || die "cannot read the services in $REGION: nothing was changed"
+  gone="$(jq -r --args '[.services[] | select(.status == "ACTIVE") | .serviceName] as $there | $ARGS.positional - $there | join(", ")' "${SERVICES[@]}" <<<"$j")" \
+    || die "cannot read the services in $REGION: nothing was changed"
+  [ -z "$gone" ] || die "no such active service in $REGION: $gone. Nothing was changed"
+}
+
+# Which of the services run on their product's live side here; the header says how that is decided.
+live_here() {
+  local s v
+  for s in "${SERVICES[@]}"; do
+    v="$(marker "db.$(product_of "$s")" none)"
+    if [ "$v" = final ]; then v=use1; else v=usw2; fi
+    [ "$v" != "$SIDE" ] || printf ' %s' "$s"
+  done
+}
+
+do_stop() {
+  local s ended=0 busy="no answer yet" rc=0 i before live
+  if [ "$LIVE" = 0 ]; then
+    MARKERS="$(markers)" || die "stop REFUSED, nothing was changed: the markers cannot be read (SSM $STATE_PARAM in $STATE_REGION), so $SIDE may be the live side of PROD: add --stop-live-side if that is meant"
+    live="$(live_here)"
+    [ -z "$live" ] || die "stop REFUSED, nothing was changed: $SIDE is the LIVE side of PROD for:$live. Add --stop-live-side if that is meant"
+  fi
+  the_services_exist
+  # Which tasks had ended BEFORE this call: their exit codes are old news. (Compared by name, not by clock.)
+  before="$(cluster_tasks "$REGION" | jq -c 'map(select(.last == "STOPPED") | .id)')" || die "cannot list the tasks of ${SERVICES[*]}: nothing was changed"
+  for s in "${SERVICES[@]}"; do echo "$s 0 0"; done >"$GKOI_WORK/plan"
+  change_all limits
+  change_all desired
+  if [ "$DRY" = 1 ]; then say "DRY RUN: nothing was changed"; return 0; fi
+  for ((i = 0; i < ${GKOI_POLL_MAX:-120}; i++)); do
+    [ "$i" = 0 ] || sleep "$GKOI_POLL_SECONDS"
+    if at_zero "$REGION" "${SERVICES[@]}" 2>"$GKOI_WORK/busy"; then ended=1; break; fi
+    [ "$(cat "$GKOI_WORK/busy")" = "$busy" ] || { busy="$(cat "$GKOI_WORK/busy")"; echo "$busy"; }
+  done
+  [ $ended = 1 ] || die "NOT STOPPED in time: ${busy#"$GKOI_TOOL: "}. The limits are 0/0 and the desired count is 0; look with status and run the same command again"
+  busy="$(limits_read_back)"
+  [ -z "$busy" ] || die "stopped, but it can start again: $busy"
+  for s in "${SERVICES[@]}"; do
+    jq --arg s "$s" --argjson before "$before" "$MINE"' map(mine($s) | . + {now: (.id as $i | $before | index($i) | not)})' "$GKOI_WORK/at_zero.tasks" >"$GKOI_WORK/ended"
+    say "$SIDE $s: 0 tasks, limits 0/0$([ "$(jq 'map(select(.now)) | length' "$GKOI_WORK/ended")" != 0 ] || echo " (no task ended during this call)")"
+    jq -r 'sort_by(.now | not)[] | (if .now then "    " else "    earlier: " end) as $p
+      | "\($p)task \(.id), ended \(.raw.stoppedAt // "at an unknown time"): \(.raw.stoppedReason // "no reason given")",
+        (.raw.containers[] | "\($p)  \(.name): exit code \(.exitCode // "none")\(if .reason then " (\(.reason))" else "" end)")' "$GKOI_WORK/ended"
+    if jq -e '[.[] | select(.now) | .raw.containers[].exitCode] | any(. != 0)' "$GKOI_WORK/ended" >/dev/null; then
+      if is_worker "$s"; then
+        rc=3
+        say "!!!! $s DID NOT END CLEANLY: an exit code that is not 0 (137 = killed), or none. READ ITS LAST LOG LINES before going on: /gkoi/prod2/ecs/$s" >&2
+      else say "    note: $s did not end with 0. It is no worker"; fi
+    fi
+  done
+  [ $rc = 0 ] || return $rc
+  say "OK: stopped: ${SERVICES[*]}"
+}
+
+# What still keeps a service from its full count; empty = nothing. <wanted> <its DescribeServices row>
+not_full() {
+  jq -r --argjson w "$1" 'if ([.deployments[].rolloutState == "FAILED"] | any) then "its rollout FAILED" else [
+      (select(.desiredCount != $w) | "desired is \(.desiredCount), not \($w)"),
+      (select(.runningCount != $w or .pendingCount != 0) | "running \(.runningCount) of \($w), pending \(.pendingCount)"),
+      (select((.deployments | length) != 1) | "\(.deployments | length) deployments"),
+      (select(.deployments[0].rolloutState != "COMPLETED") | "rollout \(.deployments[0].rolloutState)")] | join(", ") end' <<<"$2" || echo "unreadable answer"
+}
+groups_of() { jq -r '.loadBalancers[]?.targetGroupArn // empty' <<<"$1"; } # <row>
+group_file() { echo "tg.$(tr -c 'A-Za-z0-9\n' _ <<<"$1")"; } # <target group>
+# The same for its health, from the answers this poll has fetched. <service> <wanted> <row>
+not_healthy() {
+  local s="$1" want="$2" row="$3" arn n has why
+  while read -r arn; do
+    [ -n "$arn" ] || continue
+    n="$(jq -e '[.TargetHealthDescriptions[] | select(.TargetHealth.State == "healthy")] | length' "$GKOI_WORK/$(group_file "$arn")" 2>/dev/null)" || { echo "cannot read its target group"; return; }
+    [ "$n" -ge "$want" ] || { echo "$n healthy target(s) in $(cut -d/ -f2 <<<"$arn")"; return; }
+  done < <(groups_of "$row")
+  has="$(jq -r '[.taskDefinition.containerDefinitions[] | has("healthCheck") and .healthCheck != null] | any' "$GKOI_WORK/def.$s" 2>/dev/null)" || { echo "cannot read its task definition"; return; }
+  [ -f "$GKOI_WORK/start.tasks" ] || { echo "cannot read its tasks"; return; }
+  why="$(jq -r --argjson w "$want" --arg has "$has" --arg s "$s" '[.[] | select(.service == $s and .last == "RUNNING" and .desired == "RUNNING")] as $r
+    | if ($r | length) < $w then "\($r | length) running task(s)"
+      elif $has == "true" and ([$r[] | .raw.healthStatus == "HEALTHY"] | all | not) then "health \([$r[].raw.healthStatus // "UNKNOWN"] | join(", "))"
+      else "" end' "$GKOI_WORK/start.tasks")" || { echo "unreadable answer"; return; }
+  if [ -n "$why" ]; then echo "$why"; return; fi
+  if [ "$has" != true ]; then # nothing says "healthy": the same task must stay
+    jq -r --arg s "$s" '[.[] | select(.service == $s and .last == "RUNNING") | .id] | sort | join(" ")' "$GKOI_WORK/start.tasks" >>"$GKOI_WORK/$s.seen"
+    n="$(tail -n 3 "$GKOI_WORK/$s.seen")"
+    [ "$(wc -l <<<"$n")" = 3 ] && [ "$(sort -u <<<"$n" | wc -l)" = 1 ] || echo "running; it has no health check, watching it a little longer"
+  fi
+}
+
+do_start() {
+  local s min max where j row why i left last="" arn full
+  may_start
+  the_services_exist
+  : >"$GKOI_WORK/plan"
+  for s in "${SERVICES[@]}"; do
+    normal_limits "$SIDE" "$s" >"$GKOI_WORK/limits" || die "the normal limits of $s cannot be read from the code: nothing was changed"
+    read -r min max where <"$GKOI_WORK/limits"
+    say "$SIDE $s: normal limits $min/$max ($where)"
+    echo "$s $min $max" >>"$GKOI_WORK/plan"
+  done
+  change_all limits
+  change_all desired
+  exec 9>&- # the last changing call is made
+  if [ "$DRY" = 1 ]; then say "DRY RUN: nothing was changed"; return 0; fi
+  : >"$GKOI_WORK/errors"
+  for ((i = 0; i < ${GKOI_POLL_MAX:-120}; i++)); do
+    sleep "$GKOI_POLL_SECONDS"
+    left="" full=()
+    if j="$(describe "$REGION" "${SERVICES[@]}")"; then
+      while read -r s min max; do
+        row="$(jq -c --arg s "$s" '.services[] | select(.serviceName == $s)' <<<"$j")"
+        if [ -z "$row" ]; then why="no answer for it"; else why="$(not_full "$min" "$row")"; fi
+        if [ -n "$why" ]; then left="$left${left:+; }$s: $why"; continue; fi
+        full+=("$s $min")
+        echo "$row" >"$GKOI_WORK/row.$s"
+        for arn in $(groups_of "$row"); do fetch "$(group_file "$arn")" elbv2 describe-target-health --region "$REGION" --target-group-arn "$arn" & done
+        [ -f "$GKOI_WORK/def.$s" ] || { fetch "def.$s" ecs describe-task-definition --region "$REGION" --task-definition "$(jq -r .taskDefinition <<<"$row")" & }
+      done <"$GKOI_WORK/plan"
+      if [ ${#full[@]} != 0 ]; then cluster_tasks "$REGION" >"$GKOI_WORK/start.tasks" 2>>"$GKOI_WORK/errors" || rm -f "$GKOI_WORK/start.tasks"; fi
+      wait
+      for s in "${full[@]}"; do
+        why="$(not_healthy "${s% *}" "${s#* }" "$(cat "$GKOI_WORK/row.${s% *}")")"
+        [ -z "$why" ] || left="$left${left:+; }${s% *}: $why"
+      done
+    else left="cannot read the services"; fi
+    [ -n "$left" ] || break
+    [ "$left" = "$last" ] || { say "waiting ($(date -u +%H:%M:%S)Z): $left"; last="$left"; }
+    [[ "$left" != *"rollout FAILED"* ]] || break
+  done
+  why="$(limits_read_back)"
+  [ -z "$why" ] || left="$left${left:+; }$why"
+  rows "$SIDE" "${SERVICES[@]}" || true
+  if [ -n "$left" ]; then
+    if j="$(describe "$REGION" "${SERVICES[@]}")"; then jq -r '.services[] | .serviceName as $n | .events[:5][]? | "    \($n) \(.createdAt): \(.message)"' <<<"$j"; fi
+    [ ! -s "$GKOI_WORK/errors" ] || tail -n 5 "$GKOI_WORK/errors" >&2
+    die "NOT HEALTHY: $left. The services stay STARTED: stop them, or look again with status"
+  fi
+  say "OK: started and healthy: ${SERVICES[*]}"
+}
+
+case "$CMD" in stop) do_stop ;; start) do_start ;; esac

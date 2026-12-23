@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""A stand-in for gkoi-aws: the ssm / elbv2 / route53 calls of tools/gkoi-move-dns. State in $FAKE_DIR: zone.json (the zone;
+an accepted batch changes it), world.json {marker, fail: [operations], polls: [GetChange answers], groups: {name: healthy
+targets} on both sides, old_groups: the same for us-west-2 alone, page: records per page, noflag: true = a page without IsTruncated, albs: {region: {…overrides}}, deaf: true = a batch is accepted but does nothing}, calls.log, batch.json (the last
+batch sent). No network."""
+import json, os, sys
+
+D = os.environ["FAKE_DIR"]
+A = sys.argv[1:]
+op = " ".join(A[:2])
+
+
+def opt(name):
+    return A[A.index(name) + 1] if name in A else None
+
+
+def load(f):
+    with open(f"{D}/{f}") as h:
+        return json.load(h)
+
+
+def save(f, v):
+    with open(f"{D}/{f}", "w") as h:
+        json.dump(v, h)
+
+
+with open(f"{D}/calls.log", "a") as h:
+    h.write(" ".join(A) + "\n")
+W = load("world.json")
+if op in W["fail"]:
+    sys.stderr.write("An error occurred (AccessDenied)\n")
+    sys.exit(254)
+region = opt("--region")
+groups = W["old_groups"] if region == "us-west-2" and "old_groups" in W else W["groups"]
+
+if op == "ssm get-parameter":
+    assert region == "us-east-1" and opt("--name") == "/gkoi/prod2/move/state"
+    print(W["marker"])
+elif op == "elbv2 describe-load-balancers":
+    assert opt("--names") == "gkoi-prod2-alb"
+    n, z = {"us-west-2": ("111", "Z1H1FL5HABSF5"), "us-east-1": ("222", "Z35SXDOTRQ7X7K")}[region]
+    lb = {"LoadBalancerArn": f"arn:alb:{region}", "DNSName": f"gkoi-prod2-ALB-{n}.{region}.elb.amazonaws.com", "CanonicalHostedZoneId": z,
+          "Scheme": "internet-facing", "Type": "application", "State": {"Code": "active"}}
+    lb.update(W["albs"].get(region, {}))
+    print(json.dumps({"LoadBalancers": [lb]}))
+elif op == "elbv2 describe-target-groups":
+    assert opt("--load-balancer-arn") == f"arn:alb:{region}"
+    print(json.dumps({"TargetGroups": [{"TargetGroupName": g, "TargetGroupArn": f"arn:tg:{g}"} for g in groups]}))
+elif op == "elbv2 describe-target-health":
+    n = groups[opt("--target-group-arn").split(":")[-1]]
+    print(json.dumps({"TargetHealthDescriptions": [{"TargetHealth": {"State": "healthy"}}] * n + [{"TargetHealth": {"State": "draining"}}]}))
+elif op == "route53 list-resource-record-sets":
+    assert opt("--hosted-zone-id") == "Z07245612XI342WI698UZ"
+    rows = load("zone.json")["ResourceRecordSets"]
+    if "--no-paginate" not in A:  # the CLI then joins the pages itself and says nothing about IsTruncated
+        print(json.dumps({"ResourceRecordSets": rows}))
+        sys.exit()
+    key = lambda r: [r["Name"], r["Type"], r.get("SetIdentifier")]
+    start = [opt("--start-record-name"), opt("--start-record-type"), opt("--start-record-identifier")]
+    first = next(i for i, r in enumerate(rows) if key(r) == start) if start[0] else 0
+    size = W.get("page", 300)
+    page = {"ResourceRecordSets": rows[first:first + size], "IsTruncated": first + size < len(rows), "MaxItems": str(size)}
+    if page["IsTruncated"]:
+        n = key(rows[first + size])
+        page.update({"NextRecordName": n[0], "NextRecordType": n[1], **({"NextRecordIdentifier": n[2]} if n[2] else {})})
+    if W.get("noflag"):
+        del page["IsTruncated"]
+    if W.get("nonext"):
+        page = {"ResourceRecordSets": rows[:size], "IsTruncated": True}
+    print(json.dumps(page))
+elif op == "route53 change-resource-record-sets":
+    assert opt("--hosted-zone-id") == "Z07245612XI342WI698UZ"
+    batch = json.load(open(opt("--change-batch")[len("file://"):]))
+    save("batch.json", batch)
+    zone = load("zone.json")
+    for c in batch["Changes"]:
+        assert c["Action"] == "UPSERT"
+        new = c["ResourceRecordSet"]
+        new = {**new, "AliasTarget": {**new["AliasTarget"], "DNSName": new["AliasTarget"]["DNSName"] + "."}}
+        at = [i for i, r in enumerate(zone["ResourceRecordSets"]) if (r["Name"], r["Type"]) == (new["Name"], new["Type"])]
+        assert len(at) == 1, at
+        if not W.get("deaf"):
+            zone["ResourceRecordSets"][at[0]] = new
+    save("zone.json", zone)
+    print("/change/C0123456789ABC")
+elif op == "route53 get-change":
+    assert opt("--id") == "/change/C0123456789ABC"
+    print(W["polls"].pop(0) if len(W["polls"]) > 1 else W["polls"][0])
+    save("world.json", W)
+else:
+    sys.exit(f"fake-aws: unexpected call: {A}")

@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# gkoi-move-check: does the control plane in us-east-1 answer as it must? Read-only: GET, HEAD, DNS questions
+# (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B13; proofs P7, P10 and P11, runbook S9 and S13).
+#
+#   gkoi-move-check idle                        the idle boot, straight at the new load balancer (statd is not started then)
+#   gkoi-move-check pre                         S9, before DNS: the same, plus statd and the file server's readiness
+#   gkoi-move-check post [--page-up]            S13, after DNS: by the real names, through DNS and CloudFront
+#                        [--dl-url URL] [--vod-url URL]   a signed file link / a recording that must answer 200
+#
+# One line per check, `ok` or `FAIL`. Exit: 0 = all ok; 1 = a FAIL, or it could not begin; 2 = usage.
+#
+# idle, pre: `curl --connect-to` sends the real host name to the load balancer gkoi-prod2-alb of us-east-1 (certificates are
+#   checked as ever). post: nothing is redirected; besides, each of the nine names is asked at 1.1.1.1 and 8.8.8.8 and must
+#   give addresses of the new load balancer only.
+# --page-up: the upgrade page is still up (S13 runs before S14): www and labs must then answer 503 with x-maintenance: 1.
+#   Without it an upgrade page is a FAIL. origin-www is behind that page and is checked in full either way.
+# origin lock: origin-www is asked once without the header. 403 = the lock is on: the value is read from Secrets Manager
+#   (gkoi/prod2/edge/site-origin, us-east-1) into a 0600 file that curl reads by itself and that is removed on exit.
+#   Any other answer = the lock is off: the secret is not read. origin-cdn and origin-labs have the same lock (envs/prod2/
+#   va-edge-alb/main.tf, rules 202, 203, 207, 212): on, they are asked without the header (403) and with it (404, robots).
+# Builds: engine, files and the site must report the commits of envs/prod2/releases/{mikaido,filemanager,aisolver-www}.json.
+# dl and vod: without a link, HEAD on `/` must be refused (403 or 404) BY CLOUDFRONT: every dl file needs a signature and no
+#   recording has a fixed public address in this repo. That shows name, certificate and distribution, NOT a file or a
+#   recording: give --dl-url and --vod-url for those. A link's query string is never printed.
+# Not checked (needs a login, a key or a write): an app sync with a key, sign-in itself, a webhook refusal, the event feeds.
+# Needs in us-east-1: elasticloadbalancing:DescribeLoadBalancers; pre also DescribeTargetGroups and DescribeTargetHealth;
+# secretsmanager:GetSecretValue on gkoi/prod2/edge/site-origin when the lock is on.
+set -euo pipefail
+GKOI_POLL_SECONDS="${GKOI_POLL_SECONDS:-10}"
+# shellcheck disable=SC2034 # read by say/die in lib/gkoi-tools.sh
+GKOI_TOOL=gkoi-move-check
+# shellcheck source=lib/gkoi-tools.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+REGION=us-east-1 ALB=gkoi-prod2-alb SECRET=gkoi/prod2/edge/site-origin
+NAMES=(gkoi.com engine.gkoi.com files.gkoi.com origin-www.gkoi.com origin-cdn.gkoi.com origin-labs.gkoi.com origin-live.gkoi.com stats-origin.gkoi.com stats-admin.gkoi.com)
+RESOLVERS=(1.1.1.1 8.8.8.8)
+
+[ $# -ge 1 ] || usage
+MODE="$1"; shift
+case "$MODE" in idle|pre|post) ;; *) usage ;; esac
+PAGE_UP=0 DL_URL="" VOD_URL=""
+while [ $# -gt 0 ]; do
+  [ "$MODE" = post ] || die "$MODE takes no argument"
+  case "$1" in
+    --page-up) PAGE_UP=1; shift ;;
+    --dl-url) [[ "${2:-}" =~ ^https://dl\.gkoi\.com/[^[:space:]\"\\]+$ ]] || die "--dl-url: an https://dl.gkoi.com/… link"; DL_URL="$2"; shift 2 ;;
+    --vod-url) [[ "${2:-}" =~ ^https://vod\.gkoi\.com/[^[:space:]\"\\]+$ ]] || die "--vod-url: an https://vod.gkoi.com/… link"; VOD_URL="$2"; shift 2 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+
+umask 077
+GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/gkoi-move-check.XXXXXX")"
+trap 'rm -rf "$GKOI_WORK"; say "elapsed: $SECONDS s"' EXIT
+fails=0 count=0
+ok() { count=$((count + 1)); echo "ok    $*"; }
+bad() { count=$((count + 1)); fails=$((fails + 1)); echo "FAIL  $*"; }
+
+# --- the start: what everything below is measured against ------------------------------------------------------------
+pin() { # <release> → its commit
+  local c
+  c="$(jq -er '.commit' "$GKOI_INFRA/envs/prod2/releases/$1.json" 2>/dev/null)" && [[ "$c" =~ ^[0-9a-f]{40}$ ]] || die "no commit in envs/prod2/releases/$1.json"
+  echo "$c"
+}
+SITE_PIN="$(pin aisolver-www)" || exit 1
+ENGINE_PIN="$(pin mikaido)" || exit 1
+FILES_PIN="$(pin filemanager)" || exit 1
+j="$(awsc elbv2 describe-load-balancers --region "$REGION" --names "$ALB" --output json)" || die "cannot read the load balancer $ALB in $REGION"
+LB="$(jq -er --arg r "$REGION" '.LoadBalancers | if length == 1 and .[0].Scheme == "internet-facing" and .[0].State.Code == "active"
+  and (.[0].DNSName | endswith("." + $r + ".elb.amazonaws.com")) then .[0].DNSName else error("no") end' <<<"$j" 2>/dev/null)" \
+  || die "$ALB in $REGION is not one active, internet-facing load balancer"
+say "$MODE: $([ "$MODE" = post ] && echo "by the real names; the new load balancer is" || echo "straight at") $LB"
+
+# --- asking ------------------------------------------------------------------------------------------------------------
+CODE=000
+ask() { # <host> <path> [curl arguments…] → CODE, $GKOI_WORK/head, $GKOI_WORK/body. -q: no ~/.curlrc
+  local host="$1" path="$2" to=(); shift 2
+  [ "$MODE" = post ] || to=(--connect-to "$host:443:$LB:443")
+  : >"$GKOI_WORK/head"; : >"$GKOI_WORK/body"
+  CODE="$(curl -q -sS --proto '=https' --noproxy '*' --connect-timeout 10 --max-time 30 "${to[@]}" -D "$GKOI_WORK/head" -o "$GKOI_WORK/body" -w '%{http_code}' \
+    "$@" "https://$host$path" 2>"$GKOI_WORK/err")" || CODE="none: $(head -n 1 "$GKOI_WORK/err" | cut -c1-160)"
+}
+header() { # <name>: its last value in the answer, without the line end
+  awk -v n="$1:" 'tolower($1) == n { sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); v = $0 } END { print v }' "$GKOI_WORK/head"
+}
+got() { echo "got $CODE$([ -z "$(header content-type)" ] || echo ", $(header content-type)")"; }
+expect() { # <label> <wanted code> [<text the body holds>]
+  if [ "$CODE" != "$2" ]; then bad "$1: want $2, $(got)"
+  elif [ -n "${3:-}" ] && ! grep -qF -- "$3" "$GKOI_WORK/body"; then bad "$1: $CODE, but not the answer of the right service (no '$3')"
+  else ok "$1: $CODE"; fi
+}
+page() { # <label>: a whole HTML page
+  if [ "$CODE" = 200 ] && [[ "$(header content-type)" == text/html* ]] && grep -qi '</html>' "$GKOI_WORK/body"; then ok "$1: 200, a page of $(wc -c <"$GKOI_WORK/body") bytes"
+  else bad "$1: want a 200 HTML page, $(got)"; fi
+}
+build() { # <label> <pin> [<jq condition>]
+  local sha
+  if [ "$CODE" != 200 ]; then bad "$1: want 200, $(got)"; return; fi
+  sha="$(jq -r '.build.sha // "none"' "$GKOI_WORK/body" 2>/dev/null)" || { bad "$1: 200, but no JSON"; return; }
+  if [ "$sha" != "$2" ]; then bad "$1: runs build ${sha:0:12}, the pin is ${2:0:12}"
+  elif [ -n "${3:-}" ] && ! jq -e "$3" "$GKOI_WORK/body" >/dev/null 2>&1; then bad "$1: 200, but not: $3"
+  else ok "$1: 200, build ${sha:0:12} = the pin"; fi
+}
+HTML=(-H 'Accept: text/html')
+
+# --- the site ------------------------------------------------------------------------------------------------------------
+LOCK=() LOCKED=0
+ask origin-www.gkoi.com / "${HTML[@]}"
+if [ "$CODE" = 403 ]; then
+  LOCKED=1
+  ok "origin lock: ON, origin-www without the header: 403"
+  if awsc secretsmanager get-secret-value --region "$REGION" --secret-id "$SECRET" --query SecretString --output text >"$GKOI_WORK/secret" 2>"$GKOI_WORK/err" \
+    && [ "$(wc -l <"$GKOI_WORK/secret")" -le 1 ] && grep -qxE '[A-Za-z0-9_-]{32,128}' "$GKOI_WORK/secret"; then
+    { printf 'X-Origin-Verify: '; cat "$GKOI_WORK/secret"; } >"$GKOI_WORK/lock"
+    LOCK=(-H "@$GKOI_WORK/lock")
+  else bad "origin lock: the secret $SECRET cannot be read in $REGION (or has another form): the site below is asked without it"; fi
+else say "origin lock: off (origin-www without the header: $CODE), its secret is not read"; fi
+ask origin-www.gkoi.com / "${HTML[@]}" "${LOCK[@]}"; page "site, home page (origin-www /)"
+ask origin-www.gkoi.com /files "${HTML[@]}" "${LOCK[@]}"; page "site, a store page (origin-www /files)"
+ask origin-www.gkoi.com /login "${HTML[@]}" "${LOCK[@]}"; page "site, the sign-in page (origin-www /login)"
+ask origin-www.gkoi.com /health "${LOCK[@]}"; build "site, health with its database (origin-www /health)" "$SITE_PIN" '.status == "ok" and .checks.db == "ok" and .role == "frontend"'
+ask origin-www.gkoi.com /api/v1/app/sync/keys "${LOCK[@]}"
+if [ "$CODE" = 200 ] && jq -e '.keys | type == "array" and length > 0' "$GKOI_WORK/body" >/dev/null 2>&1; then ok "site api, the app sync's public keys (origin-www /api/v1/app/sync/keys): 200"
+else bad "site api, the app sync's public keys (origin-www /api/v1/app/sync/keys): want 200 with keys, $(got)"; fi
+ask gkoi.com /
+if [ "$CODE" = 301 ] && [[ "$(header location)" =~ ^https://www\.gkoi\.com(:443)?/$ ]]; then ok "gkoi.com: 301 to www"; else bad "gkoi.com: want 301 to https://www.gkoi.com/, $(got), location '$(header location)'"; fi
+if [ $LOCKED = 1 ]; then
+  ask origin-cdn.gkoi.com /gkoi-move-check; expect "origin-cdn, locked, without the header" 403 Forbidden
+  ask origin-labs.gkoi.com /robots.txt; expect "origin-labs, locked, without the header" 403 Forbidden
+fi
+ask origin-cdn.gkoi.com /gkoi-move-check "${LOCK[@]}"; expect "origin-cdn, a path it does not serve" 404 "Not found"
+ask origin-labs.gkoi.com /robots.txt "${LOCK[@]}"; expect "origin-labs /robots.txt" 200 "Disallow: /"
+
+# --- engine, files, stats ---------------------------------------------------------------------------------------------------
+ask engine.gkoi.com /api/v1/healthz; build "engine /api/v1/healthz" "$ENGINE_PIN"
+ask files.gkoi.com /api/v1/healthz; build "files /api/v1/healthz" "$FILES_PIN"
+[ "$MODE" = idle ] || { ask files.gkoi.com /api/v1/readyz; expect "files /api/v1/readyz" 200; }
+ask stats-admin.gkoi.com /; expect "stats app (stats-admin /)" 200
+case "$MODE" in
+  idle) say "statd: not checked, an idle boot does not start it" ;;
+  pre) # its public door wants CloudFront's header, which only Terraform's state holds: the load balancer's own health check
+    for g in gkoi-p2-statd-8997 gkoi-p2-statd-live-8998; do
+      if arn="$(awsc elbv2 describe-target-groups --region "$REGION" --names "$g" --query 'TargetGroups[0].TargetGroupArn' --output text)" \
+        && n="$(awsc elbv2 describe-target-health --region "$REGION" --target-group-arn "$arn" --output json | jq '[.TargetHealthDescriptions[] | select(.TargetHealth.State == "healthy")] | length')"; then
+        if [ "$n" -ge 1 ]; then ok "statd, by the load balancer's health check ($g): $n healthy"; else bad "statd ($g): no healthy target"; fi
+      else bad "statd ($g): its health cannot be read"; fi
+    done ;;
+  post) ask stats.gkoi.com /healthz
+    if [ "$CODE" = 200 ] && jq -e '.ok == true' "$GKOI_WORK/body" >/dev/null 2>&1; then ok "statd (stats.gkoi.com/healthz): 200"; else bad "statd (stats.gkoi.com/healthz): want 200 with ok, $(got)"; fi ;;
+esac
+
+# --- what must be refused -------------------------------------------------------------------------------------------------------
+# The engine's machine plane: refused by the nginx beside the api in its task (mikaido infra/nginx/edge.conf.template:
+# `location ^~ /internal/ { return 404; }`), NOT by a rule of the load balancer. This route exists, and the api itself answers
+# it 401 in JSON without its secret: only nginx's own 404 page shows that the request stopped before the api. The others below
+# are fixed answers of the load balancer's rules.
+ask engine.gkoi.com /internal/relay/live-count
+if [ "$CODE" = 404 ] && [[ "$(header content-type)" == text/html* ]] && grep -q '<center>nginx' "$GKOI_WORK/body"; then ok "refused: engine /internal/relay/live-count, by the nginx in front of the api: 404"
+else bad "refused: engine /internal/relay/live-count: want nginx's own 404 page, $(got)"; fi
+ask files.gkoi.com /api/v2/admin/clients; expect "refused: files admin path from the internet" 404 not_found
+ask origin-live.gkoi.com /; expect "refused: origin-live without CloudFront's header" 403
+ask stats-origin.gkoi.com /healthz; expect "refused: stats-origin without CloudFront's header" 404
+ask stats-admin.gkoi.com /v1/ingest; expect "refused: stats-admin /v1/ingest" 404
+
+# --- after DNS: the world's way in ---------------------------------------------------------------------------------------------
+through_cloudfront() { [ -n "$(header x-amz-cf-id)" ]; }
+public_page() { # <label> <host> <path> <page | text>
+  ask "$2" "$3" "${HTML[@]}"
+  if [ "$PAGE_UP" = 1 ]; then
+    if [ "$CODE" = 503 ] && [ "$(header x-maintenance)" = 1 ]; then ok "$1: 503, the upgrade page, as --page-up says"; else bad "$1: want the upgrade page (503, x-maintenance: 1), $(got)"; fi
+  elif [ "$CODE" = 503 ] && [ "$(header x-maintenance)" = 1 ]; then bad "$1: the upgrade page is still up"
+  elif ! through_cloudfront; then bad "$1: not answered by CloudFront, $(got)"
+  elif [ "$4" = page ]; then page "$1"
+  else expect "$1" 200 "$4"; fi
+}
+delivery() { # <host> <link or empty>
+  if [ -n "$2" ]; then
+    ask "$1" "${2#"https://$1"}" -I -g
+    if [ "$CODE" = 200 ] && through_cloudfront; then ok "$1, the given link (${2%%\?*}): 200"; else bad "$1, the given link (${2%%\?*}): want 200 by CloudFront, $(got)"; fi
+    return
+  fi
+  ask "$1" / -I
+  if { [ "$CODE" = 403 ] || [ "$CODE" = 404 ]; } && through_cloudfront; then ok "$1: up and closed without a link ($CODE by CloudFront; no file was fetched)"
+  else bad "$1: want 403 or 404 by CloudFront, $(got)"; fi
+}
+addresses() { # <resolver> <name>, sorted
+  dig +short +time=2 +tries=2 "@$1" "$2" A 2>/dev/null | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u
+}
+if [ "$MODE" = post ]; then
+  public_page "www home page, through CloudFront" www.gkoi.com / page
+  public_page "www store page, through CloudFront" www.gkoi.com /files page
+  public_page "www sign-in page, through CloudFront" www.gkoi.com /login page
+  public_page "labs, through CloudFront" labs.gkoi.com /robots.txt "Disallow: /"
+  delivery dl.gkoi.com "$DL_URL"
+  delivery vod.gkoi.com "$VOD_URL"
+  # All names at both resolvers side by side; what is not right yet gets ONE more look (a resolver may hold the old answer for
+  # its 60 s, and the load balancer's own addresses may change in between).
+  look() { # <resolver> <name> → the file dns.<resolver>.<name>, and .ok when every address is the load balancer's
+    local f="$GKOI_WORK/dns.$1.$2"
+    addresses "$1" "$2" >"$f" || true
+    if [ -s "$GKOI_WORK/lb.$1" ] && [ -s "$f" ] && [ -z "$(comm -13 "$GKOI_WORK/lb.$1" "$f")" ]; then : >"$f.ok"; fi
+  }
+  for i in 1 2; do
+    for r in "${RESOLVERS[@]}"; do { addresses "$r" "$LB" >"$GKOI_WORK/lb.$r" || true; } & done
+    wait
+    left=0
+    for r in "${RESOLVERS[@]}"; do for name in "${NAMES[@]}"; do [ -f "$GKOI_WORK/dns.$r.$name.ok" ] || look "$r" "$name" & done; done
+    wait
+    for r in "${RESOLVERS[@]}"; do for name in "${NAMES[@]}"; do [ -f "$GKOI_WORK/dns.$r.$name.ok" ] || left=$((left + 1)); done; done
+    if [ $left = 0 ] || [ $i = 2 ]; then break; fi
+    say "$left DNS answers are not the new load balancer's yet, looking again in $GKOI_POLL_SECONDS s"
+    sleep "$GKOI_POLL_SECONDS"
+  done
+  for r in "${RESOLVERS[@]}"; do
+    for name in "${NAMES[@]}"; do
+      if [ -f "$GKOI_WORK/dns.$r.$name.ok" ]; then ok "DNS $name at $r: the new load balancer"
+      else bad "DNS $name at $r: '$(paste -sd' ' "$GKOI_WORK/dns.$r.$name")' is not the new load balancer ('$(paste -sd' ' "$GKOI_WORK/lb.$r")')"; fi
+    done
+  done
+fi
+
+say "$MODE: $((count - fails)) of $count ok"
+[ "$fails" = 0 ] || exit 1

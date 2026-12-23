@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""dig for the tests: the load balancer and the nine names have the addresses of world.json "dns" ("lb" = the default for a
+name; "<name>" or "<name>@<resolver>" = its own). No network."""
+import json, os, sys
+
+D = os.environ["FAKE_DIR"]
+at = next(a[1:] for a in sys.argv[1:] if a.startswith("@"))
+name = sys.argv[-2]
+with open(f"{D}/calls.log", "a") as f:
+    f.write("dig " + " ".join(sys.argv[1:]) + "\n")
+with open(f"{D}/world.json") as f:
+    dns = json.load(f)["dns"]
+print("\n".join(dns.get(f"{name}@{at}", dns.get(name, dns["lb"]))))

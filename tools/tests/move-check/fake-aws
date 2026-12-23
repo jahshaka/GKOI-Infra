@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""A stand-in for gkoi-aws: the elbv2 / secretsmanager reads of tools/gkoi-move-check. $FAKE_DIR/world.json: {fail: [operations],
+lb: {…overrides}, statd: {target group: healthy targets}, secret}; $FAKE_DIR/calls.log. No network."""
+import json, os, sys
+
+D = os.environ["FAKE_DIR"]
+A = sys.argv[1:]
+op = " ".join(A[:2])
+
+
+def opt(name):
+    return A[A.index(name) + 1]
+
+
+with open(f"{D}/calls.log", "a") as f:
+    f.write("aws " + " ".join(A) + "\n")
+with open(f"{D}/world.json") as f:
+    W = json.load(f)
+assert opt("--region") == "us-east-1", A
+if op in W["fail"]:
+    sys.stderr.write("An error occurred (AccessDenied)\n")
+    sys.exit(254)
+if op == "elbv2 describe-load-balancers":
+    print(json.dumps({"LoadBalancers": [{"DNSName": "gkoi-prod2-alb-222.us-east-1.elb.amazonaws.com", "Scheme": "internet-facing",
+                                         "State": {"Code": "active"}, **W["lb"]}]}))
+elif op == "elbv2 describe-target-groups":
+    print("arn:tg:" + opt("--names"))
+elif op == "elbv2 describe-target-health":
+    print(json.dumps({"TargetHealthDescriptions": [{"TargetHealth": {"State": "healthy"}}] * W["statd"][opt("--target-group-arn").split(":")[-1]]}))
+elif op == "secretsmanager get-secret-value":
+    assert opt("--secret-id") == "gkoi/prod2/edge/site-origin"
+    print(W["secret"])
+else:
+    sys.exit(f"fake-aws: unexpected call: {A}")
