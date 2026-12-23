@@ -60,6 +60,11 @@ override_data {
   }
 }
 
+# The runs never depend on the committed control-home.json (one run below reads the file itself).
+variables {
+  control_home = "usw2"
+}
+
 # 1. The committed defaults (audit N2: the audited tree is the applied tree): ALL FOUR stores are created, empty, with
 # D1's sizes; no other new rule. CHANGED 2026-12-18 (RETIRE-OLD-SHARED-STORES): the old shared RDS / Valkey, their
 # peer rules and var.valkey_peer_cidrs are gone — only their three log groups stay, until their retention runs out.
@@ -429,6 +434,64 @@ run "efs_admits_cms_sg" {
     condition     = aws_vpc_security_group_ingress_rule.efs_from_cms_tasks[0].referenced_security_group_id == "sg-0cms" && aws_vpc_security_group_ingress_rule.efs_from_cms_tasks[0].from_port == 2049
     error_message = "the EFS rule is NFS from the cms product SG"
   }
+}
+
+# 6b. The disk's lock (SPEC-PROD-MOVE-TO-VIRGINIA-V3 rule 5d): with the control plane in us-west-2 the disk has its one
+# rule, from the shared task SG, as before the lock existed.
+run "efs_at_usw2_admits_the_tasks_as_before" {
+  command = plan
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.efs_from_tasks) == 1 && length(aws_vpc_security_group_ingress_rule.efs_from_cms_tasks) == 0
+    error_message = "home = usw2: exactly one EFS rule, the shared task SG's"
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.efs_from_tasks[0].referenced_security_group_id == "sg-0shared" && aws_vpc_security_group_ingress_rule.efs_from_tasks[0].from_port == 2049 && aws_vpc_security_group_ingress_rule.efs_from_tasks[0].to_port == 2049
+    error_message = "the rule is NFS from the shared ECS task SG"
+  }
+}
+
+# With the control plane in us-east-1 no task reaches this (old) disk, whatever efs_admits_cms_sg says; the disk, its
+# mount targets and the stores stay.
+run "efs_at_use1_admits_no_task" {
+  command = plan
+
+  variables {
+    control_home      = "use1"
+    efs_admits_cms_sg = true
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.efs_from_tasks) == 0 && length(aws_vpc_security_group_ingress_rule.efs_from_cms_tasks) == 0
+    error_message = "home = use1: the old disk admits no task"
+  }
+  assert {
+    condition     = length(aws_efs_mount_target.cms) == 2 && length(module.store) == 4 && alltrue([for m in module.store : m.shape.db_deletion_protection])
+    error_message = "home = use1 removes nothing else: the disk's mount targets and the four protected stores stay"
+  }
+}
+
+run "control_home_from_the_file" {
+  command = plan
+
+  variables {
+    control_home = null
+  }
+
+  assert {
+    condition     = local.control_home == jsondecode(file("../control-home.json")).home && length(aws_vpc_security_group_ingress_rule.efs_from_tasks) == (local.control_home == "usw2" ? 1 : 0)
+    error_message = "without the variable the stack follows envs/prod2/control-home.json"
+  }
+}
+
+run "unknown_control_home_refused" {
+  command = plan
+
+  variables {
+    control_home = "us-east-1"
+  }
+
+  expect_failures = [aws_security_group.efs]
 }
 
 # ---------------------------------------------------------------------------------------------------------------

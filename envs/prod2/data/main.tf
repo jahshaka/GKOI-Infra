@@ -36,6 +36,10 @@ data "terraform_remote_state" "media" {
 locals {
   net      = data.terraform_remote_state.network.outputs
   tasks_sg = local.net.ecs_tasks_security_group_id
+
+  # Where the control plane lives: envs/prod2/control-home.json, unless the variable is set (tests). At use1 (the move to
+  # Virginia, SPEC-PROD-MOVE-TO-VIRGINIA-V3 rule 5d) this disk is the OLD copy and admits no task.
+  control_home = var.control_home != null ? var.control_home : jsondecode(file("${path.module}/../control-home.json")).home
 }
 
 # =================================================================================================================
@@ -77,9 +81,17 @@ resource "aws_security_group" "efs" {
   description = "EFS: NFS from the ECS tasks only"
   vpc_id      = local.net.home_vpc_id
   tags        = { Name = "gkoi-prod2-efs" }
+
+  lifecycle {
+    precondition {
+      condition     = contains(["usw2", "use1"], local.control_home)
+      error_message = "envs/prod2/control-home.json: home is usw2 or use1 (any other value would drop the disk's NFS rule)."
+    }
+  }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "efs_from_tasks" {
+  count                        = local.control_home == "usw2" ? 1 : 0
   security_group_id            = aws_security_group.efs.id
   description                  = "NFS from the ECS tasks"
   ip_protocol                  = "tcp"
@@ -155,7 +167,7 @@ resource "aws_efs_file_system_policy" "cms" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "efs_from_cms_tasks" {
-  count                        = var.efs_admits_cms_sg ? 1 : 0
+  count                        = var.efs_admits_cms_sg && local.control_home == "usw2" ? 1 : 0
   security_group_id            = aws_security_group.efs.id
   description                  = "NFS from the cms product tasks"
   ip_protocol                  = "tcp"

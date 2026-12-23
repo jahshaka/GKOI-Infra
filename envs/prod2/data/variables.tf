@@ -124,6 +124,12 @@ variable "alerts_topic_name" {
   default     = "gkoi-ops-alerts"
 }
 
+variable "control_home" {
+  description = "Where the control plane lives (usw2 | use1). null = envs/prod2/control-home.json; only the offline tests set it."
+  type        = string
+  default     = null
+}
+
 variable "efs_admits_cms_sg" {
   description = "Add an NFS rule from the cms product task SG to the EFS SG (additive; the shared-SG rule goes in B8)."
   type        = bool
