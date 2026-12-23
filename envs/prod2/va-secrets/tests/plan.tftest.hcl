@@ -180,8 +180,9 @@ run "tasks" {
       "gkoi/prod2/engine/GOOGLE_CLIENT_SECRET",
       "gkoi/prod2/engine/KICK_CLIENT_SECRET",
       "gkoi/prod2/edge/site-roles-door",
+      "gkoi/prod2/edge/site-origin",
     ] : "optional|${n}|${n}"])
-    error_message = "Only these six may be empty on both sides."
+    error_message = "Only these seven may be empty on both sides (site-origin: the origin lock is off on PROD, the old secret has never held a value)."
   }
   assert {
     condition = (
