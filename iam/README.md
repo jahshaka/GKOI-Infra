@@ -47,6 +47,24 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
   --policy-document file://iam/gkoi-orchestrator-site-roles-door.json
 ```
 
+- `gkoi-orchestrator-va.json` — the move to us-east-1 (GKOIBuilder SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6): the `ops` policy's
+  us-east-1 twin (`envs/prod2/va-ops`), and what `tools/gkoi-move-*` and `gkoi-home-services` call. Attach it by hand
+  after `va-move` is applied, before the proofs. **Accept this first:** it names no `GetSecretValue`, but a RunTask caller
+  may override a container's command, and the move tasks hold the NEW databases' master passwords and roles that read the
+  secrets they copy; with the right to read their logs its holder could print them (the risk written at `stats-bootstrap`
+  below). When `va-move` goes (G4), take the move statements out; the SQL task's part stays. A role's inline policies may
+  hold 10,240 characters together, white space not counted, and this one is about 5,100: if AWS answers `LimitExceeded`,
+  attach it as a managed policy (limit 6,144).
+  Not in it: `GetSecretValue` on `site-origin` / `site-roles-door` (the `origin-lock` / `site-roles-door` twins, needed only
+  when the lock or the door is switched on in us-east-1) and `ssm:SendCommand` (the `-sprint` policy grants it everywhere):
+
+```bash
+aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-va \
+  --policy-document file://iam/gkoi-orchestrator-va.json
+# check from the dev box (prints the markers, no AccessDenied):
+gkoi-aws ssm get-parameter --region us-east-1 --name /gkoi/prod2/move/state --query Parameter.Value --output text
+```
+
 - `gkoi-orchestrator-upgrade-page.json` — what `tools/gkoi-upgrade-page` (the maintenance-page switch,
   `envs/prod2/upgrade-page`) needs: `cloudfront:DescribeKeyValueStore` (find the store by name) and
   `cloudfront-keyvaluestore:DescribeKeyValueStore`, `ListKeys`, `GetKey`, `UpdateKeys`, on the account's key-value

@@ -1,0 +1,324 @@
+# va-observability — the control plane's log groups (30 days) and alarms in us-east-1 (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6):
+# the HOME part of envs/prod2/observability under the same names. The media / game boxes' log groups and every dashboard
+# stay there: dashboard names are account-wide, so there is none here.
+# Reads the va-edge-alb and va-data stacks' state, so it applies after them, and before va-compute (whose tasks write to
+# these groups and do not create them).
+#
+# SILENT until the control plane lives here: no alarm has an action and the RDS event subscription is off unless
+# envs/prod2/control-home.json says use1. An alarm that is already in ALARM when its actions are switched on does not
+# ring until it next changes state: look at the alarm list after that apply.
+
+data "terraform_remote_state" "edge" {
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "prod2/va-edge-alb/terraform.tfstate"
+    region = "us-west-2"
+  }
+}
+
+data "terraform_remote_state" "data" {
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "prod2/va-data/terraform.tfstate"
+    region = "us-west-2"
+  }
+}
+
+locals {
+  edge = data.terraform_remote_state.edge.outputs
+  data = data.terraform_remote_state.data.outputs
+
+  # Where the control plane lives: envs/prod2/control-home.json, unless the variable is set (tests).
+  control_home       = var.control_home != null ? var.control_home : jsondecode(file("${path.module}/../control-home.json")).home
+  alerts_on          = local.control_home == "use1"
+  home_alarm_actions = local.alerts_on ? [module.logs.alerts_topic_arn] : []
+
+  product_db     = local.data.product_db
+  product_valkey = local.data.product_valkey
+
+  # One entry per Valkey member node, keyed by the node id (it carries the product's group name).
+  valkey_members = merge([
+    for p, v in local.product_valkey : { for m in v.member_clusters : m => { product = p, group = v.id } }
+  ]...)
+}
+
+# --- log groups -----------------------------------------------------------------------------------------------
+# Not here, because another stack owns them: engine-edge (va-compute), statd / stats-app (va-stats), ops-psql (va-ops),
+# move-* (va-secrets, va-move).
+
+module "logs" {
+  source            = "../../../modules/region-log-groups"
+  names             = concat([for n in var.ecs_log_streams : "/gkoi/prod2/ecs/${n}"], ["/gkoi/prod2/ops"])
+  retention_days    = var.log_retention_days
+  alerts_topic_name = var.alerts_topic_name
+}
+
+# --- alarms ---------------------------------------------------------------------------------------------------
+
+resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
+  alarm_name          = "gkoi-prod2-alb-5xx"
+  alarm_description   = "The ALB itself answered 5xx more than ${var.alb_5xx_per_5min} times in 5 minutes"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HTTPCode_ELB_5XX_Count"
+  dimensions          = { LoadBalancer = local.edge.alb_arn_suffix }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = var.alb_5xx_per_5min
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+
+  lifecycle {
+    precondition {
+      condition     = contains(["usw2", "use1"], local.control_home)
+      error_message = "envs/prod2/control-home.json: home must be usw2 or use1."
+    }
+  }
+}
+
+# Unhealthy targets: no targets = 0 / missing = OK.
+resource "aws_cloudwatch_metric_alarm" "tg_unhealthy" {
+  for_each            = local.edge.target_groups
+  alarm_name          = "gkoi-prod2-${each.key}-unhealthy"
+  alarm_description   = "${each.key}: an unhealthy target for 5 minutes"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "UnHealthyHostCount"
+  dimensions          = { LoadBalancer = local.edge.alb_arn_suffix, TargetGroup = each.value.arn_suffix }
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 5
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "efs_io_limit" {
+  alarm_name          = "gkoi-prod2-efs-io-limit"
+  alarm_description   = "EFS PercentIOLimit above 90% for 15 minutes"
+  namespace           = "AWS/EFS"
+  metric_name         = "PercentIOLimit"
+  dimensions          = { FileSystemId = local.data.efs_id }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = 90
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# --- per-product store alarms (SPEC-PROD-NO-CROSSOVER-V1 B4) ---------------------------------------------------
+
+resource "aws_cloudwatch_metric_alarm" "pg_cpu" {
+  for_each            = local.product_db
+  alarm_name          = "gkoi-prod2-pg-${each.key}-cpu-high"
+  alarm_description   = "${each.key} RDS CPU above ${var.rds_cpu_high_pct}% for 15 minutes"
+  namespace           = "AWS/RDS"
+  metric_name         = "CPUUtilization"
+  dimensions          = { DBInstanceIdentifier = each.value.instance_id }
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = var.rds_cpu_high_pct
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "pg_storage" {
+  for_each            = local.product_db
+  alarm_name          = "gkoi-prod2-pg-${each.key}-storage-low"
+  alarm_description   = "${each.key} RDS free storage below ${var.rds_free_storage_low_bytes} bytes"
+  namespace           = "AWS/RDS"
+  metric_name         = "FreeStorageSpace"
+  dimensions          = { DBInstanceIdentifier = each.value.instance_id }
+  statistic           = "Minimum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = var.rds_free_storage_low_bytes
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "pg_memory" {
+  for_each            = local.product_db
+  alarm_name          = "gkoi-prod2-pg-${each.key}-memory-low"
+  alarm_description   = "${each.key} RDS freeable memory below ${var.rds_freeable_memory_low_bytes} bytes for 15 minutes"
+  namespace           = "AWS/RDS"
+  metric_name         = "FreeableMemory"
+  dimensions          = { DBInstanceIdentifier = each.value.instance_id }
+  statistic           = "Minimum"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = var.rds_freeable_memory_low_bytes
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "pg_connections" {
+  for_each            = local.product_db
+  alarm_name          = "gkoi-prod2-pg-${each.key}-connections-high"
+  alarm_description   = "${each.key} RDS connections above ${var.rds_connections_high}"
+  namespace           = "AWS/RDS"
+  metric_name         = "DatabaseConnections"
+  dimensions          = { DBInstanceIdentifier = each.value.instance_id }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = var.rds_connections_high
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# Valkey: one alarm per MEMBER node on CacheClusterId (ReplicationGroupId may publish nothing). "missing" keeps a dead
+# dimension visible as INSUFFICIENT_DATA instead of a quiet OK.
+resource "aws_cloudwatch_metric_alarm" "valkey_member_memory" {
+  for_each            = local.valkey_members
+  alarm_name          = "${each.key}-memory-high"
+  alarm_description   = "${each.value.product} Valkey node ${each.key} memory above ${var.valkey_memory_high_pct}% (noeviction: writes fail when full)"
+  namespace           = "AWS/ElastiCache"
+  metric_name         = "DatabaseMemoryUsagePercentage"
+  dimensions          = { CacheClusterId = each.key }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = var.valkey_memory_high_pct
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "valkey_member_cpu" {
+  for_each            = local.valkey_members
+  alarm_name          = "${each.key}-cpu-high"
+  alarm_description   = "${each.value.product} Valkey node ${each.key} engine CPU above 80% for 15 minutes"
+  namespace           = "AWS/ElastiCache"
+  metric_name         = "EngineCPUUtilization"
+  dimensions          = { CacheClusterId = each.key }
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = 80
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# Only the replica reports ReplicationLag and the roles swap on a failover, so every member has one and a node that
+# is primary (no data) counts as not breaching.
+resource "aws_cloudwatch_metric_alarm" "valkey_member_lag" {
+  for_each            = local.valkey_members
+  alarm_name          = "${each.key}-replication-lag-high"
+  alarm_description   = "${each.value.product} Valkey node ${each.key} replication lag above ${var.valkey_replication_lag_high_s} s for 10 minutes (replica only)"
+  namespace           = "AWS/ElastiCache"
+  metric_name         = "ReplicationLag"
+  dimensions          = { CacheClusterId = each.key }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = var.valkey_replication_lag_high_s
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# A Multi-AZ failover, failure or low storage on any product instance reaches the alerts topic. ElastiCache's half
+# is notification_topic_arn on each replication group (va-data).
+resource "aws_db_event_subscription" "products" {
+  name             = "gkoi-prod2-pg-products"
+  sns_topic        = module.logs.alerts_topic_arn
+  source_type      = "db-instance"
+  source_ids       = sort([for p in values(local.product_db) : p.instance_id])
+  event_categories = ["failover", "failure", "availability", "low storage", "notification"]
+  enabled          = local.alerts_on
+}
+
+# --- the site's roles -----------------------------------------------------------------------------------------
+# NO healthy target is the outage the unhealthy-host alarm cannot see (0 unhealthy of 0 targets is "fine"), and each
+# group's own 5xx says which role is failing. Missing data = BREACHING for the first: a group with no healthy target
+# reports nothing. So it stands in ALARM (without an action) for as long as the site is parked here.
+locals {
+  site_web_tgs = { for k, v in local.edge.target_groups : k => v if contains(var.site_role_target_groups, k) }
+}
+
+resource "aws_cloudwatch_metric_alarm" "site_no_healthy_target" {
+  for_each            = local.site_web_tgs
+  alarm_name          = "gkoi-prod2-${each.key}-no-healthy-target"
+  alarm_description   = "${each.key}: no healthy target for 3 minutes (the site role behind it is down)"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HealthyHostCount"
+  dimensions          = { LoadBalancer = local.edge.alb_arn_suffix, TargetGroup = each.value.arn_suffix }
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 3
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "site_target_5xx" {
+  for_each            = local.site_web_tgs
+  alarm_name          = "gkoi-prod2-${each.key}-target-5xx"
+  alarm_description   = "${each.key}: more than ${var.alb_5xx_per_5min} target 5xx in 5 minutes"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HTTPCode_Target_5XX_Count"
+  dimensions          = { LoadBalancer = local.edge.alb_arn_suffix, TargetGroup = each.value.arn_suffix }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = var.alb_5xx_per_5min
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# The site's worker has no target group: its running task count instead (Container Insights is on in the cluster).
+# Missing data = OK (before the service exists). That nobody holds the timers lock is not visible from AWS: the site
+# raises its own alert for that, from every process.
+resource "aws_cloudwatch_metric_alarm" "site_worker_running" {
+  alarm_name          = "gkoi-prod2-cms-worker-not-running"
+  alarm_description   = "cms-worker (the site's timers / leader work): no running task for 5 minutes"
+  namespace           = "ECS/ContainerInsights"
+  metric_name         = "RunningTaskCount"
+  dimensions          = { ClusterName = var.ecs_cluster_name, ServiceName = "cms-worker" }
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 5
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.home_alarm_actions
+  ok_actions          = local.home_alarm_actions
+}
+
+# --- the engine api's streaming event (observability/streaming-event.tf, Q17.9) ----------------------------------
+# GKOI/Streaming IngestNoFreshReport, now published in us-east-1. The media boxes' filters and the "Streaming — event"
+# dashboard stay in the observability stack; its Q17.9 and live-session widgets read us-west-2 until they are re-pointed.
+
+module "stream_events" {
+  source        = "../../../modules/stream-event-filters"
+  name_prefix   = "gkoi-prod2-stream-use1"
+  namespace     = "GKOI/Streaming"
+  api_log_group = "/gkoi/prod2/ecs/engine-api"
+  depends_on    = [module.logs]
+}
