@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""A stand-in for gkoi-aws: the ssm / datasync / ecs / logs calls of tools/gkoi-move-efs. State in $FAKE_DIR: ssm.json
+(parameters by name), calls.log (one line per call), marks.log (every marker key that changed, in order), polls.json (the
+execution's statuses still to come), result.json (merged into the last answer), services.json (region → service →
+[wanted, running, pending]; may be a list of such maps, one per pair of reads). $FAKE_START=refuse: nothing starts.
+No network."""
+import json, os, sys
+
+D = os.environ["FAKE_DIR"]
+A = sys.argv[1:]
+op = " ".join(A[:2])
+
+
+def opt(name):
+    return A[A.index(name) + 1] if name in A else None
+
+
+def load(f):
+    with open(os.path.join(D, f)) as h:
+        return json.load(h)
+
+
+def put(f, text, mode="w"):
+    with open(os.path.join(D, f), mode) as h:
+        h.write(text)
+
+
+put("calls.log", " ".join(A) + "\n", "a")
+region = opt("--region")
+if region != "us-east-1" and not (region == "us-west-2" and op in ("ecs describe-services", "ecs list-tasks", "ecs describe-tasks")):
+    sys.exit(f"fake-aws: region {region} for {op}")
+ssm = load("ssm.json")
+
+if op == "ssm get-parameter":
+    print(ssm[opt("--name")])
+elif op == "ssm put-parameter":
+    r = json.load(open(opt("--cli-input-json")[len("file://"):]))
+    assert r["Overwrite"] is True and r["Type"] == "String" and r["Name"] == "/gkoi/prod2/move/state", r
+    old, new = json.loads(ssm[r["Name"]]), json.loads(r["Value"])
+    for k in sorted(set(old) | set(new)):
+        if old.get(k) != new.get(k):
+            put("marks.log", f"{k}={new.get(k, '-')}\n", "a")
+    ssm[r["Name"]] = r["Value"]
+    put("ssm.json", json.dumps(ssm))
+elif op == "datasync start-task-execution":
+    if os.environ.get("FAKE_START") == "refuse":
+        sys.stderr.write("An error occurred (InvalidRequestException)\n")
+        sys.exit(254)
+    print(opt("--task-arn") + "/execution/exec-1")
+elif op == "datasync describe-task-execution":
+    polls = load("polls.json")
+    status = polls.pop(0) if len(polls) > 1 else polls[0]
+    put("polls.json", json.dumps(polls))
+    answer = {"TaskExecutionArn": opt("--task-execution-arn"), "Status": status}
+    if status in ("SUCCESS", "ERROR"):
+        answer.update(load("result.json"))
+    elif status == "TRANSFERRING":  # the estimates are there once it has compared the disks
+        answer.update({k: v for k, v in load("result.json").items() if k.startswith("Estimated")})
+    print(json.dumps(answer))
+elif op == "ecs describe-services":
+    every = load("services.json")
+    if isinstance(every, list):
+        now = every[0]
+        if region == "us-east-1" and len(every) > 1:
+            put("services.json", json.dumps(every[1:]))
+    else:
+        now = every
+    i = A.index("--services") + 1
+    names = []
+    while i < len(A) and not A[i].startswith("--"):
+        names.append(A[i])
+        i += 1
+    here = now[region]
+    print(json.dumps({
+        "services": [{"serviceName": n, "desiredCount": here[n][0], "runningCount": here[n][1], "pendingCount": here[n][2]} for n in names if n in here],
+        "failures": [{"arn": n, "reason": "MISSING"} for n in names if n not in here],
+    }))
+elif op == "ecs list-tasks":  # tasks.json: region → [[family, last status], …]; ECS lists by the DESIRED status
+    if os.environ.get("FAKE_LIST") == region:
+        sys.stderr.write("An error occurred (AccessDeniedException)\n")
+        sys.exit(254)
+    want = opt("--desired-status")
+    print(json.dumps({"taskArns": [f"arn:aws:ecs:{region}:1:task/gkoi-prod2/{i}" for i, (f, s) in enumerate(load("tasks.json").get(region, []))
+                                   if (s in ("STOPPED", "STOPPING", "DEACTIVATING", "DEPROVISIONING")) == (want == "STOPPED")]}))
+elif op == "ecs describe-tasks":
+    i = A.index("--tasks") + 1
+    arns = [a for a in A[i:] if a.startswith("arn:")]
+    assert len(arns) <= 100, len(arns)
+    here = load("tasks.json")[region]
+    tasks = [{"taskArn": a, "lastStatus": here[int(a.split("/")[-1])][1],
+              "taskDefinitionArn": f"arn:aws:ecs:{region}:1:task-definition/{here[int(a.split('/')[-1])][0]}:7"} for a in arns]
+    print(json.dumps({"tasks": tasks[1:] if os.environ.get("FAKE_DESCRIBE") == "short" else tasks, "failures": []}))
+elif op == "datasync cancel-task-execution":
+    if os.environ.get("FAKE_CANCEL") == "refuse":
+        sys.exit(254)
+    put("polls.json", '["ERROR"]')
+elif op == "logs get-log-events":
+    print(json.dumps({"events": [{"message": "[ERROR] Verification failed: /a/b"}]}))
+else:
+    sys.exit(f"fake-aws: unexpected call: {A}")

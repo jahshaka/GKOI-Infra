@@ -1,0 +1,330 @@
+#!/usr/bin/env bash
+# gkoi-move-db: run ONE step of the database / Valkey move to us-east-1 (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B10) as a one-off task
+# of envs/prod2/va-move, wait for it, print its log and phase times, and keep the move's marker.
+#
+#   gkoi-move-db trial        <product>         rehearsal, product UP: copy -> settings -> verify -> reset, timed
+#   gkoi-move-db trial-keep   cms|fm|stats      the same, the copy stays on the new side (for the idle boot)
+#   gkoi-move-db create-empty engine            the role and an EMPTY database on the new side (for the idle boot)
+#   gkoi-move-db copy         <product> --yes   the final copy; the task refuses while ANY session is on the old database
+#   gkoi-move-db settings     <product>         role / database settings, old -> new, then compared
+#   gkoi-move-db verify       <product>         schema, rows, checksums, sequences, grants, owners, settings: old vs new
+#   gkoi-move-db ready        <product>         still equal, no write since that verify, no session on either side
+#   gkoi-move-db fence        <product> --yes   the old database refuses its app role; marker db.<product> = final
+#   gkoi-move-db unfence      <product> --yes   BACK: undo the fence (refused once a media box has rolled)
+#   gkoi-move-db reset        <product> --yes   drop the product's database on the NEW side
+#   gkoi-move-db reach        <product> [--targets "h:p ..." --expect-open "h:p ..."]   TCP probes, then both sign-ins
+#   gkoi-move-db keys engine check              the engine's one carried key, old vs new (read-only)
+#   gkoi-move-db keys engine copy-keys --yes    carry that key old -> new
+#   gkoi-move-db flush-new    cms|engine|fm --yes   empty a NEW Valkey (after the idle boot)
+#   gkoi-move-db state                          print the markers
+#   gkoi-move-db logs         <new directory>   save every task log (they are deleted with va-move)
+#
+#   <product>  cms | engine | fm | stats        --dry-run  print the RunTask request and start nothing
+#
+# Order at the switch: copy, settings, verify, ready, fence. The marker db.<product> in SSM /gkoi/prod2/move/state
+# (us-east-1, one flat JSON object shared with the other move tools) follows it, and each step needs the one before:
+#   none | failed -> copying -> copied -> verified -> ready -> final      (trial-kept, empty: reset first)
+# unfenced (after unfence): verify, when the copy still counts (a fence that was cut off); else reset, then copy.
+# One task per product: a step is refused while a task of its family runs (the task takes a lock of its own, too: exit
+# 18). A lost reply to RunTask is asked again with the same client token, which cannot start a second task.
+# "final" = ready was green AND the old database is fenced. Then every step that could change the new side is refused
+# here, and by the task itself (it sees the fence). db.<product>.freshness carries the verify's token to ready and fence.
+# Writers of the parameter take the lock ~/.cache/gkoi/move-state.lock (read, change one key, write).
+# The home is the one va-move was last APPLIED with, not control-home.json: at S6 the file already says use1.
+# reach without --targets: every old and new database; open must be the four old ones (a security group cannot be named
+# across regions, so the old side admits the new subnets; the password decides) and of the new ones only the product's own.
+# The run overrides MODE (+ REACH_TARGETS / EXPECT_OPEN, READY_FRESHNESS) and nothing else: never a host, never a secret.
+# The caller needs, in us-east-1: ssm:GetParameter on /gkoi/prod2/move/db-run-config and /gkoi/prod2/move/state,
+# ssm:PutParameter on the latter; ecs:ListTasks; ecs:RunTask on gkoi-prod2-move-db-* and gkoi-prod2-move-valkey-*; iam:PassRole on
+# /gkoi/gkoi-prod2-exec-move-db-*-use1 and -valkey-*-use1; ecs:DescribeTasks; logs:GetLogEvents (and, for
+# logs, logs:DescribeLogStreams) on /gkoi/prod2/ecs/move-db.
+# Exit: the task's own code (envs/prod2/va-move/scripts: copy.sh, valkey-keys.sh list them; 9 = the old side is not
+# parked, 11 = old and new differ, 14 = not ready, 15 = locked, 17 = a lock on the old side: retry, 18 = another task
+# runs), 1 on a tool error or a refusal, 2 on usage.
+set -euo pipefail
+GKOI_POLL_SECONDS="${GKOI_POLL_SECONDS:-5}" # these waits are dark time
+# shellcheck disable=SC2034 # read by say/die in lib/gkoi-tools.sh
+GKOI_TOOL=gkoi-move-db
+# shellcheck source=lib/gkoi-tools.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+TARGET=us-east-1
+PARAM=/gkoi/prod2/move/db-run-config
+STATE=/gkoi/prod2/move/state
+
+# --- arguments -----------------------------------------------------------------------------------------------------
+[ $# -ge 1 ] || usage
+CMD="$1"; shift
+case "$CMD" in
+  state) [ $# = 0 ] || usage; PRODUCT="" ;;
+  logs) [ $# = 1 ] || usage; PRODUCT="" OUTDIR="$(readlink -m -- "$1")"; shift ;;
+  -h|--help) usage ;;
+  *) [ $# -ge 1 ] || usage; PRODUCT="$1"; shift ;;
+esac
+KIND=copy MODE="$CMD"
+if [ "$CMD" = keys ]; then
+  [ $# -ge 1 ] || die "keys needs a mode: check | copy-keys"
+  KIND=keys MODE="$1"; shift
+fi
+[ "$CMD" != flush-new ] || KIND=keys
+YES=0 DRY=0 TARGETS="" EXPECT="" HAVE_TARGETS=0 HAVE_EXPECT=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yes) YES=1; shift ;;
+    --dry-run) DRY=1; shift ;;
+    --targets) [ $# -ge 2 ] || die "--targets needs a value"; TARGETS="$2"; HAVE_TARGETS=1; shift 2 ;;
+    --expect-open) [ $# -ge 2 ] || die "--expect-open needs a value"; EXPECT="$2"; HAVE_EXPECT=1; shift 2 ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+
+case "$CMD" in
+  state|logs|trial|trial-keep|create-empty|copy|settings|verify|ready|fence|unfence|reset|reach|flush-new) ;;
+  keys) case "$MODE" in check|copy-keys) ;; *) die "unknown keys mode '$MODE' (check | copy-keys)" ;; esac ;;
+  *) die "unknown command '$CMD' (gkoi-move-db --help)" ;;
+esac
+case "$PRODUCT" in
+  cms|engine|fm|stats) ;;
+  *) [ "$CMD" = state ] || [ "$CMD" = logs ] || die "unknown product '$PRODUCT' (cms | engine | fm | stats)" ;;
+esac
+[ "$CMD" != keys ] || [ "$PRODUCT" = engine ] || die "keys is for the engine only (the other stores start empty)"
+[ "$CMD" != create-empty ] || [ "$PRODUCT" = engine ] || die "create-empty is for the engine only (the others boot on a trial-keep copy)"
+[ "$CMD" != trial-keep ] || [ "$PRODUCT" != engine ] || die "trial-keep is not for the engine: its API ends streams it finds in its database (use trial, and create-empty)"
+[ "$CMD" != flush-new ] || [ "$PRODUCT" != stats ] || die "stats has no Valkey"
+case "$MODE" in
+  copy|fence|unfence|reset|copy-keys|flush-new) [ "$YES" = 1 ] || die "$MODE changes a $PRODUCT store: add --yes to run it" ;;
+esac
+host_ports_ok() { # <list>: space separated host:port words (may be empty)
+  local w words
+  read -r -a words <<<"$1" || true
+  for w in "${words[@]}"; do
+    [[ "$w" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}$ ]] || return 1
+  done
+}
+if [ "$HAVE_TARGETS$HAVE_EXPECT" != 00 ]; then
+  [ "$MODE" = reach ] || die "--targets / --expect-open are for reach only"
+  [ "$HAVE_TARGETS$HAVE_EXPECT" = 11 ] || die "give --targets and --expect-open together (--expect-open \"\" when every target must be BLOCKED)"
+  [ -n "${TARGETS// /}" ] || die "--targets is empty"
+  host_ports_ok "$TARGETS" || die "--targets must be host:port words, space separated (got '$TARGETS')"
+  host_ports_ok "$EXPECT" || die "--expect-open must be host:port words, space separated (got '$EXPECT')"
+  read -r -a expect_words <<<"$EXPECT" || true
+  for w in "${expect_words[@]}"; do [[ " $TARGETS " == *" $w "* ]] || die "--expect-open names $w, which is not in --targets"; done
+fi
+
+GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/gkoi-move-db.XXXXXX")"
+trap 'rm -rf "$GKOI_WORK"' EXIT
+
+# --- the markers ---------------------------------------------------------------------------------------------------
+LOCK="${GKOI_MOVE_LOCK:-$HOME/.cache/gkoi/move-state.lock}"
+state_read() { # prints the JSON object
+  local v
+  v="$(awsc ssm get-parameter --region "$TARGET" --name "$STATE" --query Parameter.Value --output text)" \
+    || die "cannot read SSM $STATE in $TARGET (is va-move applied?)"
+  jq -ce 'objects' <<<"$v" 2>/dev/null || die "SSM $STATE is not a JSON object"
+}
+state_val() { jq -r --arg k "$1" --arg d "$2" '.[$k] // $d | tostring' <<<"$MARKERS"; } # <key> <default>
+# db.<product> := <value>. The freshness token lives only as long as it means something.
+mark() { # <value> [<token>]
+  local now
+  mkdir -p "$(dirname "$LOCK")"
+  exec 9>"$LOCK"
+  flock -w 60 9 || die "the marker lock $LOCK is held: db.$PRODUCT was NOT set to '$1'"
+  now="$(state_read)" || exit 1
+  jq -n --argjson s "$now" --arg n "$STATE" --arg k "db.$PRODUCT" --arg v "$1" --arg t "${2:-}" '
+    ($s | .[$k] = $v
+        | if $t != "" then .[$k + ".freshness"] = $t
+          elif ($v | IN("verified", "ready", "final")) then . else del(.[$k + ".freshness"]) end) as $new
+    | {Name: $n, Type: "String", Overwrite: true, Value: ($new | tojson)}' >"$GKOI_WORK/put.json"
+  awsc ssm put-parameter --region "$TARGET" --cli-input-json file://put.json >/dev/null \
+    || die "cannot write SSM $STATE: db.$PRODUCT was NOT set to '$1'"
+  exec 9>&-
+  say "marker db.$PRODUCT = $1"
+}
+# <stream> <file>: every page of a log stream; returns 1 when a page cannot be read.
+read_log() {
+  local token="" page next n
+  : >"$2"
+  for ((n = 0; n < 1000; n++)); do
+    page="$(awsc logs get-log-events --region "$TARGET" --log-group-name "$GROUP" --log-stream-name "$1" --start-from-head \
+      ${token:+--next-token "$token"} --output json 2>/dev/null)" || return 1
+    jq -r '.events[].message' <<<"$page" >>"$2" || return 1
+    next="$(jq -r '.nextForwardToken // empty' <<<"$page")"
+    if [ -z "$next" ] || [ "$next" = "$token" ]; then return 0; fi
+    token="$next"
+  done
+  return 1
+}
+if [ "$CMD" = logs ]; then
+  [ ! -e "$OUTDIR" ] || die "$OUTDIR exists: name a new directory"
+  GROUP=/gkoi/prod2/ecs/move-db
+  streams="$(awsc logs describe-log-streams --region "$TARGET" --log-group-name "$GROUP" --output json)" || die "cannot list the streams of $GROUP"
+  jq -r '.logStreams[].logStreamName' <<<"$streams" >"$GKOI_WORK/streams" || die "cannot read the list of streams"
+  mkdir -p "$OUTDIR"
+  while read -r s; do
+    read_log "$s" "$OUTDIR/${s//\//_}.log" || die "$s could not be read to its end: $OUTDIR is INCOMPLETE"
+  done <"$GKOI_WORK/streams"
+  say "OK: $(wc -l <"$GKOI_WORK/streams") log streams of $GROUP saved in $OUTDIR"
+  exit 0
+fi
+MARKERS="$(state_read)" || exit 1
+if [ "$CMD" = state ]; then
+  jq -S . <<<"$MARKERS"
+  say "before va-move is destroyed: gkoi-move-db logs <directory> (its task logs go with it)" >&2
+  exit 0
+fi
+WAS="$(state_val "db.$PRODUCT" none)" BOXES="$(state_val boxes 0)" FRESH="" TOKEN_WAS="$(state_val "db.$PRODUCT.freshness" "")"
+
+# --- the run config --------------------------------------------------------------------------------------------------
+cfg="$(awsc ssm get-parameter --region "$TARGET" --name "$PARAM" --query Parameter.Value --output text)" \
+  || die "cannot read SSM $PARAM in $TARGET (is va-move applied?)"
+jq -e --arg r "$TARGET" '.target_region == $r and (.cluster_arn | startswith("arn:aws:ecs:" + $r + ":"))' <<<"$cfg" >/dev/null \
+  || die "REFUSED: the run config's target is not $TARGET"
+FAMILY="$(jq -r --arg k "$KIND" --arg p "$PRODUCT" '.families[$k][$p] // empty' <<<"$cfg")"
+if [ "$KIND" = copy ]; then WANT="gkoi-prod2-move-db-$PRODUCT" PREFIX="db-$PRODUCT"; else WANT="gkoi-prod2-move-valkey-$PRODUCT" PREFIX="valkey-$PRODUCT"; fi
+[ "$FAMILY" = "$WANT" ] || die "REFUSED: the run config names '$FAMILY' for $KIND $PRODUCT, not $WANT"
+jq -e --arg p "$PRODUCT" '(.subnets | type == "array" and length > 0) and (.security_groups[$p] | strings | length > 0) and (.log_group | strings | length > 0)' <<<"$cfg" >/dev/null \
+  || die "the run config $PARAM lacks its subnets / security group / log group"
+CLUSTER="$(jq -r .cluster_arn <<<"$cfg")" GROUP="$(jq -r .log_group <<<"$cfg")" HOME_APPLIED="$(jq -r '.home // empty' <<<"$cfg")"
+
+# --- may this step run now? -------------------------------------------------------------------------------------------
+case "$MODE" in
+  reach|check|verify|fence) ;;
+  *) [ "$HOME_APPLIED" = usw2 ] || die "$MODE REFUSED: va-move is applied with home '$HOME_APPLIED': the new side is the LIVE one" ;;
+esac
+case "$MODE:$WAS" in
+  reach:*|check:*|copy-keys:*|unfence:*) ;;
+  fence:final) ;; # a repeat: the task says what is there
+  *:final) die "$MODE REFUSED: db.$PRODUCT is final (the old database is fenced; the new copy is the only live one). Only unfence, for BACK" ;;
+  trial:none|trial:failed|trial-keep:none|trial-keep:failed|create-empty:none|create-empty:failed|copy:none|copy:failed) ;;
+  trial:*|trial-keep:*|create-empty:*|copy:*) die "$MODE REFUSED: the new side already holds something (db.$PRODUCT = $WAS): reset first" ;;
+  settings:copied|settings:verified|settings:ready|verify:copied|verify:verified|verify:ready|verify:unfenced) ;;
+  settings:*|verify:*) die "$MODE REFUSED: there is no final copy to work on (db.$PRODUCT = $WAS): copy first" ;;
+  ready:verified|ready:ready) ;;
+  ready:*) die "ready REFUSED: db.$PRODUCT = $WAS: a green verify comes first" ;;
+  fence:ready) ;;
+  fence:*) die "fence REFUSED: db.$PRODUCT = $WAS: a green ready comes first (fencing now would cut the live product off)" ;;
+esac
+case "$MODE" in unfence|copy-keys) [ "$BOXES" = 0 ] || die "$MODE REFUSED: $BOXES media box(es) already use the new side: past the point of no return" ;; esac
+case "$MODE" in
+  ready|fence)
+    FRESH="$(state_val "db.$PRODUCT.freshness" "")"
+    [[ "$FRESH" =~ ^ins=[0-9]+,upd=[0-9]+,del=[0-9]+,sha=[0-9a-f]{16}$ ]] || die "$MODE: the marker holds no verify token for $PRODUCT: verify again" ;;
+esac
+if [ "$MODE" = reach ] && [ "$HAVE_TARGETS" = 0 ]; then
+  TARGETS="$(jq -r '[.hosts.old[], .hosts.new[]] | join(" ")' <<<"$cfg")"
+  EXPECT="$(jq -r --arg p "$PRODUCT" '[.hosts.old[], .hosts.new[$p]] | join(" ")' <<<"$cfg")"
+fi
+
+# --- is one running? A failed look is not "none". ------------------------------------------------------------------------
+running() { # prints the ARNs of the family's tasks that are pending or running (desired status RUNNING)
+  awsc ecs list-tasks --region "$TARGET" --cluster "$CLUSTER" --family "$FAMILY" --desired-status RUNNING --output json | jq -r '.taskArns[]'
+}
+if [ "$DRY" = 0 ]; then
+  others="$(running)" || die "$MODE REFUSED: cannot tell whether a task of $FAMILY is running"
+  [ -z "$others" ] || die "$MODE REFUSED: a task of $FAMILY is running: $(tr '\n' ' ' <<<"$others")— wait for it, or stop it: aws ecs stop-task --region $TARGET --cluster $CLUSTER --task <arn>"
+fi
+
+# --- the request: MODE and its inputs from a fixed name list, so nothing else can be sent -----------------------------
+RUN_ID="move-db-$(date +%s)-$$-$RANDOM" # startedBy and clientToken: this run, and only this one
+jq -n --arg id "$RUN_ID" --argjson c "$cfg" --arg p "$PRODUCT" --arg fam "$FAMILY" --arg kind "$KIND" --arg mode "$MODE" --arg targets "$TARGETS" \
+      --arg expect "$EXPECT" --arg fresh "$FRESH" '
+  def e($n; $v): {name: $n, value: $v};
+  { cluster: $c.cluster_arn, taskDefinition: $fam, launchType: "FARGATE", platformVersion: "LATEST", count: 1, startedBy: $id, clientToken: $id,
+    networkConfiguration: { awsvpcConfiguration: { subnets: $c.subnets, securityGroups: [$c.security_groups[$p]], assignPublicIp: "DISABLED" } },
+    overrides: { containerOverrides: [ { name: $kind, environment: ([e("MODE"; $mode)]
+      + (if $mode == "reach" then [e("REACH_TARGETS"; $targets), e("EXPECT_OPEN"; $expect)] else [] end)
+      + (if $fresh != "" then [e("READY_FRESHNESS"; $fresh)] else [] end)) } ] } }' >"$GKOI_WORK/run-task.json"
+if [ "$DRY" = 1 ]; then
+  say "DRY RUN: $PRODUCT: $MODE (db.$PRODUCT = $WAS): the RunTask request, not sent:"
+  jq . "$GKOI_WORK/run-task.json"
+  exit 0
+fi
+
+# --- run -------------------------------------------------------------------------------------------------------------
+# The marker leaves its old value BEFORE the task can change anything, so a run cut off here never looks better than it is.
+case "$MODE" in
+  trial|trial-keep|copy) mark copying ;;
+  create-empty) mark creating ;;
+  reset) mark resetting ;;
+  settings) mark copied ;;
+  unfence) mark unfenced ;;
+esac
+say "$PRODUCT: $MODE with $FAMILY"
+t_start="$(date +%s)"
+ARN="" out="" answered=0
+for i in 1 2 3; do # the same client token each time: at most ONE task
+  if out="$(awsc ecs run-task --region "$TARGET" --cli-input-json file://run-task.json --output json)" && jq -e 'has("tasks")' <<<"$out" >/dev/null 2>&1; then
+    answered=1; break
+  fi
+  say "(no answer to run-task, asking again)"
+  sleep "$GKOI_POLL_SECONDS"
+done
+if [ "$answered" = 1 ]; then
+  ARN="$(jq -r '.tasks[0].taskArn // empty' <<<"$out")"
+  if [ -z "$ARN" ]; then # ECS said so itself: nothing runs, the old marker holds
+    case "$MODE" in trial|trial-keep|copy|create-empty|reset|settings|unfence) mark "$WAS" "$TOKEN_WAS" ;; esac
+    die "run-task started nothing: $(jq -c '.failures' <<<"$out")"
+  fi
+else # unknown: find it by this run's own name, else leave the marker as it is
+  for a in $(running || true); do
+    if d="$(awsc ecs describe-tasks --region "$TARGET" --cluster "$CLUSTER" --tasks "$a" --output json)" \
+      && [ "$(jq -r '.tasks[0].startedBy' <<<"$d")" = "$RUN_ID" ]; then ARN="$a"; fi
+  done
+  [ -n "$ARN" ] || die "run-task gave no answer: a task MAY have started. db.$PRODUCT stays '$(MARKERS="$(state_read)"; state_val "db.$PRODUCT" none)'. Look in ECS for startedBy $RUN_ID before the next step"
+fi
+TASK_ID="${ARN##*/}"
+say "started $ARN"
+last="" st="" d=""
+for ((i = 0; i < ${GKOI_POLL_MAX:-720}; i++)); do
+  if d="$(awsc ecs describe-tasks --region "$TARGET" --cluster "$CLUSTER" --tasks "$ARN" --output json)"; then
+    st="$(jq -r '.tasks[0].lastStatus' <<<"$d")"
+    [ "$st" = "$last" ] || { say "task $st ($(date -u +%H:%M:%S)Z)"; last="$st"; }
+    [ "$st" != STOPPED ] || break
+  else say "(poll failed, retrying)"; fi
+  sleep "$GKOI_POLL_SECONDS"
+done
+[ "$st" = STOPPED ] || die "the task did not stop in time (last status '$st'): $ARN — look at it before anything else; the marker stays '$(MARKERS="$(state_read)"; state_val "db.$PRODUCT" none)'"
+t_end="$(date +%s)"
+say "stopped: $(jq -r '.tasks[0].stoppedReason // "-"' <<<"$d")"
+rc="$(jq -r --arg c "$KIND" '.tasks[0].containers[] | select(.name == $c) | .exitCode // empty' <<<"$d")"
+
+STREAM="$PREFIX/$KIND/$TASK_ID"
+for i in 1 2 3 4; do # the last lines can reach the log a moment after the task stops
+  read_log "$STREAM" "$GKOI_WORK/log.txt" || say "(the log could not be read to its end)"
+  if grep -qE ' TIMES |_OK |ERROR: ' "$GKOI_WORK/log.txt" || [ "$i" = 4 ]; then break; fi
+  sleep "$GKOI_POLL_SECONDS"
+done
+say "--- log $GROUP $STREAM"
+if [ -s "$GKOI_WORK/log.txt" ]; then
+  grep -vE '\| same$' "$GKOI_WORK/log.txt" || true
+  same="$(grep -cE '\| same$' "$GKOI_WORK/log.txt" || true)"
+  [ "$same" = 0 ] || say "($same equal rows of the comparison not shown: they are in the log stream)"
+else say "(no log: the container did not start)"; fi
+say "--- task wall clock $((t_end - t_start))s (start + run + stop)"
+
+# --- the verdict and the marker ----------------------------------------------------------------------------------------
+if [ "$rc" = 0 ]; then
+  case "$MODE" in
+    trial|reset) mark none ;;
+    trial-keep) mark trial-kept ;;
+    create-empty) mark empty ;;
+    copy) mark copied ;;
+    verify)
+      FRESH="$(sed -nE 's/.*FRESHNESS (ins=[0-9]+,upd=[0-9]+,del=[0-9]+,sha=[0-9a-f]{16})$/\1/p' "$GKOI_WORK/log.txt" | tail -1)"
+      [ -n "$FRESH" ] || { mark copied; die "verify passed but its FRESHNESS line is not in the log yet: verify again"; }
+      mark verified "$FRESH" ;;
+    ready) mark ready ;;
+    fence) mark final ;;
+  esac
+  say "OK: $MODE ($PRODUCT) exit 0"
+  exit 0
+fi
+case "$MODE:$rc" in
+  *:18) say "another task of $PRODUCT held the lock: this run did nothing; the other run sets the marker" ;;
+  trial:*|trial-keep:*|create-empty:*|copy:*) mark failed ;;
+  verify:*|ready:*|fence:14) mark copied ;;
+esac
+say "ERROR: $MODE ($PRODUCT) did not succeed ($KIND exit ${rc:-none})" >&2
+if [[ "$rc" =~ ^[0-9]+$ ]]; then exit "$rc"; fi
+exit 1
