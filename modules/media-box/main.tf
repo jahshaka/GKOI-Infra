@@ -146,6 +146,18 @@ resource "aws_vpc_security_group_ingress_rule" "engine_cidr" {
   cidr_ipv4         = var.home_cidr
 }
 
+# More home VPCs (var.extra_home_cidrs), the usw2 box too: rules of their own beside the two above, whose addresses stay
+# as they are, so adding or removing a home replaces nothing.
+resource "aws_vpc_security_group_ingress_rule" "engine_extra_cidr" {
+  for_each          = { for p in setproduct(var.extra_home_cidrs, local.private_tcp) : "${p[0]}#${p[1]}" => { cidr = p[0], port = tonumber(p[1]) } }
+  security_group_id = aws_security_group.box.id
+  description       = "Engine (home VPC ${each.value.cidr}, peered) to pool port ${each.value.port}"
+  ip_protocol       = "tcp"
+  from_port         = each.value.port
+  to_port           = each.value.port
+  cidr_ipv4         = each.value.cidr
+}
+
 # A5 between the boxes of one region (max_boxes > 1): a box's origin proxies a sibling's session to its private HLS port.
 resource "aws_vpc_security_group_ingress_rule" "pool_hls_self" {
   for_each                     = local.multi ? toset([for p in local.pool_hls : tostring(p)]) : toset([])

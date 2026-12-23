@@ -3,8 +3,10 @@
 # resources are checked in modules/media-box/tests/slots.tftest.hcl. Run from envs/prod2/media:
 #   docker run --rm --entrypoint sh -v "$PWD/../../..":/w -w /w/envs/prod2/media hashicorp/terraform:1.9.8 \
 #     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test -filter=tests/multi.tftest.hcl'
-# (2026-12-07: plan.tftest.hcl and imports-118.tf's import blocks are red under mocks on main — this file runs alone,
-# from a copy of the stack without imports-118.tf; README "Validate (offline)".)
+
+variables {
+  control_home = "usw2" # pinned, whatever control-home.json says (control-home.tftest.hcl has both homes)
+}
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {

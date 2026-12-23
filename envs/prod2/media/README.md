@@ -766,10 +766,11 @@ env change looks like this; `--allow-destroy`) and the two services updated in p
 m6in + pacing (2026-12-07): `tools/tests/media-pacing/run.sh` (the sysctl file, the NIC re-root onto fq per queue, the
 idle / boot guard, the optional maxrate root + its boot unit, `check`'s pacing line; stubbed tc / sysctl / systemctl) and
 the runs `m6in_and_pacing_defaults` / `fq_maxrate_*` at the end of `tests/multi.tftest.hcl`.
-Multi-server (2026-12-07): `modules/media-box/tests/slots.tftest.hcl` (from `modules/media-box`), `tests/multi.tftest.hcl`
-(`terraform test -filter=tests/multi.tftest.hcl` on a copy of this stack WITHOUT `imports-118.tf` — its import blocks and
-`plan.tftest.hcl`'s `live_records_plan` are red under mocks on main), and `tools/tests/media-slots/run.sh` (the slot
-claim + certificate cache + compose render, stubbed AWS CLI / certbot / IMDS).
+Multi-server (2026-12-07): `modules/media-box/tests/slots.tftest.hcl` (from `modules/media-box`), `tests/multi.tftest.hcl`,
+and `tools/tests/media-slots/run.sh` (the slot claim + certificate cache + compose render, stubbed AWS CLI / certbot /
+IMDS). All three files of `tests/` run together: a plain `terraform test` here, and the runner does it before every plan
+of this stack (`TEST_STACKS` in `tools/tf-run.sh`). Import blocks do not run under mock providers and turn the whole
+suite red: delete an imports file once it is applied.
 `terraform fmt -check`, `validate` (`init -backend=false`) and `terraform test` (tests/plan.tftest.hcl: mock providers,
 no AWS call — three regions, the default four, Tokyo's defaults + its live-name switch, an unknown region key, a bad pool
 count, the live-records switch, the rehearsal switch; the runs share one state, so their ORDER matters — see the file) in `hashicorp/terraform:1.9`;

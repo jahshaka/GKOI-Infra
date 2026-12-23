@@ -1,0 +1,312 @@
+{
+  "apne1": {
+    "acme": {
+      "email": "",
+      "staging": false
+    },
+    "agent_env": {
+      "APP_ENV": "production",
+      "ENGINE_HOME_REGION": "us-west-2",
+      "GEOIP_COUNTRY_FILE": "/app/geoip/dbip-country-lite.csv",
+      "HTTP_KEEPALIVE_MS": "55000",
+      "INGEST_ACCEPTING_METRIC": "1",
+      "INGEST_AUTO_HOST": "stream.gkoi.com",
+      "LOG_LEVEL": "info",
+      "MK_POOL_API_USER": "mkpool",
+      "MK_POOL_REQUIRE_AUTH": "1",
+      "MK_RECORDINGS_DISK_CAP_MB": "2048",
+      "S3_BUCKET": "gkoi-beta-vods",
+      "S3_ENDPOINT_INTERNAL": "https://s3.us-west-2.amazonaws.com",
+      "S3_ENDPOINT_PUBLIC": "https://s3.us-west-2.amazonaws.com",
+      "S3_REGION": "us-west-2"
+    },
+    "cert_hosts": [
+      "stream-apne1-p2.gkoi.com",
+      "origin-live-apne1-p2.gkoi.com",
+      "stream-apne1.gkoi.com",
+      "origin-live-apne1.gkoi.com"
+    ],
+    "cert_sans": {
+      "stream-apne1.gkoi.com": [
+        "stream.gkoi.com"
+      ]
+    },
+    "cw": {
+      "log_prefix": "/gkoi/prod2/media/apne1",
+      "namespace": "GKOI/Media"
+    },
+    "drain_max_minutes": 120,
+    "ecr_registry": "127214190346.dkr.ecr.ap-northeast-1.amazonaws.com",
+    "home_region": "us-west-2",
+    "key": "apne1",
+    "label": "Tokyo",
+    "live_origin_base": "https://live.gkoi.com",
+    "origin_host": "origin-live-apne1.gkoi.com",
+    "origin_max_conns_per_viewer": 100,
+    "origin_verify_json_key": "",
+    "pool_count": 2,
+    "portal_internal_url": "http://internal-gkoi-prod2-engine-internal-1.us-west-2.elb.amazonaws.com:3000",
+    "region": "ap-northeast-1",
+    "secrets": {
+      "MEDIA_ORIGIN_VERIFY_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/media/apne1/origin-verify-Old014",
+      "MK_POOL_API_PASS": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_API_PASS-Old003",
+      "MK_POOL_READ_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_READ_SECRET-Old004",
+      "PREVIEW_TOKEN_KEY": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/PREVIEW_TOKEN_KEY-Old005",
+      "REDIS_URL": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/REDIS_URL-Old001",
+      "RELAY_SHARED_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/RELAY_SHARED_SECRET-Old002"
+    },
+    "secrets_region": "us-west-2",
+    "srt": true,
+    "stream_host": "stream-apne1.gkoi.com",
+    "udp_buffer_bytes": 4194304,
+    "v": 1
+  },
+  "apse1": {
+    "acme": {
+      "email": "",
+      "staging": false
+    },
+    "agent_env": {
+      "APP_ENV": "production",
+      "ENGINE_HOME_REGION": "us-west-2",
+      "GEOIP_COUNTRY_FILE": "/app/geoip/dbip-country-lite.csv",
+      "HTTP_KEEPALIVE_MS": "55000",
+      "INGEST_ACCEPTING_METRIC": "1",
+      "INGEST_AUTO_HOST": "stream.gkoi.com",
+      "LOG_LEVEL": "info",
+      "MK_POOL_API_USER": "mkpool",
+      "MK_POOL_REQUIRE_AUTH": "1",
+      "MK_RECORDINGS_DISK_CAP_MB": "2048",
+      "S3_BUCKET": "gkoi-beta-vods",
+      "S3_ENDPOINT_INTERNAL": "https://s3.us-west-2.amazonaws.com",
+      "S3_ENDPOINT_PUBLIC": "https://s3.us-west-2.amazonaws.com",
+      "S3_REGION": "us-west-2"
+    },
+    "cert_hosts": [
+      "stream-apse1-p2.gkoi.com",
+      "origin-live-apse1-p2.gkoi.com",
+      "stream-apse1.gkoi.com",
+      "origin-live-apse1.gkoi.com"
+    ],
+    "cert_sans": {
+      "stream-apse1.gkoi.com": [
+        "stream.gkoi.com"
+      ]
+    },
+    "cw": {
+      "log_prefix": "/gkoi/prod2/media/apse1",
+      "namespace": "GKOI/Media"
+    },
+    "drain_max_minutes": 120,
+    "ecr_registry": "127214190346.dkr.ecr.ap-southeast-1.amazonaws.com",
+    "home_region": "us-west-2",
+    "key": "apse1",
+    "label": "Singapore",
+    "live_origin_base": "https://live.gkoi.com",
+    "origin_host": "origin-live-apse1.gkoi.com",
+    "origin_max_conns_per_viewer": 100,
+    "origin_verify_json_key": "",
+    "pool_count": 2,
+    "portal_internal_url": "http://internal-gkoi-prod2-engine-internal-1.us-west-2.elb.amazonaws.com:3000",
+    "region": "ap-southeast-1",
+    "secrets": {
+      "MEDIA_ORIGIN_VERIFY_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/media/apse1/origin-verify-Old015",
+      "MK_POOL_API_PASS": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_API_PASS-Old003",
+      "MK_POOL_READ_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_READ_SECRET-Old004",
+      "PREVIEW_TOKEN_KEY": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/PREVIEW_TOKEN_KEY-Old005",
+      "REDIS_URL": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/REDIS_URL-Old001",
+      "RELAY_SHARED_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/RELAY_SHARED_SECRET-Old002"
+    },
+    "secrets_region": "us-west-2",
+    "srt": true,
+    "stream_host": "stream-apse1.gkoi.com",
+    "udp_buffer_bytes": 4194304,
+    "v": 1
+  },
+  "euc1": {
+    "acme": {
+      "email": "",
+      "staging": false
+    },
+    "agent_env": {
+      "APP_ENV": "production",
+      "ENGINE_HOME_REGION": "us-west-2",
+      "GEOIP_COUNTRY_FILE": "/app/geoip/dbip-country-lite.csv",
+      "HTTP_KEEPALIVE_MS": "55000",
+      "INGEST_ACCEPTING_METRIC": "1",
+      "INGEST_AUTO_HOST": "stream.gkoi.com",
+      "LOG_LEVEL": "info",
+      "MK_POOL_API_USER": "mkpool",
+      "MK_POOL_REQUIRE_AUTH": "1",
+      "MK_RECORDINGS_DISK_CAP_MB": "2048",
+      "S3_BUCKET": "gkoi-beta-vods",
+      "S3_ENDPOINT_INTERNAL": "https://s3.us-west-2.amazonaws.com",
+      "S3_ENDPOINT_PUBLIC": "https://s3.us-west-2.amazonaws.com",
+      "S3_REGION": "us-west-2"
+    },
+    "cert_hosts": [
+      "stream-euc1-p2.gkoi.com",
+      "origin-live-euc1-p2.gkoi.com",
+      "stream-euc1.gkoi.com",
+      "origin-live-euc1.gkoi.com"
+    ],
+    "cert_sans": {
+      "stream-euc1.gkoi.com": [
+        "stream.gkoi.com"
+      ]
+    },
+    "cw": {
+      "log_prefix": "/gkoi/prod2/media/euc1",
+      "namespace": "GKOI/Media"
+    },
+    "drain_max_minutes": 120,
+    "ecr_registry": "127214190346.dkr.ecr.eu-central-1.amazonaws.com",
+    "home_region": "us-west-2",
+    "key": "euc1",
+    "label": "Frankfurt",
+    "live_origin_base": "https://live.gkoi.com",
+    "origin_host": "origin-live-euc1.gkoi.com",
+    "origin_max_conns_per_viewer": 100,
+    "origin_verify_json_key": "",
+    "pool_count": 2,
+    "portal_internal_url": "http://internal-gkoi-prod2-engine-internal-1.us-west-2.elb.amazonaws.com:3000",
+    "region": "eu-central-1",
+    "secrets": {
+      "MEDIA_ORIGIN_VERIFY_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/media/euc1/origin-verify-Old012",
+      "MK_POOL_API_PASS": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_API_PASS-Old003",
+      "MK_POOL_READ_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_READ_SECRET-Old004",
+      "PREVIEW_TOKEN_KEY": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/PREVIEW_TOKEN_KEY-Old005",
+      "REDIS_URL": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/REDIS_URL-Old001",
+      "RELAY_SHARED_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/RELAY_SHARED_SECRET-Old002"
+    },
+    "secrets_region": "us-west-2",
+    "srt": true,
+    "stream_host": "stream-euc1.gkoi.com",
+    "udp_buffer_bytes": 4194304,
+    "v": 1
+  },
+  "use1": {
+    "acme": {
+      "email": "",
+      "staging": false
+    },
+    "agent_env": {
+      "APP_ENV": "production",
+      "ENGINE_HOME_REGION": "us-west-2",
+      "GEOIP_COUNTRY_FILE": "/app/geoip/dbip-country-lite.csv",
+      "HTTP_KEEPALIVE_MS": "55000",
+      "INGEST_ACCEPTING_METRIC": "1",
+      "INGEST_AUTO_HOST": "stream.gkoi.com",
+      "LOG_LEVEL": "info",
+      "MK_POOL_API_USER": "mkpool",
+      "MK_POOL_REQUIRE_AUTH": "1",
+      "MK_RECORDINGS_DISK_CAP_MB": "2048",
+      "S3_BUCKET": "gkoi-beta-vods",
+      "S3_ENDPOINT_INTERNAL": "https://s3.us-west-2.amazonaws.com",
+      "S3_ENDPOINT_PUBLIC": "https://s3.us-west-2.amazonaws.com",
+      "S3_REGION": "us-west-2"
+    },
+    "cert_hosts": [
+      "stream-use1-p2.gkoi.com",
+      "origin-live-use1-p2.gkoi.com",
+      "stream-use1.gkoi.com",
+      "origin-live-use1.gkoi.com"
+    ],
+    "cert_sans": {
+      "stream-use1.gkoi.com": [
+        "stream.gkoi.com"
+      ]
+    },
+    "cw": {
+      "log_prefix": "/gkoi/prod2/media/use1",
+      "namespace": "GKOI/Media"
+    },
+    "drain_max_minutes": 120,
+    "ecr_registry": "127214190346.dkr.ecr.us-east-1.amazonaws.com",
+    "home_region": "us-west-2",
+    "key": "use1",
+    "label": "Virginia",
+    "live_origin_base": "https://live.gkoi.com",
+    "origin_host": "origin-live-use1.gkoi.com",
+    "origin_max_conns_per_viewer": 100,
+    "origin_verify_json_key": "",
+    "pool_count": 2,
+    "portal_internal_url": "http://internal-gkoi-prod2-engine-internal-1.us-west-2.elb.amazonaws.com:3000",
+    "region": "us-east-1",
+    "secrets": {
+      "MEDIA_ORIGIN_VERIFY_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/media/use1/origin-verify-Old013",
+      "MK_POOL_API_PASS": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_API_PASS-Old003",
+      "MK_POOL_READ_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_READ_SECRET-Old004",
+      "PREVIEW_TOKEN_KEY": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/PREVIEW_TOKEN_KEY-Old005",
+      "REDIS_URL": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/REDIS_URL-Old001",
+      "RELAY_SHARED_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/RELAY_SHARED_SECRET-Old002"
+    },
+    "secrets_region": "us-west-2",
+    "srt": true,
+    "stream_host": "stream-use1.gkoi.com",
+    "udp_buffer_bytes": 4194304,
+    "v": 1
+  },
+  "usw2": {
+    "acme": {
+      "email": "",
+      "staging": false
+    },
+    "agent_env": {
+      "APP_ENV": "production",
+      "ENGINE_HOME_REGION": "us-west-2",
+      "GEOIP_COUNTRY_FILE": "/app/geoip/dbip-country-lite.csv",
+      "HTTP_KEEPALIVE_MS": "55000",
+      "INGEST_ACCEPTING_METRIC": "1",
+      "INGEST_AUTO_HOST": "stream.gkoi.com",
+      "LOG_LEVEL": "info",
+      "MK_POOL_API_USER": "mkpool",
+      "MK_POOL_REQUIRE_AUTH": "1",
+      "MK_RECORDINGS_DISK_CAP_MB": "2048",
+      "S3_BUCKET": "gkoi-beta-vods",
+      "S3_ENDPOINT_INTERNAL": "https://s3.us-west-2.amazonaws.com",
+      "S3_ENDPOINT_PUBLIC": "https://s3.us-west-2.amazonaws.com",
+      "S3_REGION": "us-west-2"
+    },
+    "cert_hosts": [
+      "stream-usw2-p2.gkoi.com",
+      "origin-live-usw2-p2.gkoi.com",
+      "stream-usw2.gkoi.com",
+      "origin-live-usw2.gkoi.com"
+    ],
+    "cert_sans": {
+      "stream-usw2.gkoi.com": [
+        "stream.gkoi.com"
+      ]
+    },
+    "cw": {
+      "log_prefix": "/gkoi/prod2/media/usw2",
+      "namespace": "GKOI/Media"
+    },
+    "drain_max_minutes": 120,
+    "ecr_registry": "127214190346.dkr.ecr.us-west-2.amazonaws.com",
+    "home_region": "us-west-2",
+    "key": "usw2",
+    "label": "Oregon",
+    "live_origin_base": "https://live.gkoi.com",
+    "origin_host": "origin-live-usw2.gkoi.com",
+    "origin_max_conns_per_viewer": 100,
+    "origin_verify_json_key": "",
+    "pool_count": 2,
+    "portal_internal_url": "http://internal-gkoi-prod2-engine-internal-1.us-west-2.elb.amazonaws.com:3000",
+    "region": "us-west-2",
+    "secrets": {
+      "MEDIA_ORIGIN_VERIFY_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/media/usw2/origin-verify-Old011",
+      "MK_POOL_API_PASS": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_API_PASS-Old003",
+      "MK_POOL_READ_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/MK_POOL_READ_SECRET-Old004",
+      "PREVIEW_TOKEN_KEY": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/PREVIEW_TOKEN_KEY-Old005",
+      "REDIS_URL": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/REDIS_URL-Old001",
+      "RELAY_SHARED_SECRET": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/engine/RELAY_SHARED_SECRET-Old002"
+    },
+    "secrets_region": "us-west-2",
+    "srt": true,
+    "stream_host": "stream-usw2.gkoi.com",
+    "udp_buffer_bytes": 4194304,
+    "v": 1
+  }
+}

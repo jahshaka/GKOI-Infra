@@ -2,6 +2,10 @@
 #   docker run --rm --entrypoint sh -v "$PWD/../../..":/w -w /w/envs/prod2/media hashicorp/terraform:1.9 \
 #     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test'
 
+variables {
+  control_home = "usw2" # pinned, whatever control-home.json says (control-home.tftest.hcl has both homes)
+}
+
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
@@ -185,9 +189,11 @@ override_data {
 # so every run that narrows media_regions or turns the live names off runs BEFORE the first apply of the defaults
 # (default_four_regions); after it, a plan that drops a live record stops on prevent_destroy (as a real apply would).
 # The defaults are only PLANNED: an applied live record (prevent_destroy) would stop the test's own final destroy.
+# The two APPLIED runs turn the latency records off for the same reason: those records carry prevent_destroy too.
 run "all_three" {
   command = apply
   variables {
+    ingest_auto_latency_records = false
     media_regions = {
       usw2 = { enabled = true, label = "Oregon", rehearsal_stream_host = "stream-usw2-p2.gkoi.com", rehearsal_origin_host = "origin-live-usw2-p2.gkoi.com", live_stream_host = "stream.gkoi.com", live_origin_host = "origin-live-usw2.gkoi.com", origin_verify_secret = "gkoi/media/usw2/origin-verify" }
       euc1 = { enabled = true, label = "Frankfurt", rehearsal_stream_host = "stream-euc1-p2.gkoi.com", rehearsal_origin_host = "origin-live-euc1-p2.gkoi.com", live_stream_host = "stream-euc1.gkoi.com", live_origin_host = "origin-live-euc1.gkoi.com", origin_verify_secret = "gkoi/media/euc1/origin-verify", serve_live_names = true }
@@ -277,7 +283,8 @@ run "live_records_plan" {
     }
   }
   assert {
-    condition     = jsonencode(local.live_records.usw2) == jsonencode(["stream.gkoi.com", "origin-live-usw2.gkoi.com"]) && local.config.usw2.origin_host == "origin-live-usw2.gkoi.com"
+    # Oregon's regional stream name (ingest_regional_stream_hosts); stream.gkoi.com is the latency set, not a plain record
+    condition     = jsonencode(local.live_records.usw2) == jsonencode(["stream-usw2.gkoi.com", "origin-live-usw2.gkoi.com"]) && local.config.usw2.origin_host == "origin-live-usw2.gkoi.com"
     error_message = "live"
   }
 }
@@ -391,6 +398,8 @@ run "singapore_enabled" {
 run "rehearsal_on" {
   command = apply
   variables {
+    ingest_auto_latency_records = false # applied: see all_three
+
     rehearsal = true
     # the defaults serve the live names since the window (the plan refuses the rehearsal there): the rehearsal names
     media_regions = {
@@ -521,9 +530,18 @@ run "tokyo_default" {
 
 # ---- SPEC-ONE-INGEST-ADDRESS-V1 (1.1.8) — plans only (the latency records carry prevent_destroy) ----------------------
 
-# The defaults: nothing of 1.1.8 in any config, env, IAM scope or resource.
-run "one_ingest_defaults_are_today" {
+# Every switch off (they are ON at the defaults since the stop of 2026-11-30, so each run below sets its own): nothing of
+# 1.1.8 in any config, env, IAM scope or resource.
+run "one_ingest_all_off" {
   command = plan
+  variables {
+    ingest_regional_stream_hosts = {}
+    ingest_auto_host             = ""
+    ingest_auto_latency_records  = false
+    ingest_srt                   = false
+    ingest_geoip_country_file    = ""
+    cert_renewal_alarms          = false
+  }
   assert {
     condition     = alltrue([for k, c in local.config : !contains(keys(c), "cert_sans") && !contains(keys(c), "srt")])
     error_message = "no cert_sans / srt key at the defaults"
@@ -552,6 +570,7 @@ run "one_ingest_before_swap" {
   variables {
     ingest_regional_stream_hosts = { usw2 = "stream-usw2.gkoi.com" }
     ingest_auto_host             = "stream.gkoi.com"
+    ingest_auto_latency_records  = false
     ingest_srt                   = true
     ingest_geoip_country_file    = "/app/geoip/dbip-country-lite.csv"
     cert_renewal_alarms          = true
@@ -594,8 +613,9 @@ run "one_ingest_before_swap" {
 run "one_ingest_latency_refused_without_rename" {
   command = plan
   variables {
-    ingest_auto_host            = "stream.gkoi.com"
-    ingest_auto_latency_records = true
+    ingest_regional_stream_hosts = {}
+    ingest_auto_host             = "stream.gkoi.com"
+    ingest_auto_latency_records  = true
   }
   expect_failures = [terraform_data.preflight]
 }
@@ -604,12 +624,13 @@ run "one_ingest_latency_refused_without_auto_host" {
   command = plan
   variables {
     ingest_regional_stream_hosts = { usw2 = "stream-usw2.gkoi.com" }
+    ingest_auto_host             = ""
     ingest_auto_latency_records  = true
   }
   expect_failures = [terraform_data.preflight]
 }
 
-# After the swap + import: the plain record is no longer in the map; four latency members.
+# After the swap + import: the plain record is no longer in the map; five latency members (Singapore is on).
 run "one_ingest_after_swap" {
   command = plan
   variables {
@@ -623,7 +644,7 @@ run "one_ingest_after_swap" {
     error_message = "stream.gkoi.com is no longer a plain record"
   }
   assert {
-    condition     = output.ingest.latency_records && length(output.ingest.regions) == 4 && output.ingest.regions.apne1.region == "ap-northeast-1"
-    error_message = "four members"
+    condition     = output.ingest.latency_records && length(output.ingest.regions) == 5 && output.ingest.regions.apne1.region == "ap-northeast-1"
+    error_message = "five members"
   }
 }

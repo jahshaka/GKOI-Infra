@@ -30,6 +30,16 @@ variable "home_cidr" {
   type        = string
 }
 
+variable "extra_home_cidrs" {
+  description = <<-EOT
+    More home VPCs whose engine tasks reach the pools' private ports, beside the first one (home_cidr, or on the usw2 box
+    the ECS tasks SG). Its own rules, for every box: the first home's rules never change. SPEC-PROD-MOVE-TO-VIRGINIA-V3 B8
+    (both homes at once during the move). Empty = no rule.
+  EOT
+  type        = list(string)
+  default     = []
+}
+
 variable "ecs_tasks_security_group_id" {
   description = "Home box only: the ECS tasks SG (a same-VPC rule references it instead of the whole home CIDR)."
   type        = string
@@ -96,7 +106,7 @@ variable "acme_names" {
 }
 
 variable "secret_arns" {
-  description = "The Secrets Manager ARNs (us-west-2) this box's bootstrap reads."
+  description = "The Secrets Manager ARNs this box's role may read (the bootstrap reads the ones its config names)."
   type        = list(string)
 }
 

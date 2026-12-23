@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# A tiny stand-in for gkoi-aws: autoscaling describe-auto-scaling-groups + ssm send-command / get-command-invocation, one
+# box per region, state in $FAKE (a directory). The sent agent commands are RUN, against the real media-lib.sh with a
+# stub docker (run.sh), so the quoting and agent_call itself are exercised; a roll is answered from $FAKE/<region>.roll.
+#   $FAKE/<region>.asg         "<instance> <lifecycle state>" lines
+#   $FAKE/<region>.senderr     send-command fails with this text
+#   $FAKE/<region>.silent      the invocation stays InProgress for ever
+#   $FAKE/<region>.roll        a roll's exit code (default 0); 0 clears the box's drain
+#   $FAKE/<region>.keepdrain   the roll leaves the drain set
+#   $FAKE/next-roll.json       what a good roll writes as the box's last-roll.json ($FAKE/state/<region>/)
+#   $FAKE/marker               the SSM parameter /gkoi/prod2/move/state (none = not found; marker.readonly = no writes)
+#   $FAKE/<region>.calls      every call, one line; $FAKE/sent the parameters of every send, one line each
+set -u
+[ "${1:-} ${2:-}" != " " ] || exit 2
+args=("$@")
+opt() { local i; for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[i]}" = "$1" ] && { printf '%s\n' "${args[i + 1]}"; return 0; }; done; return 1; }
+region="$(opt --region)" || { echo "fake-aws: no --region" >&2; exit 252; }
+echo "$*" >>"$FAKE/$region.calls"
+case "$1 $2" in
+  "autoscaling describe-auto-scaling-groups")
+    cat "$FAKE/$region.asg" ;;
+  "ssm send-command")
+    if [ -f "$FAKE/$region.senderr" ]; then cat "$FAKE/$region.senderr" >&2; exit 254; fi
+    params="$(opt --parameters)"; [[ "$params" == file://* ]] || exit 252
+    command="$(jq -er '.commands | if length == 1 then .[0] else error("one command expected") end' "${params#file://}")" || exit 252
+    printf '%s %s\n' "$region" "$command" >>"$FAKE/sent"
+    n="$(printf '%012d' "$(wc -l <"$FAKE/$region.calls")")"; id="00000000-0000-0000-0000-$n"
+    out=""; rc=0
+    case "$command" in
+      *roll.sh*)
+        [ ! -f "$FAKE/$region.roll" ] || rc="$(cat "$FAKE/$region.roll")"
+        if [ "$rc" = 0 ]; then out="roll: == rolled to gkoi-test"; cp "$FAKE/next-roll.json" "$FAKE/state/$region/last-roll.json"; [ -f "$FAKE/$region.keepdrain" ] || rm -f "$FAKE/$region.draining"
+        else out="roll: FAILED: the box is busy"; rm -f "$FAKE/$region.draining"; fi ;;
+      *) out="$(FAKE_BOX="$region" PATH="$FAKE/bin:$PATH" sh -c "${command//\/opt\/gkoi-media/$FAKE/box}" 2>"$FAKE/$region.stderr")" || rc=$? ;;
+    esac
+    status=Success; [ "$rc" = 0 ] || status=Failed
+    jq -n --arg s "$status" --argjson r "$rc" --arg o "$out" --arg e "$(cat "$FAKE/$region.stderr" 2>/dev/null)" \
+      '{Status: $s, ResponseCode: $r, StandardOutputContent: $o, StandardErrorContent: $e}' >"$FAKE/$region.$id"
+    echo "$id" ;;
+  "ssm get-command-invocation")
+    id="$(opt --command-id)"
+    if [ -f "$FAKE/$region.silent" ]; then echo '{"Status":"InProgress","ResponseCode":-1}'; exit 0; fi
+    # the first read comes before SSM lists the invocation, the second while it runs
+    seen="$(cat "$FAKE/$region.$id.seen" 2>/dev/null || echo 0)"; echo $((seen + 1)) >"$FAKE/$region.$id.seen"
+    case "$seen" in
+      0) echo "An error occurred (InvocationDoesNotExist)" >&2; exit 254 ;;
+      1) echo '{"Status":"InProgress","ResponseCode":-1}' ;;
+      *) cat "$FAKE/$region.$id" ;;
+    esac ;;
+  "ecs "*) # the OLD engine-api: $FAKE/ecs.json {counts: [desired, running, pending], tasks: {id: lastStatus}, lost: [id]}
+    [ "$region $(opt --cluster)" = "us-west-2 gkoi-prod2" ] || exit 252
+    if [ "$(cat "$FAKE/ecs.fail" 2>/dev/null)" = "$2" ]; then echo "An error occurred (AccessDeniedException) $2" >&2; exit 254; fi
+    case "$2" in
+      describe-services)
+        [ "$(opt --services)" = engine-api ] || exit 252
+        jq '{services: (if .counts then [{serviceName: "engine-api", desiredCount: .counts[0], runningCount: .counts[1], pendingCount: .counts[2]}] else [] end)}' "$FAKE/ecs.json" ;;
+      list-tasks) # as ECS: a stopping task (any last status) is listed under STOPPED
+        [ "$(opt --service-name)" = engine-api ] || exit 252
+        if [ "$(opt --desired-status)" = STOPPED ]; then jq '{taskArns: (.tasks | keys)}' "$FAKE/ecs.json"; else echo '{"taskArns":[]}'; fi ;;
+      describe-tasks) jq '.lost as $l | {tasks: [.tasks | to_entries[] | select(.key | IN($l[]?) | not) | {taskArn: .key, lastStatus: .value}]}' "$FAKE/ecs.json" ;;
+      *) exit 252 ;;
+    esac ;;
+  "ssm get-parameter")
+    [ "$region $(opt --name)" = "us-east-1 /gkoi/prod2/move/state" ] || exit 252
+    if [ ! -f "$FAKE/marker" ]; then echo "An error occurred (ParameterNotFound)" >&2; exit 254; fi
+    cat "$FAKE/marker" ;;
+  "ssm put-parameter")
+    in="$(opt --cli-input-json)"; in="${in#file://}"
+    [ "$region" = us-east-1 ] && jq -e '.Name == "/gkoi/prod2/move/state" and .Type == "String" and .Overwrite == true' "$in" >/dev/null || exit 252
+    if [ -f "$FAKE/marker.readonly" ]; then echo "An error occurred (AccessDeniedException)" >&2; exit 254; fi
+    # the writer must hold the shared lock, and nothing may have been rolled before the first write
+    if flock -n "$GKOI_MOVE_LOCK" true; then echo "fake-aws: put-parameter without the lock" >&2; exit 252; fi
+    jq -r .Value "$in" >"$FAKE/marker"
+    printf '%s after %s rolls\n' "$(jq -c .boxes "$FAKE/marker")" "$(grep -c roll.sh "$FAKE/sent")" >>"$FAKE/marks" ;;
+  *) echo "fake-aws: unexpected call: $*" >&2; exit 252 ;;
+esac

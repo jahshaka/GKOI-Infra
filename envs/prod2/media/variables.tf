@@ -218,18 +218,39 @@ variable "media_origin_image_override" {
 # =================================================================================================================
 
 variable "engine_home_region" {
-  type    = string
-  default = "us-west-2"
+  description = "ENGINE_HOME_REGION: the name of the live queues and the default recordings region. It does NOT follow the control plane to us-east-1."
+  type        = string
+  default     = "us-west-2"
+}
+
+variable "control_home" {
+  description = "Where the control plane lives: usw2 | use1. null = envs/prod2/control-home.json (the committed switch); only the tests set it."
+  type        = string
+  default     = null
+}
+
+variable "extra_home_cidrs" {
+  description = <<-EOT
+    Home VPCs beside `network`'s, whose engine tasks may reach every box's private pool ports: va-network's
+    (10.60.0.0/16), so both homes reach the boxes during the move to us-east-1. A plain value on purpose: this stack reads
+    no state of the new side while home = usw2.
+  EOT
+  type        = list(string)
+  default     = ["10.60.0.0/16"]
+  validation {
+    condition     = alltrue([for c in var.extra_home_cidrs : can(cidrnetmask(c)) && try(tonumber(split("/", c)[1]) >= 16, false)])
+    error_message = "extra_home_cidrs: IPv4 CIDRs of a home VPC, /16 or smaller (these ports are the pools' private ones)."
+  }
 }
 
 variable "engine_internal_url_override" {
-  description = "PORTAL_INTERNAL_URL for every box instead of edge-alb's internal ALB (empty = its engine_internal.url)."
+  description = "PORTAL_INTERNAL_URL for every box instead of the internal ALB's. REFUSED by the plan while the control plane moves (it would beat control-home.json); usable again when that file goes."
   type        = string
   default     = ""
 }
 
 variable "engine_secrets" {
-  description = "Env name → the EXISTING secret (us-west-2, made by compute) the box reads. Values are the engine's own."
+  description = "Env name → the EXISTING secret the box reads: us-west-2 (made by compute) and, under the same name, us-east-1 (made by va-secrets). Values are the engine's own."
   type        = map(string)
   default = {
     REDIS_URL           = "gkoi/prod2/engine/REDIS_URL" # the Valkey URL + /0: the engine's db (the registry + the relay queues)

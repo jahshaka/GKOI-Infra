@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# gkoi-media-move: the five PROD media boxes, all regions in parallel, through SSM Run Command (the control plane's move
+# to us-east-1, SPEC-PROD-MOVE-TO-VIRGINIA-V3 B8; runbook S1, S2, S10, S14).
+#
+#   gkoi-media-move status  [--only KEY[,KEY…]]   per box: draining, idle, sessions, recordings, builds (read-only)
+#   gkoi-media-move drain   [--only …]            no new stream-key / point stream; app + browser go-lives are NOT closed
+#   gkoi-media-move undrain [--only …]            the drain is cleared
+#   gkoi-media-move roll    [--only …]            the box takes its new config: containers recreated, drain cleared
+#
+# KEY = usw2 euc1 use1 apne1 apse1 (default: all five).
+# What runs on the box is the box's own code (envs/prod2/media/box):
+#   status / drain / undrain   media-lib.sh: agent_call GET | POST | DELETE /drain
+#   roll                       media-bootstrap.sh apply --only config && roll.sh --dns-drain-wait 0
+# roll.sh REFUSES a box that holds a stream, an upload or a build, and this tool has no way to override that. A refused
+# or failed roll clears that box's drain (roll.sh's own exit path): drain it again if it must stay closed.
+#
+# DRAINING DOES NOT CLOSE GO-LIVES. It refuses stream keys (OBS) and points only. An app or browser go-live is still
+# placed, on Oregon when every box drains (mikaido shared/region.ts: chooseInstance, step 3). Only engine-api at 0 tasks
+# closes those: run `status` once more after it is stopped, and only then copy the database.
+#
+# status ends with "all idle: yes|no". sessions = what the box holds, live and standby in ONE number (it does not split
+# them). A stream-key stream waiting in standby is NOT in it (it joins at go-live): for those, and for the split, ask the
+# engine database for its live / standby rows as well.
+#
+# roll with home = use1 is REFUSED, for every region and before anything is changed, unless both hold (unreadable = refuse):
+#   check 1   the marker db.engine is final: a roll before the final copy would put the boxes on an empty engine
+#   check 2   the OLD engine-api (us-west-2) wants 0 tasks and has none left, not even a stopping one: roll.sh looks for
+#             streams once and then goes on, and the old engine could still place one on the box
+# The home is read from control-home.json; the variable GKOI_HOME_REGION does not count here. At home = usw2: no checks.
+#
+# Exit: 0 = every box asked for did it (status: every box answered AND is idle);
+#       1 = at least one region failed, named in the last lines; status: a box is not idle; roll: refused, or the marker
+#           could not be written; 2 = usage.
+#
+# THE MARKER `boxes` in SSM /gkoi/prod2/move/state (us-east-1; one JSON object, shared with the other gkoi-move-* tools):
+# how many of the five regions have their box (every box, should a region hold two) on the NEW engine and clean. Only a
+# roll with home = use1 (control-home.json) writes it: a roll before the switch (P8) leaves it alone. Before the first box
+# is touched it becomes at least 1 (the start of the roll IS the point of no return; and an unwritable marker stops the
+# roll while that is still harmless). After the roll all five regions are counted, so `roll --only euc1` after a 4 gives 5:
+# a box counts when its own `check` is clean, it is not draining, and its last roll (last-roll.json) put it on a us-east-1
+# address. It never goes back to 0 from here.
+# Needs, in the five regions: autoscaling:DescribeAutoScalingGroups, ssm:SendCommand (AWS-RunShellScript, the boxes),
+# ssm:GetCommandInvocation; in us-east-1 ssm:GetParameter + ssm:PutParameter on the marker; in us-west-2
+# ecs:DescribeServices, ListTasks, DescribeTasks (check 2). No secret is read or printed.
+set -euo pipefail
+GKOI_TOOL=gkoi-media-move
+POLL="${GKOI_POLL_SECONDS:-3}"
+# shellcheck source=lib/gkoi-tools.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+
+usage() { sed -n '2,/2 = usage\.$/p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+KEYS=(usw2 euc1 use1 apne1 apse1)
+region_of() { # KEY → its AWS region (modules/regions; the test compares the two)
+  case "$1" in
+    usw2) echo us-west-2 ;; euc1) echo eu-central-1 ;; use1) echo us-east-1 ;;
+    apne1) echo ap-northeast-1 ;; apse1) echo ap-southeast-1 ;; *) return 1 ;;
+  esac
+}
+
+[ $# -ge 1 ] || usage
+CMD="$1"; shift
+case "$CMD" in status|drain|undrain|roll) ;; *) usage ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --only)
+      [ -n "${2:-}" ] || usage
+      IFS=, read -r -a KEYS <<<"$2"; shift 2
+      for k in "${KEYS[@]}"; do region_of "$k" >/dev/null || { say "unknown region key '$k'" >&2; exit 2; }; done
+      mapfile -t KEYS < <(printf '%s\n' "${KEYS[@]}" | sort -u) ;;
+    *) usage ;;
+  esac
+done
+
+# How long this tool waits for a box's answer (seconds). It never stops what runs on the box.
+WAIT_CALL="${GKOI_MEDIA_MOVE_WAIT_CALL:-150}" WAIT_ROLL="${GKOI_MEDIA_MOVE_WAIT_ROLL:-1800}"
+# A command not picked up by the box within this time is dropped by SSM: a roll never starts long after it was asked for.
+DELIVERY_SECONDS=60
+
+agent_command() { # METHOD → prints two lines: the agent's drain report, the engine address of the box's last roll
+  # shellcheck disable=SC2016  # $STATE is media-lib.sh's, on the box
+  printf 'bash -c '\''export HOME=/root; cd / && . /opt/gkoi-media/media-lib.sh && agent_call %s /drain && echo && { jq -r .portal_internal_url "$STATE/last-roll.json" 2>/dev/null || echo unknown; }'\' "$1"
+}
+CHECK_COMMAND='/opt/gkoi-media/media-bootstrap.sh check >&2'
+ROLL_COMMAND='/opt/gkoi-media/media-bootstrap.sh apply --only config && /opt/gkoi-media/roll.sh --dns-drain-wait 0'
+
+GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/gkoi-media-move.XXXXXX")"
+trap 'rm -rf "$GKOI_WORK"' EXIT
+
+fail() { printf '%s: FAILED: %s\n' "$KEY" "$*"; return 1; }
+
+# Everything below runs once per region, in its own process: KEY and REGION are that region's.
+
+find_boxes() { # sets BOXES: the region's instances. Every one must be in service: none is skipped.
+  local out id state
+  BOXES=()
+  out="$(awsc autoscaling describe-auto-scaling-groups --region "$REGION" --auto-scaling-group-names "gkoi-prod2-media-$KEY" \
+    --query 'AutoScalingGroups[].Instances[].[InstanceId,LifecycleState]' --output text 2>&1)" \
+    || { fail "cannot read the box list: $out"; return 1; }
+  while read -r id state; do
+    [ -n "$id" ] && [ "$id" != None ] || continue
+    [ "$state" = InService ] || { fail "box $id is $state, not InService: nothing was sent to this region"; return 1; }
+    BOXES+=("$id")
+  done <<<"$out"
+  [ ${#BOXES[@]} -gt 0 ] || { fail "no box in gkoi-prod2-media-$KEY"; return 1; }
+}
+
+send() { # NAME COMMAND → sets COMMAND_ID (one box at a time within a region; the first failure stops the rest)
+  jq -n --arg c "$2" '{commands: [$c]}' >"$GKOI_WORK/$KEY.$1.json"
+  COMMAND_ID="$(awsc ssm send-command --region "$REGION" --document-name AWS-RunShellScript --instance-ids "${BOXES[@]}" \
+    --max-concurrency 1 --max-errors 0 --timeout-seconds "$DELIVERY_SECONDS" --comment "gkoi-media-move $1" \
+    --parameters "file://$KEY.$1.json" --query Command.CommandId --output text 2>"$GKOI_WORK/$KEY.err")" \
+    || { fail "$1 was not accepted by SSM: $(cat "$GKOI_WORK/$KEY.err")"; return 1; }
+  [[ "$COMMAND_ID" =~ ^[0-9a-f-]{36}$ ]] || { fail "$1: SSM gave no command id ('$COMMAND_ID')"; return 1; }
+}
+
+wait_box() { # NAME BOX SECONDS → 0 = the command ended with exit 0 there; OUT = its stdout. An unread answer is a failure.
+  local name="$1" box="$2" end=$((SECONDS + $3)) j="" status=""
+  OUT=""
+  while :; do
+    # A failed read is "not known yet" (SSM lists an invocation a moment after the send), never an answer.
+    if j="$(awsc ssm get-command-invocation --region "$REGION" --command-id "$COMMAND_ID" --instance-id "$box" --output json 2>"$GKOI_WORK/$KEY.err")"; then
+      status="$(jq -r '.Status // empty' <<<"$j" 2>/dev/null)" || status=""
+      case "$status" in ''|Pending|InProgress|Delayed|Cancelling) ;; *) break ;; esac
+    fi
+    if [ "$SECONDS" -ge "$end" ]; then
+      fail "$box: no answer to '$name' after $3 s (last: ${status:-$(tail -n 1 "$GKOI_WORK/$KEY.err")}). It may STILL BE RUNNING on the box: command $COMMAND_ID in $REGION"
+      return 1
+    fi
+    sleep "$POLL"
+  done
+  OUT="$(jq -r '.StandardOutputContent // ""' <<<"$j")"
+  [ "$status" = Success ] && [ "$(jq -r '.ResponseCode' <<<"$j")" = 0 ] && return 0
+  fail "$box: '$name' ended $status, exit $(jq -r '.ResponseCode' <<<"$j")" || true
+  { printf '%s\n' "$OUT"; jq -r '.StandardErrorContent // ""' <<<"$j"; } | sed '/^$/d' | tail -n 60 | sed "s/^/$KEY:   | /"
+  return 1
+}
+
+agent() { # NAME COMMAND WANT(true|false|any) [ENGINE]: every box answers with its drain report, in the wanted drain state,
+  #          and (ENGINE given) its last roll put it on that region's engine
+  local name="$1" want="$3" engine_want="${4:-}" box report url engine bad=0
+  send "$name" "$2" || return 1
+  for box in "${BOXES[@]}"; do
+    wait_box "$name" "$box" "$WAIT_CALL" || { bad=1; continue; }
+    report="$(head -n 1 <<<"$OUT")"; url="$(tail -n 1 <<<"$OUT")"
+    if ! jq -e '(.box | type) == "string" and (.draining | type) == "boolean" and (.idle | type) == "boolean"
+        and ([.sessions, .recordings, .builds] | all(type == "number"))' <<<"$report" >/dev/null 2>&1; then
+      fail "$box: '$name': the answer is not the agent's drain report: $OUT" || true; bad=1; continue
+    fi
+    case "$url" in *.us-east-1.elb.amazonaws.com:*) engine=us-east-1 ;; *.us-west-2.elb.amazonaws.com:*) engine=us-west-2 ;; *) engine=unknown ;; esac
+    jq -r --arg k "$KEY" --arg e "$engine" '"\($k): \(.box) draining=\(.draining) idle=\(.idle) sessions=\(.sessions) recordings=\(.recordings) builds=\(.builds) engine=\($e)"' <<<"$report"
+    jq -c --arg e "$engine" '. + {engine: $e}' <<<"$report" >>"$GKOI_WORK/$KEY.reports"
+    if [ "$want" != any ] && [ "$(jq -r .draining <<<"$report")" != "$want" ]; then
+      fail "$box: after '$name' the box says draining=$(jq -r .draining <<<"$report")" || true; bad=1
+    fi
+    if [ -n "$engine_want" ] && [ "$engine" != "$engine_want" ]; then
+      fail "$box: rolled, but onto the engine in '$engine', while control-home.json says $engine_want (was media applied with that home?)" || true; bad=1
+    fi
+  done
+  return $bad
+}
+
+roll() {
+  local box bad=0
+  send roll "$ROLL_COMMAND" || return 1
+  printf '%s: rolling %s (command %s)\n' "$KEY" "${BOXES[*]}" "$COMMAND_ID"
+  for box in "${BOXES[@]}"; do
+    wait_box roll "$box" "$WAIT_ROLL" || { bad=1; continue; }
+    tail -n 25 <<<"$OUT" | sed "s/^/$KEY:   | /"
+    printf '%s: %s rolled\n' "$KEY" "$box"
+  done
+  [ $bad = 0 ] || return 1
+  # roll.sh only WARNS when it could not clear the drain: ask the box.
+  agent status "$(agent_command GET)" false "$ROLL_ENGINE"
+}
+
+region_job() {
+  find_boxes || return 1
+  case "$CMD" in
+    status) agent status "$(agent_command GET)" any ;;
+    drain) agent drain "$(agent_command POST)" true ;;
+    undrain) agent undrain "$(agent_command DELETE)" false ;;
+    roll) roll ;;
+  esac
+}
+
+# ---- the marker (the parent process only) ------------------------------------------------------------------------------
+STATE_REGION=us-east-1 STATE_PARAM=/gkoi/prod2/move/state
+LOCK="${GKOI_MOVE_LOCK:-$HOME/.cache/gkoi/move-state.lock}" # the same lock as gkoi-move-db
+marker_read() { # → the JSON object
+  local v
+  v="$(awsc ssm get-parameter --region "$STATE_REGION" --name "$STATE_PARAM" --query Parameter.Value --output text 2>"$GKOI_WORK/marker.err")" || return 1
+  jq -ce 'objects' <<<"$v" 2>"$GKOI_WORK/marker.err"
+}
+mark_boxes() { # COUNT | --at-least-1 : change the key `boxes` and nothing else; the last line it prints is the new value
+  local now new
+  mkdir -p "$(dirname "$LOCK")"
+  exec 9>"$LOCK"
+  flock -w "${GKOI_MOVE_LOCK_WAIT:-60}" 9 || { say "the marker lock $LOCK is held: boxes was NOT set" >&2; exec 9>&-; return 1; }
+  if ! now="$(marker_read)"; then say "cannot read SSM $STATE_PARAM in $STATE_REGION as a JSON object: boxes was NOT set. $(cat "$GKOI_WORK/marker.err")" >&2; exec 9>&-; return 1; fi
+  jq -n --argjson s "$now" --arg n "$STATE_PARAM" --arg c "$1" '
+    ($s | .boxes = (if $c == "--at-least-1" then ([1, (.boxes // 0 | tonumber)] | max) else ($c | tonumber) end)) as $new
+    | {Name: $n, Type: "String", Overwrite: true, Value: ($new | tojson)}' >"$GKOI_WORK/put.json" \
+    || { say "the marker boxes holds no number: it was NOT set" >&2; exec 9>&-; return 1; }
+  if ! awsc ssm put-parameter --region "$STATE_REGION" --cli-input-json file://put.json >/dev/null 2>"$GKOI_WORK/marker.err"; then
+    say "cannot write SSM $STATE_PARAM: boxes was NOT set. $(cat "$GKOI_WORK/marker.err")" >&2; exec 9>&-; return 1
+  fi
+  exec 9>&-
+  new="$(jq -r '.Value | fromjson | .boxes' "$GKOI_WORK/put.json")"
+  say "marker boxes = $new"
+}
+
+# ---- may the boxes move to the new engine now? (home = use1) -------------------------------------------------------------
+engine_is_final() {
+  local m v
+  m="$(marker_read)" && [ -n "$m" ] || { say "cannot read the markers (SSM $STATE_PARAM, $STATE_REGION): $(cat "$GKOI_WORK/marker.err")" >&2; return 1; }
+  v="$(jq -r '."db.engine" // "not set" | tostring' <<<"$m")"
+  [ "$v" = final ] || { say "the marker db.engine is '$v', not 'final'" >&2; return 1; }
+}
+OLD_REGION=us-west-2 OLD_CLUSTER=gkoi-prod2 OLD_SERVICE=engine-api
+old_ecs() { awsc ecs "$1" --region "$OLD_REGION" --cluster "$OLD_CLUSTER" "${@:2}" --output json 2>"$GKOI_WORK/ecs.err"; }
+# shellcheck disable=SC2015  # "a && b || refuse": either failing must refuse
+old_engine_gone() { # wanted 0, and no task in any state but STOPPED. ECS lists a stopping task under STOPPED: both are read.
+  local j s i v arns=()
+  j="$(old_ecs describe-services --services "$OLD_SERVICE")" \
+    && v="$(jq -er --arg s "$OLD_SERVICE" '.services | select(length == 1) | .[0] | select(.serviceName == $s)
+         | [.desiredCount, .runningCount, .pendingCount] | select(all(type == "number")) | join(" ")' <<<"$j")" \
+    || { say "cannot read the service $OLD_SERVICE in $OLD_REGION: $(cat "$GKOI_WORK/ecs.err")" >&2; return 1; }
+  [ "$v" = "0 0 0" ] || { say "$OLD_SERVICE in $OLD_REGION is not at 0 (wanted, running, pending: $v)" >&2; return 1; }
+  for s in RUNNING STOPPED; do
+    j="$(old_ecs list-tasks --service-name "$OLD_SERVICE" --desired-status "$s")" \
+      && v="$(jq -r '.taskArns | if type == "array" then .[] else error("no list") end' <<<"$j" 2>"$GKOI_WORK/ecs.err")" \
+      || { say "cannot list the tasks of $OLD_SERVICE in $OLD_REGION: $(cat "$GKOI_WORK/ecs.err")" >&2; return 1; }
+    while IFS= read -r i; do [ -z "$i" ] || arns+=("$i"); done <<<"$v"
+  done
+  for ((i = 0; i < ${#arns[@]}; i += 100)); do
+    s=("${arns[@]:i:100}")
+    j="$(old_ecs describe-tasks --tasks "${s[@]}")" \
+      && jq -e --argjson n "${#s[@]}" '(.tasks | length) == $n and (.tasks | all(.lastStatus | type == "string"))' <<<"$j" >/dev/null 2>&1 \
+      || { say "cannot read every task of $OLD_SERVICE in $OLD_REGION (try again): $(cat "$GKOI_WORK/ecs.err")" >&2; return 1; }
+    v="$(jq -r '[.tasks[] | select(.lastStatus != "STOPPED") | "\(.taskArn | split("/") | last) \(.lastStatus)"] | join(", ")' <<<"$j")"
+    [ -z "$v" ] || { say "$OLD_SERVICE in $OLD_REGION still has a task: $v" >&2; return 1; }
+  done
+}
+
+MARK=0 ROLL_ENGINE=""
+if [ "$CMD" = roll ]; then
+  # From the file only: a variable left in a shell must not switch the checks off.
+  case "$(jq -er .home "$GKOI_INFRA/envs/prod2/control-home.json" 2>/dev/null)" in
+    use1)
+      MARK=1 ROLL_ENGINE=us-east-1
+      engine_is_final || die "roll REFUSED by check 1 (the final copy of the engine database). Nothing was rolled."
+      old_engine_gone || die "roll REFUSED by check 2 (no old engine-api task). Nothing was rolled."
+      mark_boxes --at-least-1 || die "nothing was rolled: the marker must be writable first" ;;
+    usw2) ROLL_ENGINE=us-west-2; say "home = usw2: a roll on the old side; the marker boxes is left alone" ;;
+    *) die "roll REFUSED: no usable \"home\" (usw2 | use1) in envs/prod2/control-home.json. Nothing was rolled." ;;
+  esac
+fi
+
+declare -A PIDS
+for k in "${KEYS[@]}"; do
+  (KEY="$k"; REGION="$(region_of "$k")"; region_job) >"$GKOI_WORK/$k.out" 2>&1 &
+  PIDS[$k]=$!
+done
+failed=()
+for k in "${KEYS[@]}"; do
+  rc=0; wait "${PIDS[$k]}" || rc=$?
+  cat "$GKOI_WORK/$k.out"
+  [ $rc = 0 ] || failed+=("$k")
+done
+
+for k in "${KEYS[@]}"; do if [ -f "$GKOI_WORK/$k.reports" ]; then cat "$GKOI_WORK/$k.reports"; fi; done >"$GKOI_WORK/all.reports"
+say "$CMD: $((${#KEYS[@]} - ${#failed[@]})) of ${#KEYS[@]} regions ok; $(jq -rs '"\(length) boxes answered: \(map(select(.draining)) | length) draining, \(map(select(.idle)) | length) idle; NOT idle: \(map(select(.idle | not) | .box) | if length == 0 then "none" else join(", ") end)"' "$GKOI_WORK/all.reports")"
+
+# status shows the marker; an unreadable one is "unknown", never 0 (va-move may not be applied yet), and is no box's fault.
+if [ "$CMD" = status ]; then
+  if m="$(marker_read)"; then say "marker boxes = $(jq -r '.boxes // "0 (not set)"' <<<"$m")"
+  else say "marker boxes = unknown: cannot read SSM $STATE_PARAM in $STATE_REGION: $(cat "$GKOI_WORK/marker.err")"; fi
+fi
+
+marked=1
+if [ $MARK = 1 ]; then
+  # Rolled clean in this run = counted from its own answer. Every other region is asked now (read-only).
+  clean=0
+  for k in usw2 euc1 use1 apne1 apse1; do
+    if [[ " ${KEYS[*]} " != *" $k "* ]] || [[ " ${failed[*]} " == *" $k "* ]]; then
+      if ! (KEY="$k"; REGION="$(region_of "$k")"; find_boxes && agent check "$CHECK_COMMAND && $(agent_command GET)" false us-east-1) >"$GKOI_WORK/$k.count" 2>&1; then
+        say "$k is not counted in the marker:"; sed 's/^/  /' "$GKOI_WORK/$k.count"; continue
+      fi
+    fi
+    clean=$((clean + 1))
+  done
+  # A roll was sent: never back to 0, which would tell the other tools that no box can be on the new side.
+  if [ $clean = 0 ]; then say "no box is clean on the new engine; the marker stays at 1 or more: past the point of no return"; clean=--at-least-1; fi
+  mark_boxes "$clean" || marked=0
+fi
+
+if [ $marked = 0 ]; then say "the rolls are done, the MARKER is not: run '$GKOI_TOOL roll --only <one idle region>' to count again" >&2; fi
+if [ ${#failed[@]} -gt 0 ]; then # (a failed marker alone exits 1 below)
+  say "FAILED in: ${failed[*]} (above). The other regions are done; again for these only: $GKOI_TOOL $CMD --only $(IFS=,; echo "${failed[*]}")" >&2
+  [ "$CMD" != status ] || say "all idle: no (not every box answered)"
+  exit 1
+fi
+[ $marked = 1 ] || exit 1
+
+case "$CMD" in
+  drain) say "app and browser go-lives are NOT closed by this: only engine-api at 0 tasks closes them" ;;
+  status) # the last line. idle is the box's own word (false too while its agent still starts); the counts must agree
+    asked=""; [ ${#KEYS[@]} = 5 ] || asked=" (only ${KEYS[*]} asked)"
+    if jq -es 'length > 0 and all(.idle and .sessions == 0 and .recordings == 0 and .builds == 0)' "$GKOI_WORK/all.reports" >/dev/null; then
+      say "all idle: yes$asked"
+    else
+      say "all idle: no$asked"; exit 1
+    fi ;;
+esac
