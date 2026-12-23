@@ -1,15 +1,5 @@
 {
   "home": "use1",
   "idle_boot": [],
-  "hold": [
-    "cms",
-    "cms-api",
-    "cms-worker",
-    "engine-api",
-    "engine-worker",
-    "fm-api",
-    "fm-worker",
-    "stats-app",
-    "statd"
-  ]
+  "hold": []
 }
