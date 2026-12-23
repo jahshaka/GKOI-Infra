@@ -229,6 +229,7 @@ resource "aws_lb" "this" {
   subnets                    = local.net.home_public_subnet_ids
   security_groups            = [aws_security_group.alb.id]
   idle_timeout               = var.idle_timeout
+  client_keep_alive          = 60 # default 3600: after the DNS switch to us-east-1 a client would stay on this ALB up to an hour
   drop_invalid_header_fields = true
   enable_deletion_protection = var.deletion_protection
   tags                       = { Name = "gkoi-prod2-alb" }

@@ -169,6 +169,23 @@ run "lock_off_is_todays_table" {
   }
 }
 
+# The public ALB itself. client_keep_alive 60 (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B5): AWS fixes the value per connection when
+# it opens, so this must be applied at least an hour before the DNS switch to act on every open connection.
+run "the_public_alb_lets_clients_go_after_a_minute" {
+  command = plan
+  assert {
+    condition     = aws_lb.this.client_keep_alive == 60
+    error_message = "client_keep_alive must be 60 (the AWS default, 3600, keeps clients on this ALB after the DNS switch)"
+  }
+  assert {
+    condition = (
+      aws_lb.this.name == "gkoi-prod2-alb" && !aws_lb.this.internal && aws_lb.this.idle_timeout == 300 &&
+      aws_lb.this.drop_invalid_header_fields && aws_lb.this.enable_deletion_protection
+    )
+    error_message = "every other setting of the public ALB is as before"
+  }
+}
+
 # Lock on: 31 rules (1.1.8 P7: + the third files rule, − the publishers rule 319; 12-13: + 190–192 the character media); every cms forward demands the secret; a 403 closes each
 # host; one door on origin-www.
 run "lock_on" {
