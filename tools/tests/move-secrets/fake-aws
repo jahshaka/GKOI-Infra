@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""A stand-in for the AWS CLI: the few ssm / ecs / logs calls of tools/gkoi-move-secrets and the two secretsmanager calls
+of va-secrets' copy-secrets.sh, with its state in the file $FAKE_STATE. `ecs run-task` really runs copy-secrets.sh (this
+file is `aws` on its PATH), and its output becomes the task's log. No network."""
+import json, os, re, subprocess, sys
+
+P = os.environ["FAKE_STATE"]
+S = json.load(open(P))
+A = sys.argv[1:]
+svc, op = A[0], A[1]
+
+
+def opt(name, default=None):
+    return A[A.index(name) + 1] if name in A else default
+
+
+def save():
+    json.dump(S, open(P, "w"))
+
+
+def fail(code, text, rc=254):
+    sys.stderr.write(f"\nAn error occurred ({code}) when calling the X operation: {text}\n")
+    sys.exit(rc)
+
+
+region = opt("--region")
+S["calls"].append(f"{region} {svc} {op}")
+save()
+
+if svc == "secretsmanager":
+    store = S["secrets"].get(region) or fail("BadRegion", str(region))
+    sid = opt("--secret-id")
+    if sid in S["denied"]:
+        fail("AccessDeniedException", "not authorized")
+    if sid not in store:
+        fail("ResourceNotFoundException", "Secrets Manager can't find the specified secret.")
+    if op == "get-secret-value":
+        v = store[sid]
+        if v is None:
+            fail("ResourceNotFoundException", "Secrets Manager can't find the specified secret value for staging label: AWSCURRENT")
+        q = opt("--query")
+        if q == "{SecretString:SecretString}":
+            print(json.dumps({"SecretString": v}, indent=4, ensure_ascii=False))
+        elif q == "length(SecretString)":
+            print(len(v))
+        elif q == "SecretString":
+            print(v)
+        else:
+            sys.exit(f"fake-aws: query {q}")
+    elif op == "put-secret-value":
+        v = json.load(open(re.sub("^file://", "", opt("--cli-input-json"))))["SecretString"]
+        if S["put_quotes_value"]:  # what the real CLI does on a parameter error
+            sys.stderr.write(f"\nParameter validation failed:\nInvalid type for parameter SecretString, value: {v}\n")
+            sys.exit(252)
+        store[sid] = v + S["put_adds"]
+        S["puts"].append(f"{region} {sid}")
+        save()
+        print("v1")
+    sys.exit(0)
+
+if region != "us-east-1":
+    sys.exit(f"fake-aws: {svc} {op} in region {region}")
+if (svc, op) == ("ssm", "get-parameter"):
+    print(json.dumps(S["run_config"]))
+elif (svc, op) == ("ecs", "run-task"):
+    req = json.load(open(re.sub("^file://", "", opt("--cli-input-json"))))
+    group = req["taskDefinition"].removeprefix("gkoi-prod2-move-secrets-")
+    names = S["names"]
+    kind = lambda n: "optional" if n in names["may_be_empty"] else "copy"
+    rows = [f"built|{n}|{names['built'][n]}" if n in names["built"] else f"{kind(n)}|{n}|{n}" for n in names["groups"][group]]
+    rows += [f"copy|{t}|{s}" for t, s in names["temporary"].items() if s in names["groups"][group]]
+    env = {"PATH": S["bin"] + ":/usr/bin:/bin", "FAKE_STATE": P, "ROWS": " ".join(rows), **S["task_env"]}
+    env.update({e["name"]: e["value"] for e in req["overrides"]["containerOverrides"][0]["environment"]})
+    r = subprocess.run(["/bin/sh", "-c", open(S["script"]).read()], env=env, capture_output=True, text=True)
+    S = json.load(open(P))
+    n = f"t{len(S['tasks'])}"
+    S["tasks"][n] = {"rc": r.returncode, "log": (r.stdout + r.stderr).splitlines() + S["extra_log"], "stream": f"{group}/copy/{n}"}
+    save()
+    print(json.dumps({"tasks": [{"taskArn": f"arn:aws:ecs:us-east-1:1:task/gkoi-prod2/{n}"}]}))
+elif (svc, op) == ("ecs", "describe-tasks"):
+    t = S["tasks"][opt("--tasks").split("/")[-1]]
+    print(json.dumps({"tasks": [{"lastStatus": "STOPPED", "containers": [{"name": "copy", "exitCode": t["rc"]}]}]}))
+elif (svc, op) == ("logs", "get-log-events"):
+    # two lines a page, so the paging is exercised
+    t = next(t for t in S["tasks"].values() if t["stream"] == opt("--log-stream-name"))
+    at = int(opt("--next-token", "0"))
+    ev = t["log"][at:at + 2]
+    print(json.dumps({"events": [{"message": m} for m in ev], "nextForwardToken": str(at + len(ev))}))
+else:
+    sys.exit(f"fake-aws: {svc} {op}")

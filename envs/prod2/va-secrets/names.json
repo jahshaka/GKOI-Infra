@@ -1,0 +1,81 @@
+{
+  "groups": {
+    "cms": [
+      "gkoi/prod2/cms/DB_PASSWORD",
+      "gkoi/prod2/cms/AUTH_ENCRYPTION_KEY",
+      "gkoi/prod2/cms/APP_API_SECRET",
+      "gkoi/prod2/cms/LABS_SUB_KEY",
+      "gkoi/prod2/cms/APP_UPDATES_SECRET",
+      "gkoi/prod2/cms/COMMERCE_PAYOUT_KEY",
+      "gkoi/prod2/cms/RATE_LIMIT_REDIS_URL",
+      "gkoi/prod2/cms/SMTP_PASS",
+      "gkoi/prod2/cms/APP_SYNC_SECRET",
+      "gkoi/prod2/cms/FILES_CLIENT_KEYS_SECRET"
+    ],
+    "engine": [
+      "gkoi/prod2/engine/POSTGRES_APP_PASSWORD",
+      "gkoi/prod2/engine/REDIS_URL",
+      "gkoi/prod2/engine/SESSION_COOKIE_SECRET",
+      "gkoi/prod2/engine/VAULT_MASTER_KEY",
+      "gkoi/prod2/engine/GATEWAY_SHARED_SECRET",
+      "gkoi/prod2/engine/RELAY_SHARED_SECRET",
+      "gkoi/prod2/engine/MK_POOL_READ_SECRET",
+      "gkoi/prod2/engine/MK_POOL_API_PASS",
+      "gkoi/prod2/engine/PREVIEW_TOKEN_KEY",
+      "gkoi/prod2/engine/TWITCH_CLIENT_SECRET",
+      "gkoi/prod2/engine/GOOGLE_CLIENT_SECRET",
+      "gkoi/prod2/engine/KICK_CLIENT_SECRET",
+      "gkoi/prod2/engine/CONTROL_TOKEN_KEY"
+    ],
+    "fm": [
+      "gkoi/prod2/fm/POSTGRES_APP_PASSWORD",
+      "gkoi/prod2/fm/REDIS_URL",
+      "gkoi/prod2/fm/SESSION_COOKIE_SECRET",
+      "gkoi/prod2/fm/VAULT_MASTER_KEY",
+      "gkoi/prod2/fm/GATEWAY_SHARED_SECRET",
+      "gkoi/prod2/fm/CDN_PRIVATE_KEY_B64"
+    ],
+    "stats": [
+      "gkoi/prod2/stats/FORWARD_KEY",
+      "gkoi/prod2/stats/GKOI_LIVE_KEY_CURRENT",
+      "gkoi/prod2/stats/GKOI_LIVE_KEY_NEXT",
+      "gkoi/prod2/stats/ADMIN_INITIAL_PASSWORD",
+      "gkoi/prod2/stats/DB_PASSWORD",
+      "gkoi/prod2/stats/MATCHD_KEY_apne1",
+      "gkoi/prod2/stats/MATCHD_KEY_apse1",
+      "gkoi/prod2/stats/MATCHD_KEY_euc1",
+      "gkoi/prod2/stats/MATCHD_KEY_use1",
+      "gkoi/prod2/stats/MATCHD_KEY_usw2"
+    ],
+    "edge-media": [
+      "gkoi/edge/live-origin",
+      "gkoi/prod2/edge/site-origin",
+      "gkoi/prod2/edge/site-roles-door",
+      "gkoi/media/usw2/origin-verify",
+      "gkoi/media/euc1/origin-verify",
+      "gkoi/media/use1/origin-verify",
+      "gkoi/media/apne1/origin-verify",
+      "gkoi/media/apse1/origin-verify"
+    ],
+    "game": [
+      "gkoi/prod2/game/match-server-key",
+      "gkoi/prod2/game/results-key"
+    ]
+  },
+  "may_be_empty": [
+    "gkoi/prod2/cms/COMMERCE_PAYOUT_KEY",
+    "gkoi/prod2/cms/SMTP_PASS",
+    "gkoi/prod2/engine/TWITCH_CLIENT_SECRET",
+    "gkoi/prod2/engine/GOOGLE_CLIENT_SECRET",
+    "gkoi/prod2/engine/KICK_CLIENT_SECRET",
+    "gkoi/prod2/edge/site-roles-door"
+  ],
+  "built": {
+    "gkoi/prod2/cms/RATE_LIMIT_REDIS_URL": "gkoi/prod2/cms/valkey",
+    "gkoi/prod2/engine/REDIS_URL": "gkoi/prod2/engine/valkey",
+    "gkoi/prod2/fm/REDIS_URL": "gkoi/prod2/fm/valkey"
+  },
+  "temporary": {
+    "gkoi/prod2/move/engine-old-redis-url": "gkoi/prod2/engine/REDIS_URL"
+  }
+}
