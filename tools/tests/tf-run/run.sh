@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2001,SC2016  # sed indents multi-line output; single quotes are literal on purpose
 # Offline test of tools/tf-run.sh (the gkoi-infra-runner's build step) against fake-terraform, in a throwaway copy of
-# the repo layout: TF_STACK=loadtest means envs/loadtest and nothing else outside envs/prod2/; destroy is loadtest-only
-# and needs ALLOW_DESTROY=yes; the load test's TF_VAR_ inputs reach terraform for loadtest and are refused for a prod2
+# the repo layout: TF_STACK=loadtest means envs/loadtest and nothing else outside envs/prod2/; destroy is for loadtest
+# and va-* only (va-* by control-home.json's home, failing closed) and needs ALLOW_DESTROY=yes; the load test's TF_VAR_ inputs reach terraform for loadtest and are refused for a prod2
 # stack; a loadtest apply logs ONE GKOI_LOADTEST_OUTPUTS line. No AWS call, no terraform. Run: tools/tests/tf-run/run.sh
 set -u
 D="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"; SRC="$D/../../tf-run.sh"
@@ -11,6 +11,9 @@ trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/repo/tools" "$W/repo/envs/loadtest" "$W/repo/envs/prod2/network" "$W/repo/envs/prod2/loadtest-x" "$W/bin"
 cp "$SRC" "$W/repo/tools/tf-run.sh"
 touch "$W/repo/envs/loadtest/versions.tf" "$W/repo/envs/prod2/network/versions.tf"
+for s in compute va-data va-move; do mkdir -p "$W/repo/envs/prod2/$s"; touch "$W/repo/envs/prod2/$s/versions.tf"; done
+HOMEF="$W/repo/envs/prod2/control-home.json"
+printf '{"home":"usw2","idle_boot":[],"hold":[]}\n' > "$HOMEF"
 cp "$D/fake-terraform" "$W/bin/terraform"
 T="$W/repo/tools/tf-run.sh"
 export PATH="$W/bin:$PATH" FAKE_LOG="$W/calls.log"
@@ -61,8 +64,40 @@ expect "  … no terraform call" 0 "$(calls)"
 
 # --- destroy --------------------------------------------------------------------------------------------------------
 out="$(run TF_STACK=network TF_ACTION=destroy ALLOW_DESTROY=yes)"
-expect "destroy of a prod2 stack refused (even with ALLOW_DESTROY)" 2 $? "TF_ACTION=destroy is for TF_STACK=loadtest only" "$out"
+expect "destroy of a prod2 stack refused (even with ALLOW_DESTROY)" 2 $? "TF_ACTION=destroy is for TF_STACK=loadtest and the va-* stacks only" "$out"
 expect "  … no terraform call" 0 "$(calls)"
+out="$(run TF_STACK=compute TF_ACTION=destroy ALLOW_DESTROY=yes)"
+expect "destroy of compute refused (home=usw2 + flag)" 2 $? "TF_ACTION=destroy is for TF_STACK=loadtest and the va-* stacks only" "$out"
+expect "  … no terraform call" 0 "$(calls)"
+out="$(run TF_STACK=va-data TF_ACTION=destroy)"
+expect "va-data destroy without ALLOW_DESTROY refused" 3 $? "needs ALLOW_DESTROY=yes" "$out"
+expect "  … no terraform call" 0 "$(calls)"
+out="$(run TF_STACK=va-data TF_ACTION=destroy ALLOW_DESTROY=yes)"
+expect "va-data destroy with home=usw2 + flag" 0 $? "== destroyed; the state of envs/prod2/va-data lists nothing" "$out"
+expect "  … planned with -destroy" 1 "$(grep -c ' plan .*-destroy -out=tfplan' "$FAKE_LOG")"
+expect "  … applied that saved plan" 1 "$(grep -c ' apply .* tfplan ' "$FAKE_LOG")"
+printf '{"home":"use1"}\n' > "$HOMEF"
+out="$(run TF_STACK=va-data TF_ACTION=destroy ALLOW_DESTROY=yes)"
+expect "va-data destroy with home=use1 refused" 2 $? "says home=use1, not usw2; refusing to destroy va-data" "$out"
+expect "  … no terraform call" 0 "$(calls)"
+out="$(run TF_STACK=va-move TF_ACTION=destroy ALLOW_DESTROY=yes)"
+expect "va-move destroy with home=use1 + flag" 0 $? "== destroyed; the state of envs/prod2/va-move lists nothing" "$out"
+out="$(run TF_STACK=va-move TF_ACTION=destroy)"
+expect "va-move destroy without ALLOW_DESTROY refused" 3 $? "needs ALLOW_DESTROY=yes" "$out"
+for content in 'not json' '{"home":"usw2"' '{"home":"usw2"} x' '{}' '{"home":null}' '{"home":""}' '{"home":["usw2"]}' ''; do
+  printf '%s' "$content" > "$HOMEF"
+  for s in va-data va-move; do
+    out="$(run TF_STACK="$s" TF_ACTION=destroy ALLOW_DESTROY=yes)"
+    expect "$s destroy refused when control-home.json is '$content'" 2 $? "cannot read home from envs/prod2/control-home.json" "$out"
+    expect "  … no terraform call" 0 "$(calls)"
+  done
+done
+rm -f "$HOMEF"
+for s in va-data va-move; do
+  out="$(run TF_STACK="$s" TF_ACTION=destroy ALLOW_DESTROY=yes)"
+  expect "$s destroy refused without a control-home.json" 2 $? "cannot read home from envs/prod2/control-home.json" "$out"
+  expect "  … no terraform call" 0 "$(calls)"
+done
 out="$(run TF_STACK=loadtest TF_ACTION=destroy TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV")"
 expect "loadtest destroy without ALLOW_DESTROY refused" 3 $? "needs ALLOW_DESTROY=yes" "$out"
 expect "  … no terraform call" 0 "$(calls)"
@@ -78,6 +113,16 @@ out="$(run TF_STACK=loadtest TF_ACTION=destroy ALLOW_DESTROY=yes TF_VAR_ssh_publ
 expect "loadtest destroy that leaves state fails" 5 $? "the state still lists after the destroy" "$out"
 out="$(run TF_STACK=network TF_ACTION=plan)"
 expect "a prod2 plan has no -destroy" 0 "$(grep -c -- '-destroy' "$FAKE_LOG")"
+
+# --- the offline tests before a plan --------------------------------------------------------------------------------
+out="$(run TF_STACK=va-ops TF_ACTION=plan)"
+expect "a listed stack whose directory does not exist yet: refused, no terraform call" 2 $? "no stack at envs/prod2/va-ops" "$out"
+expect "  … no terraform call" 0 "$(calls)"
+for s in va-network va-secrets va-data va-edge-alb va-observability va-compute va-stats va-ops va-move; do
+  mkdir -p "$W/repo/envs/prod2/$s/tests"; touch "$W/repo/envs/prod2/$s/versions.tf"
+  out="$(run TF_STACK="$s" TF_ACTION=plan)"
+  expect "$s plan runs its offline tests first" 0 $? "== terraform test ($s)" "$out"
+done
 
 # --- apply: the outputs line ----------------------------------------------------------------------------------------
 out="$(run TF_STACK=loadtest TF_ACTION=apply TF_VAR_ssh_public_key="$KEYV" TF_VAR_operator_cidrs="$CIDRV" \

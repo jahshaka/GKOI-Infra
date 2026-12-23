@@ -3,7 +3,8 @@
 #   TF_STACK      the stack directory under envs/prod2/ (network | edge-alb | data | registry | observability | …),
 #                 or `loadtest` = envs/loadtest (the throwaway Q14 load-test env; no other path is accepted)
 #   TF_ACTION     plan | apply   (apply = plan -out, then apply exactly that saved plan, in the same build)
-#                 | destroy      (loadtest ONLY: plan -destroy, apply that plan, the state must be empty after)
+#                 | destroy      (loadtest and va-* ONLY: plan -destroy, apply that plan, the state must be empty after;
+#                                va-* only while envs/prod2/control-home.json says home = usw2, va-move at any home)
 #   ALLOW_DESTROY yes            (apply: required when the plan deletes or replaces anything; destroy: always required)
 #   TF_VAR_ssh_public_key, TF_VAR_operator_cidrs   loadtest only (public values, required there); a prod2 stack
 #                 refuses to run with either set. A loadtest apply logs one `GKOI_LOADTEST_OUTPUTS <json>` line.

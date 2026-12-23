@@ -22,6 +22,7 @@ set -euo pipefail
 GKOI_TOOL=site-roles-worker-check
 # shellcheck source=lib/gkoi-tools.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+gkoi_use_home_region # the worker and its log live in the control plane's region
 
 usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage
@@ -76,7 +77,8 @@ fi
 if [ "$DB" = 1 ]; then
   PSQL="$GKOI_WORKSPACE/scripts/session-tools/prod-psql.sh"
   [ -x "$PSQL" ] || die "no $PSQL"
-  rows="$("$PSQL" cms -c "SELECT role, coalesce(leader::text, '?'), extract(epoch FROM now() - seen_at)::int FROM cms_instances WHERE seen_at > now() - interval '1 minute' ORDER BY role")" \
+  # the database of the SAME region as the worker checked above
+  rows="$(PROD_PSQL_REGION="$GKOI_HOME_REGION" "$PSQL" cms -c "SELECT role, coalesce(leader::text, '?'), extract(epoch FROM now() - seen_at)::int FROM cms_instances WHERE seen_at > now() - interval '1 minute' ORDER BY role")" \
     || die "prod-psql failed"
   printf '%s\n' "$rows" | sed 's/^/     cms_instances: /'
   if [ "$MODE" = before-d ]; then

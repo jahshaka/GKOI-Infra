@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2001  # sed indents multi-line output
 # Offline test of tools/gkoi-origin-header against fake-aws (a few lines of secretsmanager / cloudfront / elbv2 with
 # its state in a temp file): the first roll-out, every guard, a whole rotation, an abort, and the trailing-newline
 # case. No AWS call. Run: tools/tests/origin-header/run.sh   (exit 0 = all steps as expected)
@@ -73,4 +74,20 @@ unset FAKE_ADD_NEWLINE
 setlock 2
 step 1 "malformed"             -                                               push
 step 0 "dropped"               "stages=AWSCURRENT,AWSPREVIOUS cf=AWSCURRENT other=0" abort
-echo "$((n - fails))/$n steps as expected"; [ "$fails" = 0 ]
+# The region: every call goes to the control plane's region (envs/prod2/control-home.json), in a copy of the tool layout.
+R="$W/repo"; mkdir -p "$R/tools/lib" "$R/envs/prod2"
+cp "$T" "$R/tools/"; cp "$D/../../lib/gkoi-tools.sh" "$R/tools/lib/"
+region() { # <name> <home | -> <override | -> <want region>
+  local out rc got; n=$((n + 1)); : > "$W/regions"
+  if [ "$2" = - ]; then rm -f "$R/envs/prod2/control-home.json"; else printf '{"home":"%s","idle_boot":[],"hold":[]}\n' "$2" > "$R/envs/prod2/control-home.json"; fi
+  if [ "$3" = - ]; then out="$(env -u GKOI_HOME_REGION FAKE_REGIONS="$W/regions" "$R/tools/gkoi-origin-header" check 2>&1)"; rc=$?
+  else out="$(GKOI_HOME_REGION="$3" FAKE_REGIONS="$W/regions" "$R/tools/gkoi-origin-header" check 2>&1)"; rc=$?; fi
+  got="$(sort -u "$W/regions" | tr '\n' ',')"
+  if [ "$rc" = 0 ] && [ "$got" = "$4 cloudfront,$4 elbv2,$4 secretsmanager," ]; then echo "ok   $n: $1 → $4"
+  else fails=$((fails + 1)); echo "FAIL $n: $1 → rc $rc, calls '$got' (want all in $4)"; sed 's/^/     /' <<<"$out"; fi
+}
+region "no control-home.json"          -    -         us-west-2
+region "home usw2"                     usw2 -         us-west-2
+region "home use1"                     use1 -         us-east-1
+region "GKOI_HOME_REGION over the file" use1 us-west-2 us-west-2
+echo "$((n - fails))/$n steps as expected";[ "$fails" = 0 ]

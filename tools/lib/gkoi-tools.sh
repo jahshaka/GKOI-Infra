@@ -2,11 +2,27 @@
 # AWS goes through ~/.local/bin/gkoi-aws (Roles Anywhere, role /gkoi/gkoi-orchestrator, fresh 1-hour creds per call).
 # gkoi-aws runs the AWS CLI in Docker with ONLY the current directory mounted (at /aws), so every call here runs from
 # the tool's work directory and passes file paths relative to it.
+# shellcheck shell=bash
 
 GKOI_INFRA="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GKOI_WORKSPACE="${GKOI_WORKSPACE:-$(dirname "$GKOI_INFRA")}"
 GKOI_ACCOUNT=127214190346
-GKOI_REGION=us-west-2
+# TWO regions (SPEC-PROD-MOVE-TO-VIRGINIA-V3 A3, B12):
+#   GKOI_BUILD_REGION  CodeBuild, the source bucket, the build logs: always us-west-2. GKOI_REGION is the same value and
+#                      every tool gets it by default (AWS_DEFAULT_REGION below).
+#   GKOI_HOME_REGION   where the CONTROL PLANE lives: envs/prod2/control-home.json "home" (usw2 | use1). An environment
+#                      variable of the same name wins. No file, or one that cannot be read or parsed: us-west-2. Any
+#                      other "home": left empty, and gkoi_use_home_region refuses (the build tools do not care).
+# A tool that talks to the control plane calls gkoi_use_home_region right after sourcing this file.
+GKOI_BUILD_REGION=us-west-2
+GKOI_REGION="$GKOI_BUILD_REGION"
+if [ -z "${GKOI_HOME_REGION:-}" ]; then
+  case "$(jq -er '.home' "$GKOI_INFRA/envs/prod2/control-home.json" 2>/dev/null || echo usw2)" in
+    usw2) GKOI_HOME_REGION=us-west-2 ;;
+    use1) GKOI_HOME_REGION=us-east-1 ;;
+    *) GKOI_HOME_REGION="" ;;
+  esac
+fi
 GKOI_BUCKET="gkoi-build-sources-$GKOI_ACCOUNT"
 GKOI_AWS="${GKOI_AWS:-$HOME/.local/bin/gkoi-aws}"
 GKOI_POLL_SECONDS="${GKOI_POLL_SECONDS:-15}"
@@ -21,6 +37,12 @@ export AWS_DEFAULT_REGION="$GKOI_REGION"
 
 say() { printf '%s: %s\n' "${GKOI_TOOL:-gkoi}" "$*"; }
 die() { printf '%s: ERROR: %s\n' "${GKOI_TOOL:-gkoi}" "$*" >&2; exit 1; }
+# From here on every AWS call of this tool goes to the control plane's region instead of the build region.
+gkoi_use_home_region() {
+  [[ "$GKOI_HOME_REGION" =~ ^[a-z]{2}-[a-z]+-[0-9]$ ]] \
+    || die "no usable control-plane region ('$GKOI_HOME_REGION'): \"home\" in envs/prod2/control-home.json must be usw2 or use1 (or set GKOI_HOME_REGION=<region>)"
+  export AWS_DEFAULT_REGION="$GKOI_HOME_REGION"
+}
 # Print a command the way it would be run (dry runs and the "next step" hints).
 show() { printf '  $'; printf ' %q' "$@"; printf '\n'; }
 

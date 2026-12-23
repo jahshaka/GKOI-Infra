@@ -17,6 +17,7 @@ set -euo pipefail
 GKOI_TOOL=site-roles-rollout-check
 # shellcheck source=lib/gkoi-tools.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+gkoi_use_home_region # the site's services run in the control plane's region
 
 case "${1:-}" in -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
 CLUSTER="${GKOI_CLUSTER:-gkoi-prod2}"

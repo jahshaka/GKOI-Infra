@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# fake-aws: stands in for gkoi-aws in tests/site-roles/run.sh. One healthy worker service, an empty door secret; every
+# call is recorded in $FAKE_REGIONS as "<region> <service>".
+set -euo pipefail
+printf '%s %s\n' "${AWS_DEFAULT_REGION:-none}" "$1" >> "${FAKE_REGIONS:?}"
+TD="arn:aws:ecs:x:1:task-definition/gkoi-prod2-cms-worker:7"
+case "$1 $2" in
+  "ecs describe-services")
+    jq -n --arg td "$TD" '{services: [{runningCount: 1, desiredCount: 1, deployments: [{rolloutState: "COMPLETED", taskDefinition: $td}]}]}' ;;
+  "ecs describe-task-definition") printf '%s\n' "$TD" ;;
+  "ecs list-tasks") echo '["arn:aws:ecs:x:1:task/gkoi-prod2/t1"]' ;;
+  "ecs describe-tasks")
+    jq -n --arg td "$TD" '{tasks: [{taskArn: "arn:aws:ecs:x:1:task/gkoi-prod2/t1", taskDefinitionArn: $td, lastStatus: "RUNNING",
+      healthStatus: "HEALTHY", startedAt: "2026-12-01T00:00:00Z", containers: [{name: "server", healthStatus: "HEALTHY"}]}]}' ;;
+  "logs filter-log-events")
+    case "$*" in *"routers mounted"*) printf 'cms-worker/server/t1\t{"role":"worker","msg":"routers mounted for this role"}\n' ;; esac ;;
+  "secretsmanager describe-secret") echo 0 ;;
+  *) echo "fake-aws: unexpected call: $*" >&2; exit 2 ;;
+esac

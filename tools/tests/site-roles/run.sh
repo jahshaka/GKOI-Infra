@@ -126,6 +126,46 @@ echo ' ' >> "$V/service-paths.json"
 out="$(PC check "$P1")"; expect_rc "a hand edit of the vendored file → exit 3" 3 $? "changed by hand" "$out"
 out="$(PC update)"; expect_rc "update without a ref → refused" 1 $? "needs a <ref>" "$out"
 
+# ---------- the two regions (tools/lib/gkoi-tools.sh) and the three checks that follow the control plane ----------
+H="$W/home/gkoi-infra"; mkdir -p "$H/tools/lib" "$H/envs/prod2" "$W/home/scripts/session-tools"
+cp "$TOOLS/lib/gkoi-tools.sh" "$H/tools/lib/"
+cp "$TOOLS/site-roles-door-check" "$TOOLS/site-roles-rollout-check" "$TOOLS/site-roles-worker-check" "$H/tools/"
+cat > "$W/home/scripts/session-tools/prod-psql.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s prod-psql\n' "${PROD_PSQL_REGION:-unset}" >> "$FAKE_REGIONS"
+printf 'all|true|1\nworker|false|1\n'
+SH
+chmod +x "$W/home/scripts/session-tools/prod-psql.sh"
+home_file() { if [ "$1" = - ]; then rm -f "$H/envs/prod2/control-home.json"; else printf '%s\n' "$1" > "$H/envs/prod2/control-home.json"; fi; }
+IN() { # <override | -> <command…>: in the fixture layout
+  local o="$1"; shift
+  if [ "$o" = - ]; then env -u GKOI_HOME_REGION -u GKOI_WORKSPACE GKOI_AWS="$D/fake-aws" FAKE_REGIONS="$W/regions" "$@" 2>&1
+  else env -u GKOI_WORKSPACE GKOI_HOME_REGION="$o" GKOI_AWS="$D/fake-aws" FAKE_REGIONS="$W/regions" "$@" 2>&1; fi
+}
+regions() { # <name> <control-home.json content | -> <override | -> <want home region>
+  local out rc got want c
+  home_file "$2"
+  out="$(IN "$3" bash -euc '. "$1"; echo "$GKOI_BUILD_REGION $GKOI_REGION $AWS_DEFAULT_REGION $GKOI_HOME_REGION"' _ "$H/tools/lib/gkoi-tools.sh")"
+  if [ "$out" = "us-west-2 us-west-2 us-west-2 $4" ]; then ok "$1: build us-west-2 (the default of every tool), home $4"; else bad "$1: want build us-west-2, home $4" "$out"; fi
+  # shellcheck disable=SC2086  # the tool's arguments and the wanted services are words
+  for c in "site-roles-door-check put-secret --dry-run|secretsmanager" "site-roles-rollout-check cms-worker|ecs" \
+           "site-roles-worker-check before-d --db|ecs logs prod-psql"; do
+    : > "$W/regions"
+    out="$(IN "$3" "$H/tools/"${c%%|*})"; rc=$?
+    got="$(sort -u "$W/regions" | tr '\n' ',')"; want="$(printf "$4 %s\n" ${c#*|} | tr '\n' ',')"
+    if [ "$rc" = 0 ] && [ "$got" = "$want" ]; then ok "$1: ${c%%|*} → every call in $4"; else bad "$1: ${c%%|*} → rc $rc, calls '$got' (want '$want')" "$out"; fi
+  done
+}
+regions "no control-home.json" - - us-west-2
+regions "home usw2" '{"home":"usw2","idle_boot":[],"hold":[]}' - us-west-2
+regions "a file that does not parse" '{"home":' - us-west-2
+regions "home use1" '{"home":"use1","idle_boot":[],"hold":[]}' - us-east-1
+regions "GKOI_HOME_REGION over the file" '{"home":"use1","idle_boot":[],"hold":[]}' us-west-2 us-west-2
+home_file '{"home":"euc1"}'; : > "$W/regions"
+out="$(IN - "$H/tools/site-roles-rollout-check" cms-worker)"; expect_rc "an unknown home → a control-plane check refuses" 1 $? "must be usw2 or use1" "$out"
+if [ -s "$W/regions" ]; then bad "an unknown home: no AWS call" "$(cat "$W/regions")"; else ok "an unknown home: no AWS call"; fi
+out="$(IN - bash -euc '. "$1"; echo "$AWS_DEFAULT_REGION"' _ "$H/tools/lib/gkoi-tools.sh")"; expect_rc "an unknown home does not stop a build tool" 0 $? us-west-2 "$out"
+
 # The real vendored file matches its record and the site checkout's commit it names, when that checkout is here.
 REAL="$TOOLS/../envs/prod2/edge-alb/site-roles"
 if [ "$(jq -r .sha256 "$REAL/source.json")" = "$(sha256sum "$REAL/service-paths.json" | cut -d' ' -f1)" ]; then ok "the committed vendored list matches source.json"; else bad "the committed vendored list does not match source.json"; fi

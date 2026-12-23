@@ -5,8 +5,10 @@
 #   TF_STACK=<name>    envs/prod2/<name>; the ONE exception is TF_STACK=loadtest = envs/loadtest (the throwaway Q14
 #                      load-test env, its own VPC + state key). No other path is accepted.
 #   TF_ACTION=plan | apply | destroy
-#                      destroy: loadtest ONLY, and only with ALLOW_DESTROY=yes (plan -destroy, then apply exactly that
-#                      saved plan; the state must list nothing afterwards).
+#                      destroy: loadtest and the va-* stacks ONLY, and only with ALLOW_DESTROY=yes (plan -destroy, then
+#                      apply exactly that saved plan; the state must list nothing afterwards). A va-* stack only while
+#                      envs/prod2/control-home.json says home = usw2 (Virginia is not live yet); va-move (the move's
+#                      temporary tools) at any home. A missing or unreadable control-home.json refuses all va-*.
 #   loadtest also needs TF_VAR_ssh_public_key + TF_VAR_operator_cidrs (public values, from the build env); a prod2 stack
 #   refuses to run with either set. After a loadtest apply (also one with no changes) the log carries ONE line
 #   `GKOI_LOADTEST_OUTPUTS <terraform output -json run, compact>` — envs/loadtest/tf.sh outputs-from-log reads it.
@@ -21,13 +23,24 @@ esac
 [[ "${TF_STACK:-}" =~ ^[a-z0-9-]+$ ]] || die "TF_STACK must be a stack directory name (got '${TF_STACK:-}')"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+
+# May this prod2 stack be destroyed? Fails closed. tools/gkoi-infra-run has the same rule; this one is the enforcement.
+check_prod2_destroy() {
+  local home
+  [[ "$TF_STACK" == va-* ]] || die "TF_ACTION=destroy is for TF_STACK=loadtest and the va-* stacks only (any other prod2 stack deletes through apply + ALLOW_DESTROY)"
+  home="$(jq -er '.home | strings' "$root/envs/prod2/control-home.json" 2>/dev/null)" && [ -n "$home" ] \
+    || die "cannot read home from envs/prod2/control-home.json; refusing to destroy $TF_STACK"
+  [ "$TF_STACK" = va-move ] || [ "$home" = usw2 ] \
+    || die "control-home.json says home=$home, not usw2; refusing to destroy $TF_STACK"
+}
+
 if [ "$TF_STACK" = loadtest ]; then
   rel=envs/loadtest
   [ -n "${TF_VAR_ssh_public_key:-}" ] || die "loadtest needs TF_VAR_ssh_public_key (the run's public key, from the build env)"
   [ -n "${TF_VAR_operator_cidrs:-}" ] || die "loadtest needs TF_VAR_operator_cidrs (an HCL list, from the build env)"
 else
   rel="envs/prod2/$TF_STACK"
-  [ "$TF_ACTION" != destroy ] || die "TF_ACTION=destroy is for TF_STACK=loadtest only (a prod2 stack deletes through apply + ALLOW_DESTROY)"
+  if [ "$TF_ACTION" = destroy ]; then check_prod2_destroy; fi
   if [ -n "${TF_VAR_ssh_public_key+x}" ] || [ -n "${TF_VAR_operator_cidrs+x}" ]; then
     die "TF_VAR_ssh_public_key / TF_VAR_operator_cidrs are the load test's inputs; refusing to run prod2/$TF_STACK with them set"
   fi
@@ -58,7 +71,7 @@ loadtest_outputs() {
 # The stack's offline tests (mock provider: no AWS call, no state) run BEFORE the plan; a failure stops the run.
 # Listed stacks only: compute's tests/ predate the 2026-11-11 unparking and fail on main (2 of 7) — add it here once
 # they are brought up to date.
-TEST_STACKS=" edge-alb stats upgrade-page "
+TEST_STACKS=" edge-alb stats upgrade-page va-network va-secrets va-data va-edge-alb va-observability va-compute va-stats va-ops va-move "
 if [[ "$TEST_STACKS" == *" $TF_STACK "* ]] && [ -d "$dir/tests" ]; then
   echo "== terraform test ($TF_STACK)"
   terraform -chdir="$dir" test -no-color || { echo "tf-run: terraform test FAILED for $TF_STACK — no plan" >&2; exit 4; }

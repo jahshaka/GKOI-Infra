@@ -29,6 +29,7 @@ set -euo pipefail
 GKOI_TOOL=site-roles-door-check
 # shellcheck source=lib/gkoi-tools.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/gkoi-tools.sh"
+gkoi_use_home_region # the door secret lives with the control plane
 
 usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 1 ] || usage

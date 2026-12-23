@@ -4,6 +4,8 @@ import json, os, sys, uuid
 st_path = os.environ["FAKE_STATE"]
 st = json.load(open(st_path))
 a = sys.argv[1:]
+if os.environ.get("FAKE_REGIONS"):  # a file: one line per call, "<region> <service>"
+    with open(os.environ["FAKE_REGIONS"], "a") as f: f.write("%s %s\n" % (os.environ.get("AWS_DEFAULT_REGION"), a[0]))
 def opt(n, d=None):
     return a[a.index(n) + 1] if n in a else d
 def out(v):
