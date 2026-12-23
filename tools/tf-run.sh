@@ -34,6 +34,28 @@ check_prod2_destroy() {
     || die "control-home.json says home=$home, not usw2; refusing to destroy $TF_STACK"
 }
 
+# The old compute stack with home != usw2 puts all seven services at 0 / 0 in one apply. That is right only once they are
+# stopped in order (the move's S5): before that it cuts PROD. Fails closed: no answer, or not all seven in it = refused.
+check_old_side_stopped() {
+  local home json bad
+  local services=(cms cms-api cms-worker engine-api engine-worker fm-api fm-worker)
+  home="$(jq -er '.home | strings' "$root/envs/prod2/control-home.json" 2>/dev/null)" && [ -n "$home" ] \
+    || die "cannot read home from envs/prod2/control-home.json; refusing to apply compute"
+  [ "$home" != usw2 ] || return 0
+  json="$(aws ecs describe-services --region us-west-2 --cluster gkoi-prod2 --services "${services[@]}" --output json)" \
+    || die "control-home.json says home=$home and the old services (gkoi-prod2, us-west-2) cannot be read; refusing to apply compute"
+  bad="$(jq -er --arg names "${services[*]}" '
+      .services as $s | [ ($names | split(" "))[] as $n | [$s[] | select(.serviceName == $n)]
+        | if length != 1 then "\($n) not found"
+          elif .[0].runningCount == 0 and .[0].desiredCount == 0 then empty
+          else "\($n) running=\(.[0].runningCount) desired=\(.[0].desiredCount)" end ]
+      | "read: " + join(", ")' <<<"$json" 2>/dev/null)" && [[ "$bad" == "read: "* ]] \
+    || die "control-home.json says home=$home and the answer about the old services is not readable; refusing to apply compute"
+  bad="${bad#read: }"
+  [ -z "$bad" ] || die "control-home.json says home=$home: this apply sets all seven old services to 0 / 0 at once, and they are not all stopped ($bad). Stop them in order first (gkoi-home-services); refusing to apply compute"
+  echo "== the seven old services are at running 0 / desired 0"
+}
+
 if [ "$TF_STACK" = loadtest ]; then
   rel=envs/loadtest
   [ -n "${TF_VAR_ssh_public_key:-}" ] || die "loadtest needs TF_VAR_ssh_public_key (the run's public key, from the build env)"
@@ -41,6 +63,7 @@ if [ "$TF_STACK" = loadtest ]; then
 else
   rel="envs/prod2/$TF_STACK"
   if [ "$TF_ACTION" = destroy ]; then check_prod2_destroy; fi
+  if [ "$TF_STACK $TF_ACTION" = "compute apply" ]; then check_old_side_stopped; fi
   if [ -n "${TF_VAR_ssh_public_key+x}" ] || [ -n "${TF_VAR_operator_cidrs+x}" ]; then
     die "TF_VAR_ssh_public_key / TF_VAR_operator_cidrs are the load test's inputs; refusing to run prod2/$TF_STACK with them set"
   fi
@@ -71,7 +94,7 @@ loadtest_outputs() {
 # The stack's offline tests (mock provider: no AWS call, no state) run BEFORE the plan; a failure stops the run.
 # Listed stacks only: compute's tests/ predate the 2026-11-11 unparking and fail on main (2 of 7) — add it here once
 # they are brought up to date.
-TEST_STACKS=" edge-alb stats upgrade-page va-network va-secrets va-data va-edge-alb va-observability va-compute va-stats va-ops va-move "
+TEST_STACKS=" edge-alb media stats upgrade-page va-network va-secrets va-data va-edge-alb va-observability va-compute va-stats va-ops va-move "
 if [[ "$TEST_STACKS" == *" $TF_STACK "* ]] && [ -d "$dir/tests" ]; then
   echo "== terraform test ($TF_STACK)"
   terraform -chdir="$dir" test -no-color || { echo "tf-run: terraform test FAILED for $TF_STACK — no plan" >&2; exit 4; }

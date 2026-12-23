@@ -100,6 +100,7 @@ override_data {
 
 
 variables {
+  control_home = "usw2" # pinned: never envs/prod2/control-home.json's current step
   # The site roles' switches, pinned (never envs/prod2/site-roles.json's current step): today's shape before the split.
   cms_split           = false
   cms_frontend_role   = "all"

@@ -15,6 +15,8 @@ for s in compute va-data va-move; do mkdir -p "$W/repo/envs/prod2/$s"; touch "$W
 HOMEF="$W/repo/envs/prod2/control-home.json"
 printf '{"home":"usw2","idle_boot":[],"hold":[]}\n' > "$HOMEF"
 cp "$D/fake-terraform" "$W/bin/terraform"
+cp "$D/fake-aws" "$W/bin/aws"
+chmod +x "$W/bin/aws"
 T="$W/repo/tools/tf-run.sh"
 export PATH="$W/bin:$PATH" FAKE_LOG="$W/calls.log"
 KEYV="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtestkeyonlyfortheplantest gkoi-loadtest"
@@ -113,6 +115,52 @@ out="$(run TF_STACK=loadtest TF_ACTION=destroy ALLOW_DESTROY=yes TF_VAR_ssh_publ
 expect "loadtest destroy that leaves state fails" 5 $? "the state still lists after the destroy" "$out"
 out="$(run TF_STACK=network TF_ACTION=plan)"
 expect "a prod2 plan has no -destroy" 0 "$(grep -c -- '-destroy' "$FAKE_LOG")"
+
+# --- apply of the old compute stack after the switch ----------------------------------------------------------------
+tfcalls() { grep -c -v '^aws ' "$FAKE_LOG"; }
+awscalls() { grep -c '^aws ' "$FAKE_LOG"; }
+printf '{"home":"usw2"}\n' > "$HOMEF"
+out="$(run TF_STACK=compute TF_ACTION=apply FAKE_ECS_EC=1)"
+expect "compute apply with home=usw2" 0 $? "== applied" "$out"
+expect "  … asks nothing about the services" 0 "$(awscalls)"
+printf '{"home":"use1"}\n' > "$HOMEF"
+out="$(run TF_STACK=compute TF_ACTION=plan FAKE_ECS_EC=1)"
+expect "compute plan with home=use1 stays allowed" 0 $? "== plan only" "$out"
+expect "  … asks nothing about the services" 0 "$(awscalls)"
+out="$(run TF_STACK=network TF_ACTION=apply FAKE_ECS_EC=1)"
+expect "another stack's apply with home=use1 is not touched" 0 $? "== applied" "$out"
+out="$(run TF_STACK=compute TF_ACTION=apply)"
+expect "compute apply with home=use1 and all seven at 0 / 0" 0 $? "the seven old services are at running 0 / desired 0" "$out"
+expect "  … applied" 1 "$(grep -c ' apply .* tfplan ' "$FAKE_LOG")"
+for s in cms cms-api cms-worker engine-api engine-worker fm-api fm-worker; do
+  out="$(run TF_STACK=compute TF_ACTION=apply FAKE_ECS="(.services[] | select(.serviceName == \"$s\")).runningCount = 1")"
+  expect "compute apply refused while $s still runs a task" 2 $? "not all stopped ($s running=1 desired=0)" "$out"
+  expect "  … no terraform call" 0 "$(tfcalls)"
+done
+out="$(run TF_STACK=compute TF_ACTION=apply FAKE_ECS='.services[0].desiredCount = 1')"
+expect "compute apply refused while one is asked to run" 2 $? "not all stopped (cms running=0 desired=1)" "$out"
+expect "  … no terraform call" 0 "$(tfcalls)"
+out="$(run TF_STACK=compute TF_ACTION=apply FAKE_ECS='del(.services[6]) | .failures = [{"reason":"MISSING"}]')"
+expect "compute apply refused when one is not in the answer" 2 $? "fm-worker not found" "$out"
+out="$(run TF_STACK=compute TF_ACTION=apply FAKE_ECS='del(.services[2].runningCount)')"
+expect "compute apply refused when a count is missing" 2 $? "cms-worker running=null desired=0" "$out"
+out="$(run TF_STACK=compute TF_ACTION=apply FAKE_ECS_EC=254)"
+expect "compute apply refused when the read fails" 2 $? "cannot be read; refusing to apply compute" "$out"
+expect "  … no terraform call" 0 "$(tfcalls)"
+for raw in '' 'not json' '{}' '{"services":null}' '[]'; do
+  out="$(run TF_STACK=compute TF_ACTION=apply FAKE_ECS_RAW="$raw")"
+  expect "compute apply refused when the answer is '$raw'" 2 $? "refusing to apply compute" "$out"
+  expect "  … no terraform call" 0 "$(tfcalls)"
+done
+for content in 'not json' '{}' '{"home":null}' '{"home":""}' ''; do
+  printf '%s' "$content" > "$HOMEF"
+  out="$(run TF_STACK=compute TF_ACTION=apply)"
+  expect "compute apply refused when control-home.json is '$content'" 2 $? "cannot read home from envs/prod2/control-home.json" "$out"
+  expect "  … no terraform call" 0 "$(tfcalls)"
+done
+rm -f "$HOMEF"
+out="$(run TF_STACK=compute TF_ACTION=apply)"
+expect "compute apply refused without a control-home.json" 2 $? "cannot read home from envs/prod2/control-home.json" "$out"
 
 # --- the offline tests before a plan --------------------------------------------------------------------------------
 out="$(run TF_STACK=va-ops TF_ACTION=plan)"

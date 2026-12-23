@@ -96,6 +96,10 @@ locals {
   vod_distribution_ids = var.rehearsal ? [] : var.engine_cloudfront_distribution_ids
   # 1.1.8 P7: the archive bucket's ARN (null in rehearsal mode or before data has it — the preflight refuses the latter).
   engine_archive_arn = var.rehearsal || local.vod_archive_bucket == null ? null : "arn:aws:s3:::${local.vod_archive_bucket}"
+
+  # Taken from the engine's and the file manager's object rights once the control plane has moved away: a task started
+  # here by hand would sweep the live buckets against a database that is out of date.
+  s3_locked = local.moved_away ? ["s3:DeleteObject"] : []
 }
 
 resource "aws_iam_role" "task" {
@@ -156,13 +160,13 @@ data "aws_iam_policy_document" "engine" {
   }
   statement {
     sid = "VodObjects"
-    actions = [
+    actions = [for a in [
       "s3:GetObject",
       "s3:PutObject",
       "s3:DeleteObject",
       "s3:AbortMultipartUpload",
       "s3:ListMultipartUploadParts",
-    ]
+    ] : a if !contains(local.s3_locked, a)]
     resources = [for b in local.vod_buckets : "arn:aws:s3:::${b}/*"]
   }
   # 1.1.8 P7: the private archive of deleted recordings (the worker's server-side copy in and out, its list, the erase;
@@ -179,7 +183,7 @@ data "aws_iam_policy_document" "engine" {
     for_each = local.engine_archive_arn == null ? [] : [1]
     content {
       sid       = "VodArchiveObjects"
-      actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+      actions   = [for a in ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"] : a if !contains(local.s3_locked, a)]
       resources = ["${local.engine_archive_arn}/*"]
     }
   }
@@ -219,13 +223,13 @@ data "aws_iam_policy_document" "fm" {
   }
   statement {
     sid = "AssetsObjects"
-    actions = [
+    actions = [for a in [
       "s3:GetObject",
       "s3:PutObject",
       "s3:DeleteObject",
       "s3:AbortMultipartUpload",
       "s3:ListMultipartUploadParts",
-    ]
+    ] : a if !contains(local.s3_locked, a)]
     resources = ["arn:aws:s3:::${var.fm_assets_bucket}/*"]
   }
 }

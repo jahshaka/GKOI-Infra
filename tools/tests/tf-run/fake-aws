@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# A stand-in for the aws CLI for tools/tests/tf-run/run.sh: `ecs describe-services` of the seven old services and nothing
+# else. Every call is logged to $FAKE_LOG ("aws …"). Knobs: FAKE_ECS (a jq filter over the all-stopped answer),
+# FAKE_ECS_RAW (printed as it is), FAKE_ECS_EC (the exit code, after the answer).
+set -u
+printf 'aws %s\n' "$*" >> "$FAKE_LOG"
+want="ecs describe-services --region us-west-2 --cluster gkoi-prod2 --services cms cms-api cms-worker engine-api engine-worker fm-api fm-worker --output json"
+[ "$*" = "$want" ] || { echo "fake-aws: unexpected call: $*" >&2; exit 9; }
+if [ -n "${FAKE_ECS_RAW+x}" ]; then
+  printf '%s' "$FAKE_ECS_RAW"
+else
+  jq -n '{services: [("cms","cms-api","cms-worker","engine-api","engine-worker","fm-api","fm-worker")
+    | {serviceName: ., status: "ACTIVE", runningCount: 0, desiredCount: 0}], failures: []}' | jq "${FAKE_ECS:-.}"
+fi
+exit "${FAKE_ECS_EC:-0}"

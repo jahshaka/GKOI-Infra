@@ -186,7 +186,7 @@ locals {
     local.cms_split ? "" : "cms_split is off (no worker would hold the timers lock, no api service would answer the api paths)",
     local.edge_roles.api_paths ? "" : "edge-alb's api paths are not on (site_roles_api_paths): the front end would be sent the api paths it no longer serves",
     local.cms_size.memory >= 4096 ? "" : "cms_size.memory (site-roles.json) is ${local.cms_size.memory}: the front end needs >= 4096 (below it V8 halves its young generation — cms-roles.tf \"MEMORY\")",
-    local.is_parked["cms-worker"] ? "cms-worker is parked: nothing would lead" : "",
+    local.is_parked["cms-worker"] && !local.moved_away ? "cms-worker is parked: nothing would lead" : "", # moved away: nothing here may lead
   ]) : []
 
   # --- secrets -----------------------------------------------------------------------------------------------
@@ -210,7 +210,13 @@ locals {
   # --- parking + the rehearsal switch ------------------------------------------------------------------------
   # Every ECS service this stack can run (the parked_services names; variables.tf validates against the same list).
   service_names = ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker", "fm-web"]
-  is_parked     = { for n in local.service_names : n => contains(var.parked_services, n) }
+  # THE SWITCH (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B7): envs/prod2/control-home.json says where the control plane lives, unless
+  # the variable is set (tests). Once it is not here, this stack is the OLD side: every service stays at 0 / 0 whatever
+  # parked_services says, and the task roles lose s3:DeleteObject (iam.tf). At usw2 nothing changes
+  # (tests/unchanged-at-usw2.sh).
+  control_home = var.control_home != null ? var.control_home : jsondecode(file("${path.module}/../control-home.json")).home
+  moved_away   = local.control_home != "usw2"
+  is_parked    = { for n in local.service_names : n => local.moved_away || contains(var.parked_services, n) }
   # Running beside the engine in rehearsal mode would put a live-bucket service next to a scratch-bucket engine.
   # cms-api / cms-worker only when they exist (cms_split).
   rehearsal_must_park = [for n in concat(["cms", "fm-api", "fm-worker", "fm-web"], local.cms_split ? ["cms-api", "cms-worker"] : []) : n if !local.is_parked[n]]
@@ -330,6 +336,10 @@ resource "terraform_data" "preflight" {
   }
 
   lifecycle {
+    precondition {
+      condition     = contains(["usw2", "use1"], local.control_home)
+      error_message = "envs/prod2/control-home.json: home must be usw2 or use1 (got \"${local.control_home}\")."
+    }
     precondition {
       condition     = length(local.missing_images) == 0
       error_message = "No image tag/digest for: ${join(", ", local.missing_images)}. Release them (envs/prod2/releases/<repo>.json via tools/gkoi-release) or pass var.images = { <name> = \"<tag>|sha256:…\" }."
