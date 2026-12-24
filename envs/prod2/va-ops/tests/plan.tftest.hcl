@@ -161,21 +161,15 @@ run "a_us_west_2_secret_is_refused" {
 run "orchestrator_policy" {
   command = plan
 
-  # "*" only beside the two reads AWS cannot scope to a resource.
+  # Every statement names its objects, and none is in us-west-2 (the old home).
   assert {
-    condition = jsonencode(sort(distinct(flatten([
-      for s in jsondecode(file("${path.module}/../../../iam/gkoi-orchestrator-va.json")).Statement : s.Action if contains(flatten([s.Resource]), "*")
-    ])))) == jsonencode(["application-autoscaling:DescribeScalableTargets", "cloudwatch:GetMetricData"])
-    error_message = "\"Resource\": \"*\" beside an action that can be scoped"
+    condition     = alltrue([for r in flatten([for s in jsondecode(file("${path.module}/../../../iam/gkoi-orchestrator-va.json")).Statement : s.Resource]) : r != "*" && !strcontains(r, "us-west-2")])
+    error_message = "a \"Resource\": \"*\", or an object in us-west-2"
   }
   # The whole list: no wildcard action, no secret value, no IAM beyond PassRole.
   assert {
     condition = jsonencode(sort(distinct(flatten([for s in jsondecode(file("${path.module}/../../../iam/gkoi-orchestrator-va.json")).Statement : s.Action])))) == jsonencode([
-      "application-autoscaling:DescribeScalableTargets", "application-autoscaling:RegisterScalableTarget", "cloudwatch:GetMetricData",
-      "datasync:DescribeTaskExecution", "datasync:StartTaskExecution",
-      "ecs:DescribeServices", "ecs:DescribeTasks", "ecs:RunTask", "ecs:StopTask", "ecs:UpdateService", "iam:PassRole", "logs:GetLogEvents",
-      "route53:ChangeResourceRecordSets", "route53:GetChange", "route53:ListResourceRecordSets",
-      "secretsmanager:ListSecretVersionIds", "secretsmanager:UpdateSecretVersionStage", "ssm:GetParameter", "ssm:PutParameter",
+      "ecs:DescribeServices", "ecs:DescribeTasks", "ecs:RunTask", "ecs:StopTask", "ecs:UpdateService", "iam:PassRole", "logs:GetLogEvents", "ssm:GetParameter",
     ])
     error_message = "the policy's actions changed"
   }
@@ -187,15 +181,13 @@ run "orchestrator_policy" {
     )
     error_message = "PassRole: to ECS tasks only, this stack's role included"
   }
-  # The nine services of control-home.json, in both regions.
+  # The nine live services (a restart after a secret's value changed), in us-east-1 only.
   assert {
     condition = (
       toset(flatten([for s in jsondecode(file("${path.module}/../../../iam/gkoi-orchestrator-va.json")).Statement : s.Resource if contains(flatten([s.Action]), "ecs:UpdateService")])) ==
-      toset(flatten([for r in ["us-east-1", "us-west-2"] : [
-        for n in ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker", "stats-app", "statd"] : "arn:aws:ecs:${r}:127214190346:service/gkoi-prod2/${n}"
-      ]]))
+      toset([for n in ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker", "stats-app", "statd"] : "arn:aws:ecs:us-east-1:127214190346:service/gkoi-prod2/${n}"])
     )
-    error_message = "UpdateService covers exactly the nine services in both regions"
+    error_message = "UpdateService covers exactly the nine services in us-east-1"
   }
   # IAM counts characters without white space: 10,240 for ALL inline policies of a role together, 6,144 for a managed one.
   assert {

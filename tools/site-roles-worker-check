@@ -17,7 +17,7 @@
 #      the workspace (a one-off ops task, 30–90 s): a worker row seen in the last minute with leader = false (before D;
 #      plus an `all` row with leader = true) / leader = true (after D)
 # Needs gkoi-aws with ecs:Describe* / ListTasks and logs:FilterLogEvents (the orchestrator role's read rights — not
-# re-checked here); --db needs iam/gkoi-orchestrator-ops.json.
+# re-checked here); --db needs iam/gkoi-orchestrator-va.json.
 set -euo pipefail
 GKOI_TOOL=site-roles-worker-check
 # shellcheck source=lib/gkoi-tools.sh

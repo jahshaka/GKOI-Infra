@@ -9,7 +9,7 @@
         "secretsmanager:ListSecretVersionIds",
         "secretsmanager:UpdateSecretVersionStage"
       ],
-      "Resource": "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/edge/site-origin-*"
+      "Resource": "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/edge/site-origin-*"
     }
   ]
 }

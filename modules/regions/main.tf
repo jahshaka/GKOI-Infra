@@ -12,7 +12,7 @@ locals {
     usw2 = {
       region  = "us-west-2"
       cidr    = "10.10.0.0/16"
-      role    = "home" # control plane + data
+      role    = "home" # the old home: media + game today; "home" here also decides where ECR copies come from
       enabled = true
       azs     = null # null = the first two available AZs, sorted by name
     }
