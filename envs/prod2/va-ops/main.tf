@@ -1,5 +1,5 @@
-# va-ops — envs/prod2/ops in us-east-1 (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6): the orchestrator's ONE way to run SQL on the new
-# home's databases from the dev box (GKOIBuilder_AI scripts/session-tools/prod-psql.sh, PROD_PSQL_REGION=us-east-1). RDS
+# va-ops (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6; README.md here): the orchestrator's ONE way to run SQL on PROD's databases in
+# us-east-1 from the dev box (GKOIBuilder_AI scripts/session-tools/prod-psql.sh). RDS
 # is private, so the SQL runs INSIDE the VPC as a one-off Fargate task:
 #
 #   prod-psql.sh <cms|engine|fm> [-c SQL | -f FILE | < stdin]
@@ -11,7 +11,7 @@
 # One task definition per app so a container only ever holds ITS app's password (the shared execution role reads the
 # three secrets; execution-role credentials never reach a container). NO task role: the container has no AWS
 # credentials at all. Never the RDS master. The caller needs iam/gkoi-orchestrator-va.json (repo root).
-# Regional names are those of the ops stack; only the role, a global name, ends in -use1. Applied after va-compute.
+# Regional names are those of the old us-west-2 stack `ops`; only the role, a global name, ends in -use1. Applied after va-compute.
 
 data "terraform_remote_state" "data" {
   backend = "s3"

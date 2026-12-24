@@ -1,5 +1,5 @@
-# va-compute — the control plane's ECS services in us-east-1 (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B7), copied from
-# envs/prod2/compute: the same services, task definitions, migrators, scaling limits and environment, at the same release
+# va-compute — the control plane's ECS services in us-east-1 (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B7), copied from the old
+# us-west-2 stack `compute` (removed 2026-12-24, see git): the same services, task definitions, migrators, scaling limits and environment, at the same release
 # pins. Reads va-network, va-edge-alb, va-data and registry state (all states are in us-west-2). NOT here: the cluster
 # (va-network), the secrets (va-secrets), every log group but one (va-observability; apply it first).
 #

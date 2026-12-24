@@ -2,7 +2,7 @@
 # docs/runbooks/SITE-ROLES-PROD-SWITCH.md). One server image, three services:
 #
 #   HERE ONLY STEP E EXISTS: the preflight refuses a `cms` without SERVER_ROLE=frontend (unset = `all` = a second worker).
-#   The branches for the steps before it are envs/prod2/compute's, kept so that the two files still compare.
+#   The branches for the steps before it came with the copy of the old stack `compute` (removed, see git).
 #
 #   cms         the FRONT END (pages, admin, the page JSON). Until STEP D it stays exactly today's task: SERVER_ROLE unset
 #               (= all: serves everything, holds the timers lock), 1 vCPU / 2 GB — the switches below do not touch it.

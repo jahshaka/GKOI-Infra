@@ -1,4 +1,4 @@
-# The private go-live rehearsal's SCRATCH recordings bucket (envs/prod2/rehearsal/README.md). With compute's and
+# The private go-live rehearsal's SCRATCH recordings bucket (the driver stack was removed 2026-12-24). With compute's and
 # media's `rehearsal = true` the engine (S3_BUCKET) and every media box (the agent's S3_BUCKET) record here, and their
 # roles reach only this bucket — never gkoi-beta-vods, the live one. Here (not in compute or media) because both of
 # those read this stack's outputs already: data → compute → media, no stack reading a later one.

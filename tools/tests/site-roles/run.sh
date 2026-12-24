@@ -108,7 +108,7 @@ out="$(GR mikaido gkoi-2099.01.01-1 --only frontend --dry-run)"; expect_rc "--on
 
 # ---------- site-roles-paths-check ----------
 mkdir -p "$W/pc/gkoi-infra/tools/lib" "$W/pc/gkoi-infra/envs/prod2/va-edge-alb/site-roles"
-echo '{"home":"use1","idle_boot":[],"hold":[]}' > "$W/pc/gkoi-infra/envs/prod2/control-home.json" # names the live stack
+# no control-home.json on purpose: the vendored copy is va-edge-alb's, whatever that file says
 cp "$TOOLS/site-roles-paths-check" "$W/pc/gkoi-infra/tools/"; cp "$TOOLS/lib/gkoi-tools.sh" "$W/pc/gkoi-infra/tools/lib/"
 V="$W/pc/gkoi-infra/envs/prod2/va-edge-alb/site-roles"
 P="$W/pc/site"; git init -q -b main "$P"; mkdir -p "$P/infra/roles"
@@ -122,7 +122,7 @@ out="$(PC update "$P1")"; expect_rc "update vendors the file at a commit" 0 $? "
 if jq -e --arg c "$P1" '.commit == $c and .repo == "aisolver-www" and ._comment == "c"' "$V/source.json" >/dev/null && [ "$(jq -r .sha256 "$V/source.json")" = "$(sha256sum "$V/service-paths.json" | cut -d' ' -f1)" ]; then ok "source.json records the commit + sha256 (comment kept)"; else bad "source.json" "$(cat "$V/source.json")"; fi
 out="$(PC check "$P1")"; expect_rc "check against the vendored commit → equal" 0 $? "OK: equal" "$out"
 out="$(PC check)"; expect_rc "check against the working tree (one api path more) → differs" 1 $? "> api /b" "$out"
-out="$(PC check HEAD)"; expect_rc "check against HEAD → differs" 1 $? "DIFFERS" "$out"
+out="$(PC check HEAD)"; expect_rc "check against HEAD → differs, and says which stack to apply" 1 $? "apply va-edge-alb before" "$out"
 echo ' ' >> "$V/service-paths.json"
 out="$(PC check "$P1")"; expect_rc "a hand edit of the vendored file → exit 3" 3 $? "changed by hand" "$out"
 out="$(PC update)"; expect_rc "update without a ref → refused" 1 $? "needs a <ref>" "$out"

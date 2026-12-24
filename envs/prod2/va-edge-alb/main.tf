@@ -135,6 +135,9 @@ data "aws_cloudfront_distribution" "site" {
 # The EXISTING us-east-1 certificate `gkoi.com` + `*.gkoi.com`: it covers the apex and every host of this listener (each is
 # one label under the zone), the stats hosts included. No most_recent on purpose: a second ISSUED certificate for gkoi.com
 # stops the plan instead of silently changing what the listener serves.
+# NEVER DELETE ITS VALIDATION RECORDS. ACM's validation CNAME for a name is the same for every certificate of that name in the
+# account. The records are in Route 53 and in NO Terraform (the old us-west-2 load balancer's stack made some of them). Without
+# them nothing breaks at once: the renewal fails months later and the whole site loses https.
 data "aws_acm_certificate" "alb" {
   domain   = var.zone_name
   statuses = ["ISSUED"]

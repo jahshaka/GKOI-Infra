@@ -1,6 +1,6 @@
 # Roles (path /gkoi/). One EXECUTION role per app (pull its own images, write its own log groups, read exactly the
 # secrets its containers reference) and one TASK role per service (what the running code may call).
-# IAM is global: the suffix -use1 keeps these apart from envs/prod2/compute's roles while both stacks exist.
+# IAM is global: the suffix -use1 kept these apart from the old us-west-2 stack's roles (removed 2026-12-24).
 
 locals {
   ecr_arn = "arn:aws:ecr:${local.region}:${var.account_id}:repository/gkoi"

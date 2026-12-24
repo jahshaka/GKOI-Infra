@@ -421,7 +421,7 @@ variable "parked_services" {
 
 variable "rehearsal" {
   description = <<-EOT
-    The private go-live rehearsal (envs/prod2/rehearsal/README.md). true = the engine (api, worker, migrator) records
+    The private go-live rehearsal (its driver stack was removed on 2026-12-24, see git). true = the engine (api, worker, migrator) records
     into the data stack's SCRATCH bucket (S3_BUCKET = data output rehearsal_vods_bucket; VOD_BUCKETS dropped) and its
     task roles reach ONLY that bucket — gkoi-beta-vods (the live one) is neither configured nor writable; the vod.gkoi.com
     CDN is not used (CDN_DOWNLOAD_BASE and CDN_DISTRIBUTION_ID blank, no invalidation right). The plan refuses it unless

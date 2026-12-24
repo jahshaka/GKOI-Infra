@@ -5,7 +5,7 @@
 #                                             [--upload-url-file FILE]
 #   gkoi-infra-run --busy             exit 0 (+ who) while a run holds this box's lock, 1 when free
 #
-#   <stack>          a directory under envs/prod2/ with a main.tf (network, edge-alb, data, registry, observability, …),
+#   <stack>          a directory under envs/prod2/ with a main.tf (network, va-edge-alb, data, registry, observability, …),
 #                    or `loadtest` = envs/loadtest (the throwaway Q14 load-test env); no other path
 #   destroy          loadtest and the va-* stacks ONLY, and only with --allow-destroy (committed code, like apply).
 #                    A va-* stack only while envs/prod2/control-home.json says home = usw2

@@ -109,23 +109,6 @@ module "stack" {
   price_class = var.cloudfront_price_class
 }
 
-# =================================================================================================================
-# Let go of, NOT deleted (SPEC-PROD-OREGON-REMOVAL-V1 A5)
-# =================================================================================================================
-
-# The validation CNAMEs of stats-origin + stats-admin: ACM's record for a name is the same for every certificate of that
-# name in the account, so these also renew the us-east-1 certificate. Deleted, that renewal fails months later.
-removed {
-  from = module.stack.aws_route53_record.alb_validation
-  lifecycle {
-    destroy = false
-  }
-}
-
-# The old side's logs, kept until their date (B5: on or after 2027-01-23).
-removed {
-  from = module.stack.aws_cloudwatch_log_group.stats
-  lifecycle {
-    destroy = false
-  }
-}
+# NEVER DELETE the validation CNAMEs of stats-origin + stats-admin (in Route 53, in no Terraform): ACM's record for a name is the
+# same for every certificate of that name in the account, so these also renew the us-east-1 certificate. Deleted, that renewal
+# fails months later.

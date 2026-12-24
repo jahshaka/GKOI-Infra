@@ -40,7 +40,7 @@ after that costs nothing (VPC, SGs, key pair, role) until `destroy.sh`.
   off" without editing pool.yml), answers an SRT publish with the run's passphrase (the +gkoi build refuses SRT without
   one), and deletes each closed recording segment (the agent's job after its upload — no upload in phase 1). The pools
   record (`--record no` to measure without it). Not running: the agent, the media origin, WebRTC.
-- **load** (user-data): ffmpeg, python3, the three clips — `envs/prod2/rehearsal/driver/driver.mjs` makeClip() unchanged
+- **load** (user-data): ffmpeg, python3, the three clips — makeClip() of `envs/prod2/rehearsal/driver/driver.mjs` (removed 2026-12-24, see git) unchanged
   (testsrc2 1920×1080@60, x264 high 4.2 CBR, GOP 2 s, no B-frames, AAC 128k) at 6 / 9 / 12 Mb/s. A publisher is the
   driver's `publish()`: `-re -stream_loop -1 -c copy` (no encoding while live), RTMPS (default), SRT or RTMP, many in
   parallel. A reader (`box/hls-reader.py`, one process per path, a thread per reader) pulls LL-HLS like the origin does

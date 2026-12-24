@@ -40,7 +40,6 @@ modules/
 envs/prod2/
   va-network/  va-edge-alb/  va-data/  va-secrets/  va-compute/  va-stats/  va-observability/  va-ops/   the control plane in us-east-1
   media/  game/  registry/  upgrade-page/  network/  data/  stats/  observability/   the boxes, shared parts, and what stays in us-west-2
-  compute/  edge-alb/  ops/  rehearsal/  db-restore/   empty shells since 2026-12-24
                          one state file each: prod2/<stack>/terraform.tfstate
   control-home.json      where the control plane runs (use1); the tools read it
   releases/<repo>.json   the pinned image digests gkoi-release records (va-compute reads them)
@@ -65,8 +64,7 @@ The state bucket, lock table, runner project and its role were created by hand i
 | `media` | Per enabled media region (usw2, euc1, use1, apne1, apse1; a map turns one off): an ASG of ONE EC2 media box (`m6in.xlarge`; Ubuntu 24.04, SSM only; fq + BBR pacing), its EIP, SGs (public RTMPS / ICE / CloudFront→443; the engine's private pool ports), role `/gkoi/gkoi-prod2-media-<key>`, `/gkoi/prod2/media/<key>/config`, DNS records, alarms; once: the box bundle in the sources bucket. README in `envs/prod2/media/` | network, va-edge-alb (`engine_internal`), data, observability state; `gkoi/ci-nginx` in each region's ECR; the engine + origin-verify secrets in us-east-1 (ARNs); `releases/mikaido.json`; zone `gkoi.com` |
 | `va-compute` | The services in the us-east-1 cluster: `cms`, `cms-api`, `cms-worker`, `engine-api`, `engine-worker`, `fm-api`, `fm-worker` (each held at 0 while in `parked_services`); migrator task definitions `gkoi-prod2-{cms,engine,fm}-migrate`; execution roles and task roles. **Every release applies this one** ("The compute stack" below) | va-network, va-edge-alb, va-data, data, registry state; the secrets of `va-secrets`; the buckets `gkoi-beta-vods` / `gkoi-beta-files` |
 | `game` | Per enabled game region (all five): an ASG of ONE War Room game box (`t3a.xlarge` standard credits, Ubuntu 24.04 pinned per region, SSM only) running GKOIBuilder_AI's `ops/warroom-game` from the release's own source.zip, its EIP, SG (tcp 9443, tcp + udp 8443), role `/gkoi/gkoi-prod2-game-<key>`, `/gkoi/prod2/game/<key>/config`, DNS records, alarms; once: the box bundle. The keys are read in us-east-1. README in `envs/prod2/game/` | network, observability state; the secrets of `va-secrets`; `releases/warroom-game.json`; `gkoi/warroom-game` in each region's ECR; zone `gkoi.com` |
-| `compute` `edge-alb` `ops` `rehearsal` `db-restore` | **Nothing. Empty shells since 2026-12-24** (only `removed` blocks). Never apply any of them | — |
-| `va-ops` | The orchestrator's SQL path to RDS (`prod-psql.sh` in GKOIBuilder_AI `scripts/session-tools/`): task definitions `gkoi-prod2-ops-psql-{cms,engine,fm}` (psql as the APP role, one transaction, read only unless asked), execution role, log group `/gkoi/prod2/ecs/ops-psql` (1 day), SSM `/gkoi/prod2/ops/psql-run-config`, all in us-east-1. The caller needs `iam/gkoi-orchestrator-va.json`. How it works: `envs/prod2/ops/README.md` | va-data, va-compute state; `gkoi/ci-postgres` |
+| `va-ops` | The orchestrator's SQL path to RDS (`prod-psql.sh` in GKOIBuilder_AI `scripts/session-tools/`): task definitions `gkoi-prod2-ops-psql-{cms,engine,fm}` (psql as the APP role, one transaction, read only unless asked), execution role, log group `/gkoi/prod2/ecs/ops-psql` (1 day), SSM `/gkoi/prod2/ops/psql-run-config`, all in us-east-1. The caller needs `iam/gkoi-orchestrator-va.json`. How it works: `envs/prod2/va-ops/README.md` | va-data, va-compute state; `gkoi/ci-postgres` |
 | `stats` + `va-stats` | The statistics system (SPEC-STATS-ON-AWS-V1), in two halves. `stats`: ECR `gkoi/{statd,stats-app}`, CloudFront `stats.gkoi.com` with its certificate and origin lock, the `stats*` DNS records. `va-stats`: the services `statd` and `stats-app`, SGs, load balancer rules and listener. Its secrets are in `va-secrets`, its disk and database in `va-data`. README in `envs/prod2/stats/` | `stats`: va-edge-alb. `va-stats`: stats, va-data, va-edge-alb, va-network state |
 
 **Service counts.** The services live in `va-compute`. `va-edge-alb`'s `services` variable carries each control-plane service's
@@ -76,7 +74,7 @@ The site runs as THREE services (GKOIBuilder SPEC-SITE-ROLES-V1, 2026-12-18): `c
 va-edge-alb `services["cms-api"]`) and `cms-worker` (no target group: va-compute `worker_capacity["cms-worker"]`, max 1 by
 design) — the staged switch, the door check, the release rule and the cost are `docs/runbooks/SITE-ROLES-PROD-SWITCH.md`.
 
-**The origin-live lock (edge-alb).** The engine edge's nginx (`mikaido/infra/nginx/edge-live-origin-on.conf.template`)
+**The origin-live lock (va-edge-alb).** The engine edge's nginx (`mikaido/infra/nginx/edge-live-origin-on.conf.template`)
 serves ONLY GET/HEAD/OPTIONS `/api/v1/watch/**`, and only with `X-Origin-Verify: <secret>`. The ALB reproduces what a rule can:
 priority 10–11 forward host + secret + `/api/v1/watch/*` + GET/HEAD or OPTIONS to engine-api; 12 = secret but another
 path/method → 404; 13 = no or wrong secret → 403. A plan-time precondition requires the secret to be 32–128 characters of
@@ -85,14 +83,14 @@ path/method → 404; 13 = no or wrong secret → 403. A plan-time precondition r
 `X-Origin-Verify`, validate the LL-HLS query string, answer OPTIONS itself. Those need the api (or an nginx in the engine task)
 before origin-live moves to the ALB in P3.
 
-**The site-origin lock (edge-alb; audit 2026-11-17).** `www` / `cdn` / `labs.gkoi.com` are CloudFront distributions
+**The site-origin lock (va-edge-alb; audit 2026-11-17).** `www` / `cdn` / `labs.gkoi.com` are CloudFront distributions
 (hand-managed, not in Terraform) whose origins `origin-www` / `origin-cdn` / `origin-labs.gkoi.com` are this ALB. The ALB
 is open to the internet on purpose — `engine.gkoi.com`, `files.gkoi.com` and the apex `gkoi.com` are reached DIRECTLY
 (the apps, the game and media boxes, the ECS tasks through the NAT; each has its own gate: the engine edge's
 allow-list, the files allow-list, a redirect) — so a security-group restriction to CloudFront's prefix list would cut
 those off (they would need a second ALB). The lock is therefore the origin-live one, per host: with
 `site_origin_lock = true` every rule that forwards a cms host also demands `X-Origin-Verify` = the secret
-`gkoi/prod2/edge/site-origin` (created EMPTY by this stack, filled by `tools/gkoi-origin-header`), which each
+`gkoi/prod2/edge/site-origin` (created EMPTY by `va-secrets`, filled by `tools/gkoi-origin-header`), which each
 distribution adds as an origin custom header; everything else on those hosts is a fixed 403.
 
 | Priority | Host | Also | Action |
@@ -112,10 +110,10 @@ distribution adds as an origin custom header; everything else on those hosts is 
 | 228 | origin-www | `cms_origin_open_paths`, NO secret | → cms (cms-api once `site_roles_api_paths` is on; 190 / 191 likewise) |
 | 230 / 231 | www, origin-www | secret / everything else | → cms / 403 |
 
-The whole listener, one line per priority, is the output `listener_rule_table`; `envs/prod2/edge-alb/tests/` pins it for
-lock off (the 18 rules live on 2026-11-17 + 207, the labs robots.txt = 19; 1.1.8 P7: + a third files rule − the old
-publishers rule 319 = still 19), lock on (28) and a rotation (28, two accepted values, no rule above 5 condition values).
-`tools/tf-run.sh` runs those tests before every edge-alb plan / apply (a failure = exit 4, no plan).
+The whole listener, one line per priority, is the output `listener_rule_table`; `envs/prod2/va-edge-alb/tests/site-origin-lock.tftest.hcl` pins it
+for lock off (21 rules), lock on (31) and a rotation (31, two accepted values, no rule above 5 condition values); the site
+roles' rules (150–189) are pinned beside it in `site-roles.tftest.hcl`.
+`tools/tf-run.sh` runs those tests before every va-edge-alb plan / apply (a failure = exit 4, no plan).
 
 - **Which Host CloudFront sends:** www's default behaviour forwards the viewer's Host (`www.gkoi.com`, the managed
   AllViewerAndCloudFrontHeaders policy); its `/assets/*` `/content/*` `/favicon*` `/apple-touch-icon*` behaviours, cdn
@@ -159,16 +157,16 @@ Roll-out (each step is safe on its own; nothing is refused before step 5):
 
 0. Operator, once: attach `iam/gkoi-orchestrator-origin-lock.json` to `gkoi-orchestrator` (iam/README.md) — the tool
    reads the secret back and compares it with CloudFront; without it `set` and `check` refuse.
-1. `gkoi-infra-run edge-alb apply` with `site_origin_lock = false` (the default): creates the EMPTY secret and rule
-   207 (the labs robots.txt); no other rule changes. Then the `/robots.txt` invalidation above;
+1. Done: the EMPTY secret exists (`va-secrets`) and rule 207 (the labs robots.txt) is live with `site_origin_lock = false`
+   (the default). Then the `/robots.txt` invalidation above;
    `curl -s https://labs.gkoi.com/robots.txt` → the two lines. Roll-back: none needed (an unused secret).
 2. `tools/gkoi-origin-header set` — makes the value, stores it, reads it back, sets the header on the three
    distributions (harmless: the ALB ignores it), waits until they are Deployed. Roll-back: `tools/gkoi-origin-header remove`.
 3. `tools/gkoi-origin-header check` → must END with `READY for site_origin_lock = true` and exit 0.
-4. Commit `site_origin_lock = true` (variables.tf default), `gkoi-infra-run edge-alb plan` — read it: it must show only
-   listener rules (10 to create, 7 to update in place — the five forwards / answers, 207 and the media forward 190;
-   191 is among the created; nothing destroyed).
-5. `gkoi-infra-run edge-alb apply`. The new allow rules are created before the old ones change (depends_on). Verify —
+4. Commit `site_origin_lock = true` (variables.tf default), `gkoi-infra-run va-edge-alb plan` — read it: it must show only
+   listener rules, created or updated in place, nothing destroyed (2026-11, before the site roles' rules: 10 to create, 7 to
+   update; the new counts are not measured).
+5. `gkoi-infra-run va-edge-alb apply`. The new allow rules are created before the old ones change (depends_on). Verify —
    each line is one check, the expected answer after `→`:
    ```
    c() { curl -s -o /dev/null -w '%{http_code} %{content_type}\n' "$@"; }
@@ -190,8 +188,8 @@ Roll-out (each step is safe on its own; nothing is refused before step 5):
    c -X POST https://origin-www.gkoi.com/api/v1/downloads/gkoi-live/macos   # → the APP's 401 application/json (the door: no key)
    c https://origin-www.gkoi.com/api/v1/app-updates/tool/info     # → 200 application/json      (the door)
    ```
-   Roll-back: commit `site_origin_lock = false`, `gkoi-infra-run edge-alb apply --allow-destroy --yes` (6 in place, 9
-   destroyed; a commit + a CodeBuild run, a few minutes).
+   Roll-back: commit `site_origin_lock = false`, `gkoi-infra-run va-edge-alb apply --allow-destroy --yes` (2026-11: 6 in
+   place, 9 destroyed; a commit + a CodeBuild run, a few minutes).
 
 **Emergency unlock (the site answers 403 and it cannot wait for a run).** Three `modify-rule` calls put the three
 forwards back as they were before the lock; the role needs `elasticloadbalancing:ModifyRule` (`gkoi-orchestrator` has
@@ -217,20 +215,20 @@ aws elbv2 modify-rule --rule-arn "$(arn 190)" --query 'Rules[0].Priority' --acti
 ```
 
 (`--query` keeps the answer — which would echo the other conditions — off the screen.) Afterwards commit
-`site_origin_lock = false` and apply BEFORE anything else: the next edge-alb apply from a commit with the lock on would
+`site_origin_lock = false` and apply BEFORE anything else: the next va-edge-alb apply from a commit with the lock on would
 put the lock back.
 
 **Rotation** — the new value is staged as AWSPENDING, so AWSCURRENT (what CloudFront sends) is accepted by EVERY
-edge-alb apply, from any commit, at every step; with the lock on the rules accept AWSCURRENT + AWSPENDING whenever the
+va-edge-alb apply, from any commit, at every step; with the lock on the rules accept AWSCURRENT + AWSPENDING whenever the
 secret has a pending version:
 
 | Step | Secret | CloudFront sends | ALB accepts (after an apply) |
 |---|---|---|---|
 | 1. `gkoi-origin-header stage` (a second one is refused) | CURRENT = old, PENDING = new | old | old (before) / old + new |
-| 2. `gkoi-infra-run edge-alb apply` | same | old | old + new |
+| 2. `gkoi-infra-run va-edge-alb apply` | same | old | old + new |
 | 3. `gkoi-origin-header push` (refused unless the ALB accepts 2; waits Deployed), then `check` | same | new | old + new |
 | 4. `gkoi-origin-header promote` (refused unless all three send the pending value, Deployed) | CURRENT = new, PREVIOUS = old | new | old + new (before) / new |
-| 5. `gkoi-infra-run edge-alb apply` | same | new | new |
+| 5. `gkoi-infra-run va-edge-alb apply` | same | new | new |
 
 Giving a staged value up before step 3: `gkoi-origin-header abort`. A half-done `push` (one distribution failed): run
 `push` again. No commit is needed for a rotation (the variable does not change).
@@ -244,7 +242,8 @@ the lock (it does not know the secret), which is the point of the header over a 
 The control plane today, from nothing: `network` → `va-network` → `va-secrets` (then fill the values) → `va-data` → `registry` → `va-edge-alb` →
 `va-observability` → `va-compute` → `va-ops`, `stats`, `va-stats`; then `observability`, `media`, `game`. This order is derived from which
 stack reads which (2026-12-24); it was never run as one sequence `[unverified]`. A normal release applies `va-compute` and, for the
-boxes, `media` / `game`. **The list below is the order of the first build in us-west-2 (2026-11): history.**
+boxes, `media` / `game`. **The list below is the order of the first build in us-west-2 (2026-11): history.** The directories `edge-alb`, `compute`,
+`rehearsal` and `ops` were removed on 2026-12-24: see git.
 
 1. `network`
 2. `edge-alb` (needs network; the ACM validation waits for DNS — a few minutes)
@@ -254,11 +253,10 @@ boxes, `media` / `game`. **The list below is the order of the first build in us-
 6. `compute` (last: reads network, edge-alb, data and registry; writes into observability's log groups)
 7. `media` (P5: after edge-alb's internal ALB, compute's registration in it, data's spoke Valkey rules and the
    `gkoi/ci-nginx` mirror push — `envs/prod2/media/README.md` "Apply order")
-8. `rehearsal` (the private go-live rehearsal's driver task: after compute + media flipped their `rehearsal` switch —
-   `envs/prod2/rehearsal/README.md`)
+8. `rehearsal` (the private go-live rehearsal's driver task: after compute + media flipped their `rehearsal` switch)
 9. `game` (P6: independent of 3–8 — needs network, observability and a `gkoi-release warroom-game <tag>` record;
    `envs/prod2/game/README.md` "Apply order")
-10. `ops` (after data, compute and registry; then attach `iam/gkoi-orchestrator-ops.json` — `envs/prod2/ops/README.md`)
+10. `ops` (after data, compute and registry; then attach the orchestrator's policy; today: `envs/prod2/va-ops/README.md`)
 11. `stats` (stand-alone, after network / edge-alb / data / compute: repos → push the images → `stage = "full"` → the
     secrets → the database bootstrap (run by the operator) → `parked = false` —
     `envs/prod2/stats/README.md` "Apply order"; every plan only creates, except the unpark's 2 in-place updates)
@@ -271,7 +269,7 @@ Today: `tools/gkoi-infra-run <stack> plan|apply` from the clean worktree `gkoi-i
 which are what happens underneath.
 
 ```bash
-cd ~/Development/mikaido/gkoi-infra
+cd ~/Development/mikaido/gkoi-infra-va
 git archive --format=zip -o /tmp/gkoi-infra-source.zip HEAD          # committed files only, lock files included
 # upload (aws-mcp get_presigned_url for a PUT, or any credentialed shell):
 #   s3://gkoi-build-sources-127214190346/gkoi-infra/source.zip
@@ -284,7 +282,7 @@ git archive --format=zip -o /tmp/gkoi-infra-source.zip HEAD          # committed
 # read the result: the build's CloudWatch log ("== plan summary: …" and the per-resource lines)
 ```
 
-`tools/tf-run.sh` exits 2 on a bad `TF_STACK`/`TF_ACTION`, 4 when the stack's `terraform test` fails (edge-alb: before
+`tools/tf-run.sh` exits 2 on a bad `TF_STACK`/`TF_ACTION`, 4 when the stack's `terraform test` fails (before
 the plan), with the plan's exit code on a failed plan, and 3 when an apply
 would delete or replace without `ALLOW_DESTROY=yes`. `TF_STACK=loadtest` = `envs/loadtest` (the only stack outside
 `envs/prod2/`; `TF_ACTION=destroy` is accepted for it alone, with `ALLOW_DESTROY=yes`; exit 5 = state left after the
@@ -373,7 +371,8 @@ boxes' SRT ports are the one-ingest-address work: `envs/prod2/media/README.md`.)
 | `data` | NEW `vod-archive-bucket.tf`: the bucket `gkoi-prod2-vod-archive-127214190346` (us-west-2): every public-access block on, `BucketOwnerEnforced`, SSE-S3, a TLS-only policy, abort incomplete multipart uploads after 7 days, NO expiry, NO versioning (an admin erase must erase), `prevent_destroy`. Not an origin of any CloudFront distribution. Output `vod_archive_bucket`. |
 | `compute` | Secrets: `cms/APP_SYNC_SECRET`, `cms/FILES_CLIENT_KEYS_SECRET`, `engine/CONTROL_TOKEN_KEY` created EMPTY; `cms_server_secret_env` maps `APP_SYNC_SECRET` + `FILES_CLIENT_KEYS_SECRET`, `engine_secret_env` maps `CONTROL_TOKEN_KEY` (the api, the worker AND `gkoi-prod2-engine-migrate` — the migrator is `merge(local.engine_api, …)`, the same secrets list). The execution roles' `GetSecretValue` lists follow from the maps (`iam.tf` `exec_apps`), nothing hand-listed. Engine env: `VOD_ARCHIVE_BUCKET` = the data output (api, worker and migrator share one env); `SITE_SERVICE_URL` removed. Engine task roles (`engine-api`, `engine-worker`): `s3:ListBucket` + `GetBucketLocation` on the archive bucket, `Get` / `Put` / `DeleteObject` on its objects. Not in rehearsal mode (no variable, no grant). The plan stops when the data stack has no `vod_archive_bucket` output. FM env: `BOOTSTRAP_ADMIN_EMAIL` from `fm_bootstrap_admin_email` (default `null` = the key is absent = bootstrap closed; `""` and anything zod's `.email()` refuses are refused, they would stop the FM's boot) — **it stays `null` for 1.1.8: the stop does NOT bootstrap the ops console** (below); `PUBLIC_BASE_URL`, `THUMBS_PUBLIC_BASE_URL`, `ASSETS_ORPHAN_SWEEP_MODE`, `ASSETS_AUTO_SYNC_MAX_BYTES` removed. |
 
-Tests (offline, mock provider): `envs/prod2/edge-alb/tests/site-origin-lock.tftest.hcl` (the tables now pin 300–302 and
+Tests (offline, mock provider; both directories were removed on 2026-12-24, see git):
+`envs/prod2/edge-alb/tests/site-origin-lock.tftest.hcl` (the tables now pin 300–302 and
 no 319; 19 / 28 / 28 rules; new runs: the exact public set and no `/api/v1/admin` rule, `/api/v2/*`, `/o?s/*`, `/*`,
 `/ops/api/*`, `/api/v2/admin/sync`, `/api/*`, `/api/v2/*(` refused, near misses allowed) and the new
 `envs/prod2/compute/tests/release-118.tftest.hcl` (ten runs: the secrets and their maps incl. the migrator, the archive

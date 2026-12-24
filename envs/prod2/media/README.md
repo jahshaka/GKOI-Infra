@@ -35,8 +35,8 @@ balancer or Valkey: `va-edge-alb` and `va-data` admit the five media VPCs by CID
 
 **The old us-west-2 control plane was removed on 2026-12-24** (SPEC-PROD-OREGON-REMOVAL-V1). usw2 is a media region like the
 others. So, in the older sections below: the "home" network and every peering are `va-network`'s (10.60.0.0/16), and a new region
-needs its peering there, after `network`. The `rehearsal` stack and `tools/gkoi-rehearsal` no longer work; steps that use them are
-history. The first bring-up and the Tokyo, Singapore and 1.1.8 step tables are records of how it was done.
+needs its peering there, after `network`. The `rehearsal` stack and `tools/gkoi-rehearsal` were removed on that day too (see git); steps
+that use them are history. The first bring-up and the Tokyo, Singapore and 1.1.8 step tables are records of how it was done.
 
 Elsewhere (this P5 work, other stacks): **edge-alb** owns the internal ALB `gkoi-prod2-engine-internal` (+ target
 group `gkoi-prod2-engine-api-int`, its SG admitting every peered edge VPC on 3000, the ECS-tasks SG rule) and outputs
@@ -146,9 +146,8 @@ fine; all three regions must print the same digest.)
    packages, certs, pulls). Follow it in CloudWatch `/gkoi/prod2/media/<key>/bootstrap`, or over SSM:
    `aws ssm start-session --target <instance>` → `sudo /opt/gkoi-media/media-bootstrap.sh check` (exit 0 = EIP on the
    box, 4 certs, env files, every container healthy, lifecycle watcher up; it prints the agent's `/drain` report).
-   **Steps 2–5 are automated:** the rehearsal driver (`envs/prod2/rehearsal/README.md`: the rehearsal switch in
-   compute + media, the scratch bucket, `tools/gkoi-rehearsal`) runs them for every region from an ECS task and prints
-   PASS/FAIL. The manual version, for digging into a failure:
+   **Steps 2–5 are by hand.** The rehearsal driver that ran them (stack `rehearsal`, `tools/gkoi-rehearsal`) was removed on
+   2026-12-24, see git; the rehearsal switch in va-compute + media and the scratch bucket are still here:
 2. **Registration:** the agent log shows its box id + pools; `redis-cli` (from an ECS Exec shell in engine-api) →
    `SMEMBERS relay:registry:pools`, `GET relay:registry:pool:<box>-p0` (TTL 30 s, re-written every 10 s). With the
    engine unparked (rehearsal: api + worker — compute `parked_services`; `RELAY_REGISTRY_ONLY=1` is compute's default now):
@@ -170,7 +169,7 @@ fine; all three regions must print the same digest.)
 6. **Drain / lifecycle:** over SSM `docker exec <agent> node -e …/drain` POST → the engine stops placing there; DELETE
    clears it. Optionally set the ASG desired to 0 once: the watcher drains, completes the hook; the registry entry
    expires within 30 s.
-7. Re-park the engine services (and turn the rehearsal switch off — `envs/prod2/rehearsal/README.md` step 10). Repeat
+7. Re-park the engine services (and turn the rehearsal switch off). Repeat
    the proof for euc1 and use1.
 
 ## The window (engine + FM + media, nobody live)
@@ -549,7 +548,8 @@ reached with the right header, unknown session). 403 = wrong header; 502/504 = D
 2. The engine: `engine-api` logs show no "dropped registration"; through the app API (a brokered device token)
    `GET https://engine.gkoi.com/api/v1/app/regions` lists `{region: ap-northeast-1, label: Tokyo, probeHost:
    stream-apne1[-p2].gkoi.com, probePort: 11936}`. **From here Tokyo is public.**
-3. **The scripted go-live — the rehearsal driver, apne1 only, against the LIVE engine.** It cannot run in rehearsal
+3. **The scripted go-live — the rehearsal driver, apne1 only, against the LIVE engine.** (History: the stack and the tool
+   were removed on 2026-12-24, see git.) It cannot run in rehearsal
    mode (media's `rehearsal = true` is global and refused while any region serves live names; compute's would move the
    live engine onto the scratch bucket). It can run UN-armed for one region:
    - Let the driver reach the origin: in this stack set `origin_ingress_cidrs = ["32.189.104.202/32"]` on apne1 only

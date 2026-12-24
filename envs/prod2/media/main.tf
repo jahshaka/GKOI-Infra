@@ -77,7 +77,7 @@ locals {
   bundle_hash   = substr(sha256(join("\n", [for f in local.bundle_files : "${f} ${local.bundle_sha[f]}"])), 0, 16)
   bundle_prefix = "${var.bundle_prefix}/"
 
-  # ---- the rehearsal switch (envs/prod2/rehearsal/README.md) ------------------------------------------------------
+  # ---- the rehearsal switch (its driver stack was removed on 2026-12-24, see git) ---------------------------------
   # The data stack's scratch bucket (null until data is applied with it). Rehearsal: every box records there, its role
   # reaches ONLY it (the live gkoi-beta-vods is neither configured nor writable), and the home NAT's addresses may
   # reach each origin's 443 (the rehearsal driver runs in an ECS task and leaves by the NAT).

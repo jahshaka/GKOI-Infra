@@ -35,11 +35,4 @@ resource "aws_secretsmanager_secret" "this" {
   }
 }
 
-# The copy tasks' log (/gkoi/prod2/ecs/move-secrets: names, lengths, equal yes/no) is kept in AWS, no longer in Terraform.
-# Its lines expire after 30 days; the group is deleted by hand with the other old ones (step B5).
-removed {
-  from = aws_cloudwatch_log_group.copy
-  lifecycle {
-    destroy = false
-  }
-}
+# The log group /gkoi/prod2/ecs/move-secrets (us-east-1) is in no Terraform: deleted by hand on or after 2027-01-23.

@@ -22,22 +22,3 @@ resource "aws_cloudwatch_log_group" "valkey_slow" {
   name              = "/gkoi/prod2/valkey/slow-log"
   retention_in_days = 30
 }
-
-# =================================================================================================================
-# The product stores' log groups: they stay in AWS, no longer in Terraform. Delete them by hand on or after 2027-01-23
-# (SPEC-PROD-OREGON-REMOVAL-V1 B5).
-# =================================================================================================================
-
-removed {
-  from = module.store.aws_cloudwatch_log_group.pg
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.store.aws_cloudwatch_log_group.valkey_slow
-  lifecycle {
-    destroy = false
-  }
-}

@@ -1,6 +1,6 @@
 # The Virginia home network (GKOIBuilder SPEC-PROD-MOVE-TO-VIRGINIA-V3, B2): the control plane's new VPC in us-east-1,
 # its peerings to the five media VPCs, the ECS task security groups and the ECS cluster. Copied from envs/prod2/network
-# (home part) and envs/prod2/compute (cluster). The media / game VPCs, their peerings to us-west-2 and the flow-log
+# (home part) and the old stack `compute` (cluster; removed, see git). The media / game VPCs, their peerings to us-west-2 and the flow-log
 # role stay in envs/prod2/network; this stack only reads them and adds routes to 10.60 in their route tables.
 
 data "terraform_remote_state" "network" {
@@ -213,7 +213,7 @@ resource "aws_vpc_security_group_egress_rule" "product_tasks_all" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-# --- the ECS cluster (as envs/prod2/compute; here because the copy tasks need it before va-compute exists) ------
+# --- the ECS cluster (here, not in va-compute: the move's copy tasks needed it first) ----------------
 
 resource "aws_ecs_cluster" "this" {
   name = "gkoi-prod2"

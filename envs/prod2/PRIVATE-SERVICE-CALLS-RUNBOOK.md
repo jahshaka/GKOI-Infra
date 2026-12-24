@@ -1,7 +1,7 @@
 # Private service calls — runbook (prod2)
 
 > **Historical.** The text below says nothing is applied; that is no longer so. The switches live in `va-edge-alb` and `va-compute` now (the stacks `edge-alb` and
-> `compute` named below were removed on 2026-12-24). In the code today: the listeners on, `private_files_calls = true`, engine
+> `compute` named below were removed on 2026-12-24; directories removed, see git). In the code today: the listeners on, `private_files_calls = true`, engine
 > trust on, idle timeout 300 s. Only step 5, `private_engine_calls`, is still `false`.
 
 Spec: GKOIBuilder `docs/specs/SPEC-INFRA-PRIVATE-SERVICE-CALLS-V1.md` (DRAFT for the operator's review, 2026-11-18).

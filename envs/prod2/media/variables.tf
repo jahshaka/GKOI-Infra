@@ -280,7 +280,7 @@ variable "recordings_bucket" {
 
 variable "rehearsal" {
   description = <<-EOT
-    The private go-live rehearsal (envs/prod2/rehearsal/README.md). true = every box's agent records into the data
+    The private go-live rehearsal (its driver stack was removed on 2026-12-24, see git). true = every box's agent records into the data
     stack's SCRATCH bucket (output rehearsal_vods_bucket) instead of recordings_bucket, VOD_BUCKETS is dropped, the box
     roles reach ONLY the scratch bucket (the live gkoi-beta-vods is not writable), and the home NAT's addresses
     (network output home_nat_public_ips) are added to every origin's 443 (the driver runs in ECS and leaves by the NAT).

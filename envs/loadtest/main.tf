@@ -6,7 +6,7 @@
 #          envs/prod2/releases/mikaido.json, prod's pool.yml + pool-entrypoint.sh from that release's engine commit
 #          (pushed by run.sh), a stub auth hook that allows everything ("auth off") and deletes each closed recording
 #          segment (the agent's job, minus the upload). No agent, no origin, no engine.
-#   load   c7i.2xlarge — the synthetic publishers (rehearsal driver.mjs's recipe: a pre-encoded 1080p60 clip looped with
+#   load   c7i.2xlarge — the synthetic publishers (the removed rehearsal driver's recipe, see git: a pre-encoded 1080p60 clip looped with
 #          -c copy, many in parallel) + the HLS readers (box/hls-reader.py).
 #
 # Reachable from outside ONLY on tcp 22 from var.operator_cidrs. The media ports are open to the load box's SG only.

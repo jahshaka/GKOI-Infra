@@ -1,6 +1,6 @@
 # The gkoi-infra-runner CodeBuild project (us-west-2). Source: s3://gkoi-build-sources-127214190346/gkoi-infra/source.zip
 # (a zip of THIS repo from the orchestrator's checkout). Environment, set per build:
-#   TF_STACK      the stack directory under envs/prod2/ (network | edge-alb | data | registry | observability | …),
+#   TF_STACK      the stack directory under envs/prod2/ (network | va-edge-alb | data | registry | observability | …),
 #                 or `loadtest` = envs/loadtest (the throwaway Q14 load-test env; no other path is accepted)
 #   TF_ACTION     plan | apply   (apply = plan -out, then apply exactly that saved plan, in the same build)
 #                 | destroy      (loadtest and va-* ONLY: plan -destroy, apply that plan, the state must be empty after;
