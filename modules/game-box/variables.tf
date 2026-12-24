@@ -39,6 +39,12 @@ variable "ami_ssm_parameter" {
   type        = string
 }
 
+variable "ami_id" {
+  description = "A pinned AMI id for this region's box. Empty = follow ami_ssm_parameter (Canonical's \"current\", which moves under every plan)."
+  type        = string
+  default     = ""
+}
+
 variable "min_size" {
   type = number
 }

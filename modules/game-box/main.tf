@@ -227,10 +227,11 @@ resource "aws_cloudwatch_log_group" "metrics" {
 
 # --- launch template + ASG ---------------------------------------------------------------------------------------
 
+# image_id: pinned (var.ami_id) so a replacement box boots a chosen image; moved on purpose, never by a plan (2026-12-24).
 resource "aws_launch_template" "box" {
   name                   = local.name
   description            = "GKOI game box ${var.key} (Ubuntu 24.04, Docker, ops/warroom-game via game-bootstrap.sh)"
-  image_id               = data.aws_ssm_parameter.ami.insecure_value
+  image_id               = var.ami_id != "" ? var.ami_id : data.aws_ssm_parameter.ami.insecure_value
   instance_type          = var.instance_type
   update_default_version = true
   user_data              = base64encode(var.user_data)

@@ -274,6 +274,7 @@ module "box_usw2" {
   cpu_credits                 = local.enabled.usw2.cpu_credits
   root_volume_gib             = local.enabled.usw2.root_volume_gib
   ami_ssm_parameter           = var.ami_ssm_parameter
+  ami_id                      = lookup(var.ami_ids, "usw2", "")
   min_size                    = local.enabled.usw2.min_size
   max_size                    = local.enabled.usw2.max_size
   desired_capacity            = local.enabled.usw2.desired_capacity
@@ -309,6 +310,7 @@ module "box_euc1" {
   cpu_credits                 = local.enabled.euc1.cpu_credits
   root_volume_gib             = local.enabled.euc1.root_volume_gib
   ami_ssm_parameter           = var.ami_ssm_parameter
+  ami_id                      = lookup(var.ami_ids, "euc1", "")
   min_size                    = local.enabled.euc1.min_size
   max_size                    = local.enabled.euc1.max_size
   desired_capacity            = local.enabled.euc1.desired_capacity
@@ -344,6 +346,7 @@ module "box_use1" {
   cpu_credits                 = local.enabled.use1.cpu_credits
   root_volume_gib             = local.enabled.use1.root_volume_gib
   ami_ssm_parameter           = var.ami_ssm_parameter
+  ami_id                      = lookup(var.ami_ids, "use1", "")
   min_size                    = local.enabled.use1.min_size
   max_size                    = local.enabled.use1.max_size
   desired_capacity            = local.enabled.use1.desired_capacity
@@ -381,6 +384,7 @@ module "box_apne1" {
   cpu_credits                 = local.enabled.apne1.cpu_credits
   root_volume_gib             = local.enabled.apne1.root_volume_gib
   ami_ssm_parameter           = var.ami_ssm_parameter
+  ami_id                      = lookup(var.ami_ids, "apne1", "")
   min_size                    = local.enabled.apne1.min_size
   max_size                    = local.enabled.apne1.max_size
   desired_capacity            = local.enabled.apne1.desired_capacity
@@ -418,6 +422,7 @@ module "box_apse1" {
   cpu_credits                 = local.enabled.apse1.cpu_credits
   root_volume_gib             = local.enabled.apse1.root_volume_gib
   ami_ssm_parameter           = var.ami_ssm_parameter
+  ami_id                      = lookup(var.ami_ids, "apse1", "")
   min_size                    = local.enabled.apse1.min_size
   max_size                    = local.enabled.apse1.max_size
   desired_capacity            = local.enabled.apse1.desired_capacity

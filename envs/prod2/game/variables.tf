@@ -103,6 +103,18 @@ variable "ami_ssm_parameter" {
   default     = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 }
 
+variable "ami_ids" {
+  description = "The pinned AMI per region key (Ubuntu 24.04 amd64 gp3). These are the ids the launch templates hold since the apply of 2026-12-24 (Canonical's \"current\" of that day); the boxes running then were booted from the older 20261023 image. Move a pin on purpose: new id here, plan, apply, then replace one box and check it. A key left out follows ami_ssm_parameter."
+  type        = map(string)
+  default = {
+    usw2  = "ami-067ddc9d55ff2e625"
+    euc1  = "ami-08c2276ddb0b858b2"
+    use1  = "ami-0bc61800db4b2b4d5"
+    apne1 = "ami-07fdaa95eb85dd108"
+    apse1 = "ami-06244bfa503d00e42"
+  }
+}
+
 variable "matchd_port" {
   type    = number
   default = 9443
