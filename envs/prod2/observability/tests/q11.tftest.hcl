@@ -32,46 +32,46 @@ mock_provider "aws" {
   }
 }
 
-override_data {
-  target = data.terraform_remote_state.network
-  values = { outputs = {} }
-}
-override_data {
-  target = data.terraform_remote_state.edge
-  values = {
-    outputs = {
-      alb_arn_suffix = "app/gkoi-prod2/1"
-      target_groups  = { engine-api = { arn_suffix = "targetgroup/engine/1" } }
-    }
-  }
-}
-override_data {
-  target = data.terraform_remote_state.data
-  values = {
-    outputs = {
-      efs_id = "fs-1"
-    }
-  }
-}
-
 run "q11_totals" {
   command = apply
 
   assert {
-    condition     = length(module.stream_events_usw2.metrics) == 10 && length(module.stream_events_euc1[0].metrics) == 9 && length(module.stream_events_use1[0].metrics) == 9 && length(module.stream_events_apne1[0].metrics) == 9 && length(module.stream_events_apse1[0].metrics) == 9
-    error_message = "9 media filters per enabled region; the home region adds the api's IngestNoFreshReport"
+    condition     = length(module.stream_events_usw2.metrics) == 9 && length(module.stream_events_euc1[0].metrics) == 9 && length(module.stream_events_use1[0].metrics) == 9 && length(module.stream_events_apne1[0].metrics) == 9 && length(module.stream_events_apse1[0].metrics) == 9
+    error_message = "the 9 media filters per enabled region, us-west-2 like the others"
   }
   assert {
-    condition     = contains(module.stream_events_usw2.metrics, "IngestNoFreshReport") && !contains(module.stream_events_euc1[0].metrics, "IngestNoFreshReport")
-    error_message = "the Q17.9 line is counted on the api's log group only (home region)"
+    condition     = !anytrue([for metrics in values(output.streaming_event_metrics) : contains(metrics, "IngestNoFreshReport")])
+    error_message = "the Q17.9 filter is va-observability's (the engine api logs in us-east-1), none here"
   }
   assert {
     condition     = module.stream_events_euc1[0].filters["PackagerSizeErrors"].log_group == "/gkoi/prod2/media/euc1/container"
     error_message = "a region's media filters read that region's container log group"
   }
   assert {
-    condition     = module.stream_events_usw2.filters["IngestNoFreshReport"].log_group == "/gkoi/prod2/ecs/engine-api"
-    error_message = "the api filter reads the engine api's log group"
+    condition     = alltrue([for f in module.stream_events_usw2.filters : f.log_group == "/gkoi/prod2/media/usw2/container"])
+    error_message = "us-west-2's filters read its media box's log group only"
+  }
+  # What the engine publishes itself is in us-east-1, where the control plane runs; each event line names its own region.
+  assert {
+    condition = jsonencode({ for w in jsondecode(aws_cloudwatch_dashboard.streaming_event.dashboard_body).widgets : split(" ", w.properties.title)[0] => w.properties.region
+      if w.type == "metric" && anytrue([for s in ["LiveSessions", "StandbySessions", "IngestNoFreshReport"] : strcontains(jsonencode(w), s)])
+    }) == jsonencode({ Live = "us-east-1", "Q17.9:" = "us-east-1", Standby = "us-east-1" })
+    error_message = "the live-sessions, standby-sessions and Q17.9 widgets read us-east-1"
+  }
+  assert {
+    condition = alltrue([for w in jsondecode(aws_cloudwatch_dashboard.streaming_event.dashboard_body).widgets : jsonencode([for m in w.properties.metrics : m[2].region]) ==
+      jsonencode(["ap-northeast-1", "ap-southeast-1", "eu-central-1", "us-east-1", "us-west-2"])
+    if w.type == "metric" && strcontains(jsonencode(w), "\"label\":\"usw2\"")])
+    error_message = "an event widget's five lines each read their own region"
+  }
+  # The stack keeps the topics the media and game stacks read, and every log group: the boxes' and the old ecs / ops ones.
+  assert {
+    condition     = jsonencode(keys(output.alerts_topic_arns)) == jsonencode(["apne1", "apse1", "euc1", "use1", "usw2"]) && length(module.logs_usw2.log_groups) == 11 + 1 + 6 && length(output.log_groups) == 18 + 4 * 6
+    error_message = "a topic per region; 18 log groups in us-west-2 and 6 in each other region"
+  }
+  assert {
+    condition     = length(regexall("aws_cloudwatch_metric_alarm|aws_db_event_subscription|terraform_remote_state", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 0
+    error_message = "no control-plane alarm, no RDS subscription and no read of another stack's state here"
   }
   assert {
     condition = alltrue([

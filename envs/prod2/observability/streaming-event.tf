@@ -1,10 +1,10 @@
 # SPEC-PLATFORM-STREAM-QUICK-WINS-V1 Q11 — streaming TOTALS + ONE event dashboard ("Streaming — event").
 #
-# - Metric filters (modules/stream-event-filters) on each enabled region's media container log group (made above, 30
-#   days) and, in the home region, on the engine api's log group (the Q17.9 "no fresh report" line): namespace
-#   GKOI/Streaming, NO dimension (one metric per name per region = that region's total), no alarm.
-# - The engine's own gauge: the worker publishes LiveSessions / StandbySessions (GKOI/Engine, per Box + per Region) once
-#   METRICS_CLOUDWATCH_NAMESPACE is set on it (envs/prod2/compute, Q11). The dashboard reads the per-REGION series only.
+# - Metric filters (modules/stream-event-filters) on each enabled region's media container log group (main.tf, 30
+#   days): namespace GKOI/Streaming, NO dimension (one metric per name per region = that region's total), no alarm. The
+#   filter on the engine api's log group (the Q17.9 "no fresh report" line) is va-observability's, in us-east-1.
+# - The engine's own gauge: the worker publishes LiveSessions / StandbySessions (GKOI/Engine, per Box + per Region) in
+#   us-east-1 (METRICS_CLOUDWATCH_NAMESPACE, envs/prod2/va-compute, Q11). The dashboard reads the per-REGION series only.
 # - The media boxes' ENA allowance counters (GKOI/Media ethtool_*_allowance_exceeded, the CloudWatch agent's ethtool
 #   block in envs/prod2/media/box/cloudwatch-agent.json.tmpl), read per region by the AutoScalingGroupName roll-up
 #   (one ASG = one box per region).
@@ -36,7 +36,8 @@ locals {
 
   stream_ena_metrics = ["bw_in", "bw_out", "pps", "conntrack"]
 
-  stream_home_region = local.r[module.regions.home_key].region
+  # Where the engine publishes (the control plane's region), NOT module.regions.home_key: that one stays usw2.
+  stream_home_region = "us-east-1"
 
   stream_dashboard_widgets = concat(
     [
@@ -130,7 +131,6 @@ module "stream_events_usw2" {
   name_prefix     = "gkoi-prod2-stream-usw2"
   namespace       = local.stream_ns
   media_log_group = "/gkoi/prod2/media/usw2/container"
-  api_log_group   = "/gkoi/prod2/ecs/engine-api"
   depends_on      = [module.logs_usw2]
 }
 
@@ -174,7 +174,7 @@ module "stream_events_apse1" {
   depends_on      = [module.logs_apse1]
 }
 
-# --- the dashboard (home region; it reads every region's metrics) -----------------------------------------------
+# --- the dashboard (it reads every region's metrics) ------------------------------------------------------------
 
 resource "aws_cloudwatch_dashboard" "streaming_event" {
   dashboard_name = "gkoi-prod2-streaming-event" # the console shows the name; the first widget titles it "Streaming — event"

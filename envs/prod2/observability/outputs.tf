@@ -19,12 +19,8 @@ output "log_groups" {
   )
 }
 
-output "dashboard" {
-  value = aws_cloudwatch_dashboard.prod2.dashboard_name
-}
-
 output "streaming_event_dashboard" {
-  description = "Q11: the \"Streaming — event\" dashboard (home region)."
+  description = "Q11: the \"Streaming — event\" dashboard."
   value       = aws_cloudwatch_dashboard.streaming_event.dashboard_name
 }
 
