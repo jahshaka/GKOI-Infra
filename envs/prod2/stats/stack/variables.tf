@@ -24,10 +24,6 @@ variable "admin_host" {
   type = string
 }
 
-variable "statd_regions" {
-  type = list(string)
-}
-
 variable "price_class" {
   type = string
 }

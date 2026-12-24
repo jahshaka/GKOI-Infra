@@ -10,9 +10,8 @@ load balancer rules (500–509), target groups, roles and logs are **`envs/prod2
 | CloudFront (`stack/edge.tf`) | `stats.gkoi.com` and its certificate (us-east-1, with its validation record): one origin, `stats-origin.gkoi.com`, https-only + `X-Origin-Verify`; behaviours `/v1/collect`, `/v1/events/*`, `/v1/sources/gkoi-live/events`, `/healthz`; nothing cached |
 | DNS | `stats` A + AAAA → CloudFront; `stats-origin`, `stats-admin` A → `va-edge-alb`'s load balancer |
 | The origin lock | `random_password.origin_verify`: CloudFront sends it, `va-stats` reads it (output `origin_lock`, sensitive) for its rules |
-| `gkoi/prod2/stats/MATCHD_KEY_<region>` in us-west-2 | the game boxes' push keys, until the boxes read the us-east-1 copies (SPEC-PROD-OREGON-REMOVAL-V1 B1–B3) |
 
-The old us-west-2 half was removed by SPEC-PROD-OREGON-REMOVAL-V1 A5. Two things of it were let go of, not deleted: the
+The old us-west-2 half was removed by SPEC-PROD-OREGON-REMOVAL-V1 A5 and B3. Two things of it were let go of, not deleted: the
 validation CNAMEs of `stats-origin` + `stats-admin` (**they also renew the live us-east-1 certificate: never delete them**)
 and the three log groups `/gkoi/prod2/ecs/{statd,stats-app,stats-db-bootstrap}` (kept until their date, B5).
 

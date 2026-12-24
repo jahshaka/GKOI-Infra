@@ -4,7 +4,7 @@
 #     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test'
 # What is pinned: the repositories are the same objects at either stage; stats.gkoi.com's distribution (https-only, nothing
 # cached, no /v1/ingest, the origin locked by the header), its certificate and the records; the origin lock's value handed
-# to va-stats; the five old MATCHD_KEY_* secrets; and nothing else. The load balancer's rules, statd and the app:
+# to va-stats; and nothing else (no secret: va-secrets makes them). The load balancer's rules, statd and the app:
 # envs/prod2/va-stats/tests/plan.tftest.hcl.
 
 mock_provider "aws" {
@@ -59,7 +59,7 @@ run "repos_only" {
     error_message = "immutable tags + scan on push"
   }
   assert {
-    condition     = output.matchd_key_secrets == null && output.endpoints == null
+    condition     = output.endpoints == null
     error_message = "nothing else before stage = full"
   }
 }
@@ -119,11 +119,7 @@ run "the_global_half" {
     error_message = "origin_lock hands va-stats the 64-character value"
   }
 
-  # --- what is left of the old side, and nothing more --------------------------------------------------------------
-  assert {
-    condition     = jsonencode(keys(output.matchd_key_secrets)) == jsonencode([for r in ["apne1", "apse1", "euc1", "use1", "usw2"] : "gkoi/prod2/stats/MATCHD_KEY_${r}"])
-    error_message = "the five regions' key secrets, no other: ${jsonencode(keys(output.matchd_key_secrets))}"
-  }
+  # --- and nothing more --------------------------------------------------------------------------------------------
   assert {
     condition = jsonencode(sort(flatten([
       for f in setunion(fileset(path.module, "*.tf"), fileset(path.module, "stack/*.tf")) : [for r in regexall("(?m)^resource \"([a-z0-9_]+)\" \"([a-z0-9_]+)\"", file("${path.module}/${f}")) : join(".", r)]
@@ -131,9 +127,9 @@ run "the_global_half" {
       "aws_ecr_repository.stats", "aws_ecr_lifecycle_policy.stats", "aws_ecr_repository_policy.stats_push",
       "aws_acm_certificate.cf", "aws_route53_record.cf_validation", "aws_acm_certificate_validation.cf",
       "aws_cloudfront_distribution.stats", "aws_route53_record.public", "aws_route53_record.alb_host",
-      "random_password.origin_verify", "aws_secretsmanager_secret.stats",
+      "random_password.origin_verify",
     ]))
-    error_message = "a resource beyond the global half (no ECS, load balancer, EFS, role or security group here), or one missing"
+    error_message = "a resource beyond the global half (no secret, ECS, load balancer, EFS, role or security group here), or one missing"
   }
 }
 

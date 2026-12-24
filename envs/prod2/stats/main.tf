@@ -3,7 +3,7 @@
 # balancer rules, disk, roles and logs are envs/prod2/va-stats' (us-east-1), which reads this stack's origin_lock.
 #
 # The old us-west-2 half (services, roles, target groups, rules, disk, security groups, secrets) was removed from here by
-# SPEC-PROD-OREGON-REMOVAL-V1 A5. What is left of it: the five MATCHD_KEY_* secrets (until B3).
+# SPEC-PROD-OREGON-REMOVAL-V1 A5 and B3.
 #
 #   stage = "repos"  → only the two ECR repositories
 #   stage = "full"   → the rest (module "stack"): the live value
@@ -102,12 +102,11 @@ module "stack" {
     zone_id  = data.terraform_remote_state.va_edge.outputs.alb_zone_id
   }
 
-  zone_name     = var.zone_name
-  public_host   = var.public_host
-  origin_host   = var.origin_host
-  admin_host    = var.admin_host
-  statd_regions = var.statd_regions
-  price_class   = var.cloudfront_price_class
+  zone_name   = var.zone_name
+  public_host = var.public_host
+  origin_host = var.origin_host
+  admin_host  = var.admin_host
+  price_class = var.cloudfront_price_class
 }
 
 # =================================================================================================================

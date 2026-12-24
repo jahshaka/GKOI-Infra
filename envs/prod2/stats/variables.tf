@@ -48,16 +48,6 @@ variable "admin_host" {
   default     = "stats-admin"
 }
 
-variable "statd_regions" {
-  description = "The game regions whose OLD us-west-2 key secret gkoi/prod2/stats/MATCHD_KEY_<region> is still here (the boxes read it until SPEC-PROD-OREGON-REMOVAL-V1 B2). Which regions statd accepts: va-stats' own variable."
-  type        = list(string)
-  default     = ["apne1", "apse1", "euc1", "use1", "usw2"]
-  validation {
-    condition     = alltrue([for r in var.statd_regions : can(regex("^[a-z0-9]{2,16}$", r))]) && length(distinct(var.statd_regions)) == length(var.statd_regions)
-    error_message = "statd_regions: distinct region codes of [a-z0-9]{2,16}."
-  }
-}
-
 variable "cloudfront_price_class" {
   description = "Players are world-wide (euc1 / use1 / apne1 / usw2): every edge."
   type        = string

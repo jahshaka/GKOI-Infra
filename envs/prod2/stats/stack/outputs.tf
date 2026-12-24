@@ -3,10 +3,6 @@ output "origin_lock" {
   sensitive = true
 }
 
-output "matchd_key_secrets" {
-  value = { for k, s in aws_secretsmanager_secret.stats : s.name => s.arn }
-}
-
 output "endpoints" {
   value = {
     public            = "https://${local.public_fqdn}"

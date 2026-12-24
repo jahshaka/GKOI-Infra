@@ -11,11 +11,6 @@ output "origin_lock" {
 }
 
 # The rest exists only with stage = "full" (null before).
-output "matchd_key_secrets" {
-  description = "The old us-west-2 key secrets, name → ARN (no value)."
-  value       = try(module.stack[0].matchd_key_secrets, null)
-}
-
 output "endpoints" {
   description = "The names and the CloudFront distribution."
   value       = try(module.stack[0].endpoints, null)
