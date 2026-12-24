@@ -19,14 +19,6 @@ output "control" {
     condition     = length(setsubtract(concat(local.idle_boot, local.hold), ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker", "stats-app", "statd"])) == 0
     error_message = "envs/prod2/control-home.json: idle_boot or hold names a service that does not exist."
   }
-  precondition {
-    condition     = length(local.move_problems) == 0
-    error_message = "SSM /gkoi/prod2/move/state (us-east-1) does not allow these services to run: ${join("; ", local.move_problems)}. stats-app needs db.stats = final; statd db.stats and efs.stats = final. Until then keep them in control-home.json's hold."
-  }
-  precondition {
-    condition     = length(local.move_reparked) == 0
-    error_message = "the new side of stats is live since ${coalesce(local.move_started, "?")}; remove it from hold first (held or parked: ${join(", ", local.move_reparked)}). This apply would put it back to 0 (marker started.stats in SSM /gkoi/prod2/move/state, written by gkoi-home-services)."
-  }
 }
 
 output "listener_rule_table" {

@@ -6,9 +6,6 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
-  mock_data "aws_ssm_parameter" {
-    defaults = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5}" }
-  }
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::127214190346:role/gkoi/x" }
   }

@@ -12,10 +12,6 @@ mock_provider "aws" {
   mock_data "aws_secretsmanager_secret" {
     defaults = { arn = "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/x-AbCdEf" }
   }
-  # The move is over: every marker is there.
-  mock_data "aws_ssm_parameter" {
-    defaults = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5}" }
-  }
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::127214190346:role/gkoi/x" }
   }
@@ -220,16 +216,12 @@ run "live_bucket_and_cdn" {
 }
 
 # The rehearsal's settings are still compute's. The site can be parked through `hold` alone (parked_services may not name
-# cms-worker beside a `frontend` front end), which needs boxes = 0, and engine-worker needs boxes = 5: only engine-api runs.
+# cms-worker beside a `frontend` front end). Here only engine-api runs.
 run "rehearsal_engine_api_only" {
   command = apply
   variables {
     rehearsal = true
     hold      = ["cms", "cms-api", "cms-worker", "engine-worker", "fm-api", "fm-worker", "fm-web"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.engine\":\"final\"}" }
   }
   assert {
     condition     = local.engine_env.S3_BUCKET == "gkoi-prod2-rehearsal-vods-127214190346" && local.engine_env.CDN_DISTRIBUTION_ID == "" && local.engine_env.CDN_DOWNLOAD_BASE == ""
@@ -255,10 +247,6 @@ run "rehearsal_refused_with_the_file_manager_running" {
     rehearsal = true
     hold      = ["cms", "cms-api", "cms-worker", "engine-worker"]
   }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.engine\":\"final\",\"db.fm\":\"final\"}" }
-  }
   expect_failures = [terraform_data.preflight]
 }
 
@@ -269,10 +257,6 @@ run "rehearsal_refused_with_an_engine_env_bucket" {
     hold       = ["cms", "cms-api", "cms-worker", "engine-worker", "fm-api", "fm-worker", "fm-web"]
     engine_env = { CDN_DOWNLOAD_BASE = "https://vod.gkoi.com" }
   }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.engine\":\"final\"}" }
-  }
   expect_failures = [terraform_data.preflight]
 }
 
@@ -281,10 +265,6 @@ run "rehearsal_refused_without_the_bucket" {
   variables {
     rehearsal = true
     hold      = ["cms", "cms-api", "cms-worker", "engine-worker", "fm-api", "fm-worker", "fm-web"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.engine\":\"final\"}" }
   }
   override_data {
     target = data.terraform_remote_state.data_usw2

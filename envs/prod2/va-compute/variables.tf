@@ -159,7 +159,7 @@ variable "cpu_target_percent" {
 }
 
 # =================================================================================================================
-# Secrets — Secrets Manager entries gkoi/prod2/<app>/<NAME> in us-east-1. va-secrets makes them, tools/gkoi-move-secrets
+# Secrets — Secrets Manager entries gkoi/prod2/<app>/<NAME> in us-east-1. va-secrets makes them, the move
 # fills them before the first task starts (an ECS secret without a value stops the task: ResourceNotFoundException).
 # =================================================================================================================
 
@@ -409,9 +409,7 @@ variable "fm_assets_bucket" {
 variable "parked_services" {
   description = <<-EOT
     The services held at 0 tasks (min = max = 0) ON TOP of what control-home.json holds. Default: none. cms-worker
-    cannot be parked here while the front end is `frontend` (nothing would lead): that is `hold`'s to do, and only
-    before the first media box rolls. So the engine-only rehearsal (rehearsal = true) is not possible here while the
-    move's three marker checks stand (main.tf).
+    cannot be parked here while the front end is `frontend` (nothing would lead): that is `hold`'s to do.
   EOT
   type        = set(string)
   default     = []

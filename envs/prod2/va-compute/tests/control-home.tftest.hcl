@@ -9,10 +9,6 @@ mock_provider "aws" {
   mock_data "aws_secretsmanager_secret" {
     defaults = { arn = "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/x-AbCdEf" }
   }
-  # The markers of the move as va-move makes them: none yet. A run that starts something overrides this.
-  mock_data "aws_ssm_parameter" {
-    defaults = { insecure_value = "{}" }
-  }
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::127214190346:role/gkoi/x" }
   }
@@ -271,10 +267,6 @@ run "use1_releasing_the_workers_last" {
     control_home = "use1"
     hold         = ["cms-worker", "engine-worker", "fm-worker"]
   }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\"}" }
-  }
   assert {
     condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "engine-api", "fm-api"])
     error_message = "what leaves `hold` runs; cms-worker parked by the switch file does not stop the plan"
@@ -286,10 +278,6 @@ run "use1_all_running_with_an_empty_hold" {
   variables {
     control_home = "use1"
     hold         = []
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5}" }
   }
   assert {
     condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker"])
@@ -304,10 +292,6 @@ run "use1_parked_services_works_as_before" {
     hold            = []
     parked_services = ["fm-worker"]
   }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5}" }
-  }
   assert {
     condition     = [for n, p in local.is_parked : n if p] == ["fm-worker"]
     error_message = "parked_services parks what it names"
@@ -321,10 +305,6 @@ run "cms_worker_in_parked_services_is_refused" {
     hold            = []
     parked_services = ["cms-worker"]
   }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5}" }
-  }
   expect_failures = [terraform_data.preflight]
 }
 
@@ -335,300 +315,6 @@ run "a_mistyped_hold_is_refused" {
     hold         = ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker", "cms_worker"]
   }
   expect_failures = [terraform_data.preflight]
-}
-
-# ---------- home = use1: the markers of the move ----------
-# Each refusal below lacks ONE marker (or has one wrong) and is otherwise a plan that passes.
-
-run "usw2_does_not_read_the_markers" {
-  command = plan
-  variables {
-    idle_boot = ["cms", "fm-api"]
-  }
-  assert {
-    condition     = length(data.aws_ssm_parameter.move_state) == 0
-    error_message = "before the switch no plan needs the parameter"
-  }
-}
-
-run "use1_every_service_on_its_own_markers" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.fm\":\"final\"}" }
-  }
-  assert {
-    condition     = jsonencode(output.rehearsal.running) == jsonencode(["fm-worker"])
-    error_message = "fm-worker needs db.fm only, whatever the other products are at"
-  }
-  assert {
-    condition = jsonencode(local.move_needs) == jsonencode({
-      cms           = { "db.cms" = "final", "efs.cms" = "final" }
-      cms-api       = { "db.cms" = "final", "efs.cms" = "final" }
-      cms-worker    = { "db.cms" = "final", "efs.cms" = "final" }
-      engine-api    = { "db.engine" = "final" }
-      engine-worker = { "boxes" = "5", "db.engine" = "final" }
-      fm-api        = { "db.fm" = "final" }
-      fm-worker     = { "db.fm" = "final" }
-      fm-web        = { "db.fm" = "final" }
-    })
-    error_message = "the rules of tools/gkoi-home-services start"
-  }
-}
-
-run "an_empty_hold_without_any_marker_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = []
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "fm_worker_on_an_empty_database_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"ready\",\"efs.cms\":\"final\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "cms_worker_without_the_final_database_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["cms", "cms-api", "engine-api", "engine-worker", "fm-api", "fm-worker"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"verified\",\"efs.cms\":\"final\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "cms_worker_without_the_final_disk_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["cms", "cms-api", "engine-api", "engine-worker", "fm-api", "fm-worker"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"efs.cms\":\"copied\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "engine_worker_before_the_fifth_box_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = []
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":4}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "engine_worker_without_the_final_database_is_refused" {
-  command = plan
-  variables {
-    control_home    = "use1"
-    hold            = []
-    parked_services = ["engine-api"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "cms_without_the_final_disk_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "engine_api_without_the_final_database_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["cms", "cms-api", "cms-worker", "engine-worker", "fm-api", "fm-worker"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.engine\":\"copied\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "markers_that_are_not_json_are_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "db.cms final" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "markers_that_are_not_an_object_are_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "[\"final\"]" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "a_box_count_that_is_no_number_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"boxes\":\"all\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-# S10 on: the services run, started by the tool, and the file still holds them until S15.
-run "holding_the_live_side_after_the_first_box_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":1}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-# S8 to S10: no box has rolled yet, the services run, and the file still holds them.
-run "holding_the_started_engine_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.engine\":\"final\",\"started.engine\":\"2026-12-24T06:10:00Z\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "holding_the_started_site_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"efs.cms\":\"final\",\"started.cms\":\"2026-12-24T06:10:00Z\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "holding_one_service_of_the_started_file_server_is_refused" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.fm\":\"final\",\"started.fm\":\"2026-12-24T06:10:00Z\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-# S8 / S9: the engine is healthy, the site is not (a bad environment value). The repair is an apply that holds the workers.
-run "holding_only_the_workers_beside_a_started_engine_is_allowed" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["cms-worker", "engine-worker", "fm-worker"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":0,\"started.engine\":\"2026-12-24T06:10:00Z\"}" }
-  }
-  assert {
-    condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "engine-api", "fm-api"])
-    error_message = "the four API-type services run, the three workers are held"
-  }
-}
-
-run "parking_a_service_of_a_started_product_is_refused" {
-  command = plan
-  variables {
-    control_home    = "use1"
-    hold            = []
-    parked_services = ["fm-api"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5,\"started.fm\":\"2026-12-24T06:10:00Z\"}" }
-  }
-  expect_failures = [terraform_data.preflight]
-}
-
-run "use1_a_started_product_does_not_stop_the_held_others" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = ["engine-api", "engine-worker", "fm-api", "fm-worker", "stats-app", "statd"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"efs.cms\":\"final\",\"started.cms\":\"2026-12-24T06:10:00Z\",\"started.stats\":\"2026-12-24T06:10:00Z\"}" }
-  }
-  assert {
-    condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "cms-worker"]) && length(local.move_reparked) == 0
-    error_message = "the site runs, the others are held and not started; the stats are va-stats' business"
-  }
-}
-
-run "use1_all_started_with_an_empty_hold" {
-  command = plan
-  variables {
-    control_home = "use1"
-    hold         = []
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5,\"started.cms\":\"t\",\"started.engine\":\"t\",\"started.fm\":\"t\",\"started.stats\":\"t\"}" }
-  }
-  assert {
-    condition     = length(output.rehearsal.running) == 7
-    error_message = "S15: the seven services run"
-  }
 }
 
 # ---------- both ----------
@@ -676,10 +362,6 @@ run "no_payout_key_at_use1" {
     control_home = "use1"
     hold         = []
   }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\",\"boxes\":5}" }
-  }
   assert {
     condition     = length(output.task_containers) == 10 && !strcontains(upper(jsonencode(output.task_containers)), "PAYOUT") && !anytrue([for t in aws_ecs_task_definition.migrate : strcontains(upper(t.container_definitions), "PAYOUT")])
     error_message = "COMMERCE_PAYOUT_KEY reaches a container"
@@ -714,13 +396,6 @@ run "the_switch_is_the_committed_file" {
     control_home = null
     idle_boot    = null
     hold         = null
-    # It must pass at every step the file will be committed at: a full hold (S0) needs boxes = 0, an empty one (S15) needs
-    # boxes = 5 for engine-worker alone. So that one is parked and `boxes` stays unset.
-    parked_services = ["engine-worker"]
-  }
-  override_data {
-    target = data.aws_ssm_parameter.move_state
-    values = { insecure_value = "{\"db.cms\":\"final\",\"db.engine\":\"final\",\"db.fm\":\"final\",\"efs.cms\":\"final\"}" }
   }
   assert {
     condition = (
