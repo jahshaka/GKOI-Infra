@@ -74,6 +74,16 @@ The site runs as THREE services (GKOIBuilder SPEC-SITE-ROLES-V1, 2026-12-18): `c
 va-edge-alb `services["cms-api"]`) and `cms-worker` (no target group: va-compute `worker_capacity["cms-worker"]`, max 1 by
 design) — the staged switch, the door check, the release rule and the cost are `docs/runbooks/SITE-ROLES-PROD-SWITCH.md`.
 
+**Stopping a live service on purpose.** Change the switch **and** the test's expected list in the same commit, and put both back
+in the commit that starts the service again. Otherwise the runner stops with exit 4 and plans nothing (a plan would show only
+"update", so no `--allow-destroy` would be asked for).
+
+| Switch | Stops | Expected list |
+|---|---|---|
+| `parked_services` (`va-compute/variables.tf`) | the site, the engine, the file server; not `cms-worker` | `va-compute/tests/control-home.tftest.hcl`, run `the_switch_is_the_committed_file` |
+| `parked`, `app_parked` (`va-stats/variables.tf`) | `statd` + `stats-app`; `stats-app` only | `va-stats/tests/plan.tftest.hcl`, run `committed_switch` |
+| `hold` in `control-home.json` | any of the nine; the only way for `cms-worker` | **both** runs: each one also expects `hold` to be empty |
+
 **The origin-live lock (va-edge-alb).** The engine edge's nginx (`mikaido/infra/nginx/edge-live-origin-on.conf.template`)
 serves ONLY GET/HEAD/OPTIONS `/api/v1/watch/**`, and only with `X-Origin-Verify: <secret>`. The ALB reproduces what a rule can:
 priority 10–11 forward host + secret + `/api/v1/watch/*` + GET/HEAD or OPTIONS to engine-api; 12 = secret but another

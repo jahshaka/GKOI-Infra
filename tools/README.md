@@ -129,6 +129,9 @@ The stack `loadtest` is the one name outside `envs/prod2/`: it means `envs/loadt
 `tools/tf-run.sh` refuses a prod2 stack with either set). `envs/loadtest/tf.sh` drives this in its runner mode (its
 README). Offline test of the build step itself: `tools/tests/tf-run/run.sh` (fake terraform).
 
+Before a change to `envs/prod2/va-secrets/names.json`, or to a secret's name in another stack, is committed: run
+`tools/tests/secret-names/run.sh`. A name the code still uses but the list lost would schedule a live secret for deletion.
+
 ## Databases
 
 Each product has its own stores (SPEC-PROD-NO-CROSSOVER-V1), in us-east-1 since 2026-12-23 (stack `va-data`; the buckets stayed

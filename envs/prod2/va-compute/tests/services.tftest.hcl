@@ -96,6 +96,7 @@ variables {
   control_home        = "use1"
   idle_boot           = []
   hold                = []
+  parked_services     = []
   cms_split           = true
   cms_frontend_role   = "frontend"
   cms_size            = { cpu = 2048, memory = 4096 }

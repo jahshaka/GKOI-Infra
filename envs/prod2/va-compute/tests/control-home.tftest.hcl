@@ -118,7 +118,8 @@ run "every_service_obeys_the_parking" {
 run "usw2_idle_boot_runs_only_what_it_names" {
   command = plan
   variables {
-    idle_boot = ["cms", "cms-api", "engine-api", "fm-api"]
+    idle_boot       = ["cms", "cms-api", "engine-api", "fm-api"]
+    parked_services = []
   }
   assert {
     condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "engine-api", "fm-api"])
@@ -264,8 +265,9 @@ run "use1_a_full_hold_has_the_live_environment_and_rights" {
 run "use1_releasing_the_workers_last" {
   command = plan
   variables {
-    control_home = "use1"
-    hold         = ["cms-worker", "engine-worker", "fm-worker"]
+    control_home    = "use1"
+    hold            = ["cms-worker", "engine-worker", "fm-worker"]
+    parked_services = []
   }
   assert {
     condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "engine-api", "fm-api"])
@@ -276,8 +278,9 @@ run "use1_releasing_the_workers_last" {
 run "use1_all_running_with_an_empty_hold" {
   command = plan
   variables {
-    control_home = "use1"
-    hold         = []
+    control_home    = "use1"
+    hold            = []
+    parked_services = []
   }
   assert {
     condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker"])
@@ -404,6 +407,16 @@ run "the_switch_is_the_committed_file" {
       jsonencode(local.hold) == jsonencode(sort(jsondecode(file("../control-home.json")).hold))
     )
     error_message = "with the variables unset, envs/prod2/control-home.json decides"
+  }
+  # A LIVE service put at 0 shows in the plan as an update only. To stop one on purpose: change the switch AND this expected
+  # state in the same commit; both back in the commit that starts it again (README "Stopping a live service on purpose").
+  assert {
+    condition     = local.control_home == "use1" && length(local.idle_boot) == 0 && length(local.hold) == 0
+    error_message = "control-home.json: PROD lives at use1, with nothing in idle_boot or hold (got home ${local.control_home}, idle_boot ${jsonencode(local.idle_boot)}, hold ${jsonencode(local.hold)})"
+  }
+  assert {
+    condition     = jsonencode(output.rehearsal.running) == jsonencode(["cms", "cms-api", "cms-worker", "engine-api", "engine-worker", "fm-api", "fm-worker"])
+    error_message = "the committed switches (control-home.json, the default of parked_services) must run these seven services; they run ${jsonencode(output.rehearsal.running)}"
   }
 }
 

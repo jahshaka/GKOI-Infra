@@ -1,6 +1,6 @@
 # Offline checks of SPEC-PROD-MOVE-TO-VIRGINIA-V3 B9 (mock provider: no AWS call, no state). Every run pins the switch
-# except committed_switch, which follows envs/prod2/control-home.json whatever it says: tf-run.sh runs these before each
-# plan, on both sides of the move.
+# except committed_switch, which follows envs/prod2/control-home.json and pins what must run: tf-run.sh runs these before
+# each plan.
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
@@ -280,6 +280,8 @@ run "idle_boot_runs_the_app_only" {
   command = apply
   variables {
     control_idle_boot = ["engine-api", "fm-api", "cms-api", "cms", "stats-app"]
+    parked            = false
+    app_parked        = false
   }
 
   assert {
@@ -352,6 +354,8 @@ run "nothing_held_runs_both" {
   variables {
     control_home = "use1"
     control_hold = []
+    parked       = false
+    app_parked   = false
   }
   assert {
     condition     = jsonencode(output.control.capacity) == jsonencode({ statd = 1, stats-app = 1 }) && output.services.statd.running && output.services["stats-app"].running
@@ -364,6 +368,7 @@ run "app_parked_holds_the_app_only" {
   variables {
     control_home = "use1"
     control_hold = []
+    parked       = false
     app_parked   = true
   }
   assert {
@@ -397,6 +402,16 @@ run "committed_switch" {
   assert {
     condition     = jsonencode([output.control.home, output.control.idle_boot, output.control.hold]) == jsonencode([for k in ["home", "idle_boot", "hold"] : jsondecode(file("${path.module}/../control-home.json"))[k]])
     error_message = "without the variables the stack follows envs/prod2/control-home.json"
+  }
+  # A LIVE service put at 0 shows in the plan as an update only. To stop one on purpose: change the switch AND this expected
+  # state in the same commit; both back in the commit that starts it again (README "Stopping a live service on purpose").
+  assert {
+    condition     = output.control.home == "use1" && length(output.control.idle_boot) == 0 && length(output.control.hold) == 0
+    error_message = "control-home.json: PROD lives at use1, with nothing in idle_boot or hold: ${jsonencode(output.control)}"
+  }
+  assert {
+    condition     = jsonencode(local.capacity) == jsonencode({ statd = 1, stats-app = 1 })
+    error_message = "the committed switches (control-home.json, the defaults of parked and app_parked) must run both services: ${jsonencode(local.capacity)}"
   }
 }
 
