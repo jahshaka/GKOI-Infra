@@ -48,38 +48,21 @@ output "home_private_subnet_ids" {
 }
 
 output "home_private_cidrs" {
-  description = "The home VPC's private subnet CIDRs: the internal ALB's nodes and every ECS task live here (compute's engine TRUSTED_PROXIES when engine_trust_private_callers is on — SPEC-INFRA-PRIVATE-SERVICE-CALLS-V1)."
+  description = "The us-west-2 VPC's private subnet CIDRs (nothing runs in them)."
   value       = module.vpc_usw2.private_cidrs
 }
 
 output "home_nat_public_ips" {
-  description = "The control plane's egress addresses (for third-party allow-lists)."
+  description = "The us-west-2 NAT's addresses: [] with home_nat_mode = none (media's rehearsal switch reads it). The control plane's own: va-network."
   value       = module.vpc_usw2.nat_public_ips
 }
 
 output "home_endpoints_security_group_id" {
-  value = module.vpc_usw2.endpoints_security_group_id
+  description = "null while home_interface_endpoints is empty."
+  value       = module.vpc_usw2.endpoints_security_group_id
 }
 
 output "edge_cidrs" {
-  description = "The peered media/game VPC CIDRs (for data-store rules that must admit media boxes later)."
+  description = "The media/game VPC CIDRs without us-west-2's (va-network's edge_cidrs has all five)."
   value       = { for k, m in local.vpc_modules : k => m.cidr if k != local.home }
-}
-
-output "ecs_tasks_security_group_id" {
-  value = aws_security_group.ecs_tasks.id
-}
-
-output "product_task_security_group_ids" {
-  description = "Per product (cms, engine, fm): its own task SG. Services carry it beside ecs_tasks; its stores admit only it (SPEC-PROD-NO-CROSSOVER-V1)."
-  value       = { for k, sg in aws_security_group.product_tasks : k => sg.id }
-}
-
-output "peering_ids" {
-  value = merge(
-    length(module.peer_euc1) > 0 ? { euc1 = module.peer_euc1[0].id } : {},
-    length(module.peer_use1) > 0 ? { use1 = module.peer_use1[0].id } : {},
-    length(module.peer_apne1) > 0 ? { apne1 = module.peer_apne1[0].id } : {},
-    length(module.peer_apse1) > 0 ? { apse1 = module.peer_apse1[0].id } : {},
-  )
 }

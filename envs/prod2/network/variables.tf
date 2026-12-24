@@ -5,9 +5,9 @@ variable "account_id" {
 }
 
 variable "home_nat_mode" {
-  description = "NAT in the home region: single (one NAT, ruled 2026-11-10) or per_az (one per AZ, +1 NAT's cost)."
+  description = "NAT in us-west-2. none: only the media and game boxes are left there, in public subnets with public IPs."
   type        = string
-  default     = "single"
+  default     = "none"
 }
 
 variable "edge_nat_mode" {
@@ -17,19 +17,9 @@ variable "edge_nat_mode" {
 }
 
 variable "home_interface_endpoints" {
-  description = "Interface endpoints in the home VPC's private subnets (one ENI per AZ each)."
+  description = "Interface endpoints in the us-west-2 VPC's private subnets (one ENI per AZ each). [] = the boxes reach AWS over the internet gateway, as in the other media / game regions. Until B4: ecr.api, ecr.dkr, secretsmanager, logs, ssm, ssmmessages, ec2messages, kms, sts."
   type        = list(string)
-  default = [
-    "ecr.api",
-    "ecr.dkr",
-    "secretsmanager",
-    "logs",
-    "ssm",
-    "ssmmessages",
-    "ec2messages",
-    "kms",
-    "sts",
-  ]
+  default     = []
 }
 
 variable "flow_log_retention_days" {
