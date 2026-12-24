@@ -34,7 +34,7 @@ variable "idle_timeout" {
 
 variable "deletion_protection" {
   type    = bool
-  default = true
+  default = false
 }
 
 variable "ssl_policy" {

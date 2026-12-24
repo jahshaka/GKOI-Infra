@@ -98,10 +98,10 @@ variable "products" {
     deletion_protection = optional(bool, true)
   }))
   default = {
-    cms    = { create = true }
-    engine = { create = true }
-    fm     = { create = true }
-    stats  = { create = true }
+    cms    = { create = true, deletion_protection = false }
+    engine = { create = true, deletion_protection = false }
+    fm     = { create = true, deletion_protection = false }
+    stats  = { create = true, deletion_protection = false }
   }
 
   validation {
