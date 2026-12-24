@@ -1,5 +1,5 @@
 # Offline checks of va-secrets (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B3). Mock provider: no AWS call, no state. The names are
-# compared with the stacks that own the us-west-2 secrets in tools/tests/move-secrets/run.sh.
+# compared with the stacks that look the secrets up in tools/tests/move-secrets/run.sh.
 
 mock_provider "aws" {
   mock_data "aws_ecr_image" {

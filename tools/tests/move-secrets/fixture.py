@@ -5,7 +5,7 @@
   set <python statement>   change the state (S = state, W = us-west-2 store, E = us-east-1 store)
   facts                    print whether us-east-1 now holds exactly what the move promises, and the number of writes
   leaks <file>             print how many of the state's values appear in <file> or in a task's log (parts of 12+ characters)
-  names <repo>             compare names.json with the stacks that own the us-west-2 secrets
+  names <repo>             compare names.json with the stacks that look the secrets up (va-compute, va-stats, va-edge-alb, media, game)
 """
 import json
 import re
@@ -96,16 +96,14 @@ def default_of(text, var):
 def names_check(repo):
     P = f"{repo}/envs/prod2"
     read = lambda f: open(f"{P}/{f}").read()
-    compute, stack = read("compute/variables.tf"), read("stats/stack/main.tf")
-    stats, edge, media, game = read("stats/variables.tf"), read("edge-alb/variables.tf"), read("media/variables.tf"), read("game/variables.tf")
+    compute, stack = read("va-compute/variables.tf"), read("va-stats/main.tf")
+    stats, edge, media, game = read("va-stats/variables.tf"), read("va-edge-alb/variables.tf"), read("media/variables.tf"), read("game/variables.tf")
     want = {}
     secrets = block(compute, 'variable "secrets"')
     for app in re.findall(r"^\s{4}(\w+) = \[", secrets, re.M):
         want[app] = {f"gkoi/prod2/{app}/{s}" for s in re.findall(r'"([A-Z0-9_]+)"', block(secrets, f"    {app} = ["))}
     fixed = re.findall(r'"([A-Z_]+)"', block(stack[stack.index("secret_names = concat("):], "["))
     regions = re.findall(r'"([a-z0-9]+)"', re.search(r"default\s*=\s*(\[.*\])", block(stats, 'variable "statd_regions"')).group(1))
-    staged = re.search(r"default\s*=\s*(\[.*?\])", block(stats, 'variable "statd_regions_staged"')).group(1)
-    regions += re.findall(r'"([a-z0-9]+)"', staged)
     want["stats"] = {f"gkoi/prod2/stats/{s}" for s in fixed} | {f"gkoi/prod2/stats/MATCHD_KEY_{r}" for r in regions}
     want["edge-media"] = {default_of(edge, v) for v in ("live_origin_secret_id", "site_origin_secret_name", "site_roles_door_secret_name")}
     want["edge-media"] |= set(re.findall(r'origin_verify_secret\s*=\s*"([^"]+)"', media))
@@ -118,14 +116,13 @@ def names_check(repo):
         if set(have) != want.get(g) or len(have) != len(set(have)):
             bad += 1
             print(f"{g}: names.json and the code differ: {sorted(set(have) ^ want.get(g, set())) or 'a name twice'}")
-    # Whoever creates a secret in a stack not read above would be missed: the creators are these and no others.
+    # names.json is the one list of the us-east-1 secrets only while va-secrets alone makes them there.
     import glob
-    makers = {f[len(P) + 1:] for f in glob.glob(f"{P}/**/*.tf", recursive=True)
-              if "/.terraform/" not in f and "/va-" not in f and re.search(r'^resource "aws_secretsmanager_secret"', open(f).read(), re.M)}
-    known = {"compute/main.tf", "stats/stack/main.tf", "edge-alb/main.tf", "edge-alb/site-roles.tf", "game/main.tf"}
-    if makers != known:
+    makers = {f[len(P) + 1:].split("/")[0] for f in glob.glob(f"{P}/va-*/**/*.tf", recursive=True)
+              if "/.terraform/" not in f and re.search(r'^resource "aws_secretsmanager_secret"', open(f).read(), re.M)}
+    if makers != {"va-secrets"}:
         bad += 1
-        print(f"stacks that create secrets: {sorted(makers)}")
+        print(f"va-* stacks that create secrets: {sorted(makers)}")
     total = sum(map(len, J["groups"].values()))
     print(f"names: {total} in names.json, {bad} difference(s) with the code")
     return bad == 0

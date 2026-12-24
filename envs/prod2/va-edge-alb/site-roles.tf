@@ -6,8 +6,7 @@
 #
 # The api paths are NEVER typed here. site-roles/service-paths.json is a byte copy of the site's GENERATED
 # infra/roles/service-paths.json (aisolver-www wire/service-paths.ts) at the commit named in site-roles/source.json;
-# tools/site-roles-paths-check keeps the copy in envs/prod2/edge-alb honest (`check`, `update`); this stack's copy must be
-# the same bytes while both stacks exist (tests/same-as-edge-alb.tftest.hcl).
+# tools/site-roles-paths-check keeps it honest (`check`, `update`).
 #
 #   140        the PRIVATE DOOR (site_roles_door): hosts + the door header = the secret → cms-api. Ahead of every site
 #              rule; no origin secret needed (the door's own secret is the lock), so it works with the lock on or off.

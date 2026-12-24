@@ -1,6 +1,6 @@
 # Offline checks of SPEC-PROD-MOVE-TO-VIRGINIA-V3 B9 (mock provider: no AWS call, no state). Every run pins the switch
 # except committed_switch, which follows envs/prod2/control-home.json whatever it says: tf-run.sh runs these before each
-# plan, on both sides of the move. The comparison with the old stack is envs/prod2/stats/tests/control-home.tftest.hcl.
+# plan, on both sides of the move.
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
@@ -250,6 +250,33 @@ run "before_the_switch" {
   assert {
     condition     = output.statd_config.forward.url == "http://internal-gkoi-prod2-engine-internal-1.us-east-1.elb.amazonaws.com:8860" && jsonencode(output.statd_config.proxy_peers) == jsonencode(["10.60.0.0/20", "10.60.0.0/20"])
     error_message = "statd: forwards through the new internal ALB, trusts the new public subnets"
+  }
+  assert {
+    condition = (
+      output.statd_config.listen == "0.0.0.0:8997" && output.statd_config.gkoi_live.listen == "0.0.0.0:8998" &&
+      output.statd_config.env == "prod" && output.statd_config.gkoi_live.env == "prod" &&
+      output.statd_config.address_header == "CloudFront-Viewer-Address" && output.statd_config.country_header == "CloudFront-Viewer-Country" &&
+      output.statd_config.identity.jwks_url == "https://www.gkoi.com/.well-known/labs-jwks.json"
+    )
+    error_message = "statd: two listeners, env prod, CloudFront's address header, the site's labs tokens"
+  }
+  assert {
+    condition = (
+      jsonencode(output.statd_config.regions) == jsonencode({ for r in ["apne1", "apse1", "euc1", "use1", "usw2"] : r => "/etc/statd/keys/${r}.key" }) &&
+      jsonencode([for k in output.statd_config.gkoi_live.keys : k.name]) == jsonencode(["current", "next"])
+    )
+    error_message = "statd's key files: one per region, and GKOI Live's current + next"
+  }
+  assert {
+    condition     = output.app_env.STATS_COOKIE_SECURE == "true" && output.app_env.STATS_DATABASE_PASSWORD_FILE == "/run/stats/db_password"
+    error_message = "the app: a Secure cookie, the database password from a file"
+  }
+  assert {
+    condition = jsonencode({ for k, s in output.services : k => [s.service, s.family] }) == jsonencode({
+      statd     = ["statd", "gkoi-prod2-statd"]
+      stats-app = ["stats-app", "gkoi-prod2-stats-app"]
+    })
+    error_message = "the service and family names: ${jsonencode(output.services)}"
   }
 }
 

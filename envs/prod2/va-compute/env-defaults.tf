@@ -1,6 +1,6 @@
 # The plain-environment DEFAULTS (variables.tf's *_env maps are merged on top). Values only — never a secret.
-# Byte for byte envs/prod2/compute's below this header (tests/same-as-compute.tftest.hcl). Every us-west-2 here stays: the
-# buckets do not move yet, and ENGINE_HOME_REGION names the live queues and the default recordings region.
+# Every us-west-2 here stays: the buckets do not move yet, and ENGINE_HOME_REGION names the live queues and the default
+# recordings region.
 
 locals {
   default_cms_server_env = {

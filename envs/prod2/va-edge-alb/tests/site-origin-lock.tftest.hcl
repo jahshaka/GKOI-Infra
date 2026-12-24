@@ -134,6 +134,22 @@ run "lock_off_is_todays_table" {
     error_message = "21 rules; the robots body is exactly the two lines"
   }
   assert {
+    condition = jsonencode({ for k, t in output.target_groups : k => [t.port, t.hosts, t.min_capacity, t.max_capacity] }) == jsonencode({
+      cms        = [8080, ["origin-www.gkoi.com", "origin-cdn.gkoi.com", "origin-labs.gkoi.com", "www.gkoi.com"], 1, 1]
+      cms-api    = [8080, [], 1, 1]
+      engine-api = [8080, ["engine.gkoi.com"], 1, 1]
+      fm-api     = [3200, ["files.gkoi.com"], 1, 1]
+      fm-web     = [80, [], 1, 1]
+    })
+    error_message = "the target groups' ports, hosts and task limits: ${jsonencode(output.target_groups)}"
+  }
+  # An output that is gone fails here, before the stack that reads it fails at its plan (va-compute, media, stats, va-stats
+  # and va-observability; engine_internal and private_services are in private-service-listeners.tftest.hcl).
+  assert {
+    condition     = alltrue([for o in [output.alb_arn_suffix, output.alb_dns_name, output.alb_zone_id, output.alb_security_group_id, output.https_listener_arn] : o != null && o != ""])
+    error_message = "an output other stacks read is empty"
+  }
+  assert {
     condition     = length(data.aws_secretsmanager_secret_version.site_origin) == 0 && length(data.aws_cloudfront_distribution.site) == 0 && output.site_origin_lock.accepted_values == 0
     error_message = "lock off reads neither the secret nor CloudFront"
   }

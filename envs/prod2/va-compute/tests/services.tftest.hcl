@@ -1,7 +1,7 @@
 # va-compute AT HOME (control-home.json: use1, nothing held): what the services are made of. The runs are
 # envs/prod2/compute's (plan, no-crossover, release-118, scaler, site-roles), carried to the one shape this stack accepts:
-# three site services, the front end as `frontend`. The switch itself: control-home.tftest.hcl. The whole environment
-# against the old stack's: same-as-compute.tftest.hcl. Mock provider: no AWS call, no state. From envs/prod2/va-compute:
+# three site services, the front end as `frontend`. The switch itself: control-home.tftest.hcl. Every container's addresses
+# and secrets: task-containers.tftest.hcl. Mock provider: no AWS call, no state. From envs/prod2/va-compute:
 #   docker run --rm --entrypoint sh -v "$PWD/../../..":/w -w /w/envs/prod2/va-compute hashicorp/terraform:1.9.8 \
 #     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test'
 

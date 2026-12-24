@@ -107,9 +107,10 @@ out="$(GR aisolver-www gkoi-2099.01.01-2 --only api --dry-run)"; expect_rc "gkoi
 out="$(GR mikaido gkoi-2099.01.01-1 --only frontend --dry-run)"; expect_rc "--only on another repo → refused" 1 $? "--only is for aisolver-www" "$out"
 
 # ---------- site-roles-paths-check ----------
-mkdir -p "$W/pc/gkoi-infra/tools/lib" "$W/pc/gkoi-infra/envs/prod2/edge-alb/site-roles"
+mkdir -p "$W/pc/gkoi-infra/tools/lib" "$W/pc/gkoi-infra/envs/prod2/va-edge-alb/site-roles"
+echo '{"home":"use1","idle_boot":[],"hold":[]}' > "$W/pc/gkoi-infra/envs/prod2/control-home.json" # names the live stack
 cp "$TOOLS/site-roles-paths-check" "$W/pc/gkoi-infra/tools/"; cp "$TOOLS/lib/gkoi-tools.sh" "$W/pc/gkoi-infra/tools/lib/"
-V="$W/pc/gkoi-infra/envs/prod2/edge-alb/site-roles"
+V="$W/pc/gkoi-infra/envs/prod2/va-edge-alb/site-roles"
 P="$W/pc/site"; git init -q -b main "$P"; mkdir -p "$P/infra/roles"
 printf '{"api":["/a/*"],"frontendExceptions":[]}\n' > "$P/infra/roles/service-paths.json"
 git -C "$P" add -A; git -C "$P" -c user.name=t -c user.email=t@t commit -q -m one; P1="$(git -C "$P" rev-parse HEAD)"
@@ -167,8 +168,8 @@ if [ -s "$W/regions" ]; then bad "an unknown home: no AWS call" "$(cat "$W/regio
 out="$(IN - bash -euc '. "$1"; echo "$AWS_DEFAULT_REGION"' _ "$H/tools/lib/gkoi-tools.sh")"; expect_rc "an unknown home does not stop a build tool" 0 $? us-west-2 "$out"
 
 # The real vendored file matches its record and the site checkout's commit it names, when that checkout is here.
-REAL="$TOOLS/../envs/prod2/edge-alb/site-roles"
-if [ "$(jq -r .sha256 "$REAL/source.json")" = "$(sha256sum "$REAL/service-paths.json" | cut -d' ' -f1)" ]; then ok "the committed vendored list matches source.json"; else bad "the committed vendored list does not match source.json"; fi
+REAL="$TOOLS/../envs/prod2/va-edge-alb/site-roles"
+if [ -s "$REAL/service-paths.json" ] && [ "$(jq -r .sha256 "$REAL/source.json")" = "$(sha256sum "$REAL/service-paths.json" | cut -d' ' -f1)" ]; then ok "the committed vendored list matches source.json"; else bad "the committed vendored list does not match source.json"; fi
 
 echo "$((n - fails)) passed, $fails failed"
 [ "$fails" = 0 ]

@@ -85,7 +85,7 @@ output "images" {
   value       = local.image
 }
 
-# Compared with envs/prod2/compute's in tests/same-as-compute.tftest.hcl; delete it with that stack.
+# What tests/ read.
 output "task_containers" {
   description = "Task family (without gkoi-prod2-) → its container definitions as given to ECS: images, plain environment, secret ARNs. No secret value."
   value = merge(

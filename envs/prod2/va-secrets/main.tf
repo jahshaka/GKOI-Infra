@@ -3,7 +3,7 @@
 # (tools/gkoi-move-secrets).
 #
 # names.json is the ONE list: this stack and the tool both read it. tools/tests/move-secrets/run.sh compares it with the
-# stacks that own the us-west-2 secrets (compute, stats, edge-alb, media, game). Not here: gkoi/prod2/<product>/valkey
+# stacks that look the secrets up (va-compute, va-stats, va-edge-alb, media, game). Not here: gkoi/prod2/<product>/valkey
 # (va-data makes them) and the database master secrets (RDS makes them).
 #
 # gkoi/prod2/edge/site-roles-door is made and copied like every other one, whether the door is open or not.

@@ -26,7 +26,7 @@ variable "log_retention_days" {
 }
 
 variable "ecs_log_streams" {
-  description = "The control plane's ECS log groups: /gkoi/prod2/ecs/<name>. The same list as envs/prod2/observability (a test compares them)."
+  description = "The control plane's ECS log groups: /gkoi/prod2/ecs/<name>."
   type        = list(string)
   default = [
     "cms-server",
@@ -43,7 +43,7 @@ variable "ecs_log_streams" {
   ]
 }
 
-# Alarm thresholds (the same as envs/prod2/observability)
+# Alarm thresholds (tests/plan.tftest.hcl pins them)
 variable "rds_cpu_high_pct" {
   type    = number
   default = 80

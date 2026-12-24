@@ -1,6 +1,5 @@
-# The us-east-1 load balancers (GKOIBuilder SPEC-PROD-MOVE-TO-VIRGINIA-V3, B5), copied from envs/prod2/edge-alb: public,
-# 2 AZs, HTTP→HTTPS, a 404 default, host rules → target groups, and the origin-live lock. Every listener, rule and target
-# group is the old stack's (tests/same-as-edge-alb.tftest.hcl); only the NAT address in the files rule differs.
+# The us-east-1 load balancers (GKOIBuilder SPEC-PROD-MOVE-TO-VIRGINIA-V3, B5): public, 2 AZs, HTTP→HTTPS, a 404 default,
+# host rules → target groups, and the origin-live lock. Every rule and target group is pinned in tests/.
 # This stack owns NO DNS record, NO certificate and NO secret: it looks the last two up. "README" below = the root one.
 
 data "terraform_remote_state" "network" {

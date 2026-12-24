@@ -12,9 +12,11 @@ mkdir -p "$R/tools/lib"
 cp "$REPO/tools/gkoi-home-services" "$R/tools/"; cp "$REPO/tools/lib/gkoi-tools.sh" "$R/tools/lib/"
 fresh_code() {
   local f
-  for f in site-roles.json {,va-}edge-alb/variables.tf {,va-}compute/variables.tf {,va-}stats/variables.tf va-stats/services.tf stats/stack/services.tf; do
+  for f in site-roles.json va-edge-alb/variables.tf va-compute/variables.tf {,va-}stats/variables.tf va-stats/services.tf stats/stack/services.tf; do
     mkdir -p "$(dirname "$R/envs/prod2/$f")"; cp "$REPO/envs/prod2/$f" "$R/envs/prod2/$f"
   done
+  # The tool still reads the usw2 side's limits from the old directories: here they hold copies of the new stacks' files.
+  for f in edge-alb compute; do mkdir -p "$R/envs/prod2/$f"; cp "$REPO/envs/prod2/va-$f/variables.tf" "$R/envs/prod2/$f/"; done
 }
 fresh_code
 T="$R/tools/gkoi-home-services"

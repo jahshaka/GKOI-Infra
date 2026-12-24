@@ -109,11 +109,6 @@ run "global_names_end_in_use1" {
     condition     = alltrue([for n in flatten(regexall("(?ms)^resource \"aws_iam_role\" .*?^  name\\s*=\\s*\"([^\"]+)\"", file("${path.module}/main.tf"))) : endswith(n, "-use1")])
     error_message = "a role without the suffix"
   }
-  # Goes with the ops stack (G4).
-  assert {
-    condition     = filesha256("${path.module}/scripts/psql.sh") == filesha256("${path.module}/../ops/scripts/psql.sh")
-    error_message = "the task script differs from the ops stack's"
-  }
 }
 
 run "a_host_that_is_not_the_apps_own_is_refused" {

@@ -1,5 +1,4 @@
 # Offline checks of va-observability (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6). Mock provider: no AWS call, no state.
-# The comparisons with envs/prod2/observability read its files; they go when its home part is removed (G4).
 
 mock_provider "aws" {
   mock_data "aws_sns_topic" {
@@ -115,9 +114,8 @@ run "log_groups" {
     error_message = "the control plane's log groups, no box group: ${jsonencode(output.log_groups)}"
   }
   assert {
-    condition = jsonencode(var.ecs_log_streams) == jsonencode(flatten(regexall("\"([a-z-]+)\"",
-    regex("(?s)variable \"ecs_log_streams\".*?default = \\[(.*?)\\]", file("${path.module}/../observability/variables.tf"))[0])))
-    error_message = "the names differ from the observability stack's"
+    condition     = var.log_retention_days == 30
+    error_message = "the control plane's logs are kept 30 days"
   }
   assert {
     condition     = jsonencode(output.streaming_event_metrics) == jsonencode(["IngestNoFreshReport"]) && module.stream_events.filters["IngestNoFreshReport"].log_group == "/gkoi/prod2/ecs/engine-api"
@@ -125,28 +123,64 @@ run "log_groups" {
   }
 }
 
-run "same_alarms_as_observability_and_no_dashboard" {
+run "alarm_settings_and_no_dashboard" {
   command = plan
 
   assert {
     condition     = length(regexall("aws_cloudwatch_dashboard", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 0 && length(fileset(path.module, "*.tf")) == 5
     error_message = "dashboard names are account-wide: none here"
   }
-  # Every setting of every alarm, in file order.
+  # When each alarm rings: metric, statistic, period × periods, threshold, what missing data means. One line per alarm
+  # resource; an alarm that is added gets a line here.
+  assert {
+    condition = jsonencode({ for n, alarms in {
+      alb_5xx                = [aws_cloudwatch_metric_alarm.alb_5xx]
+      efs_io_limit           = [aws_cloudwatch_metric_alarm.efs_io_limit]
+      pg_connections         = values(aws_cloudwatch_metric_alarm.pg_connections)
+      pg_cpu                 = values(aws_cloudwatch_metric_alarm.pg_cpu)
+      pg_memory              = values(aws_cloudwatch_metric_alarm.pg_memory)
+      pg_storage             = values(aws_cloudwatch_metric_alarm.pg_storage)
+      site_no_healthy_target = values(aws_cloudwatch_metric_alarm.site_no_healthy_target)
+      site_target_5xx        = values(aws_cloudwatch_metric_alarm.site_target_5xx)
+      site_worker_running    = [aws_cloudwatch_metric_alarm.site_worker_running]
+      tg_unhealthy           = values(aws_cloudwatch_metric_alarm.tg_unhealthy)
+      valkey_member_cpu      = values(aws_cloudwatch_metric_alarm.valkey_member_cpu)
+      valkey_member_lag      = values(aws_cloudwatch_metric_alarm.valkey_member_lag)
+      valkey_member_memory   = values(aws_cloudwatch_metric_alarm.valkey_member_memory)
+      } : n => distinct([for a in alarms :
+        "${a.namespace} ${a.metric_name} ${a.statistic} ${a.period}s×${a.evaluation_periods} ${a.comparison_operator} ${a.threshold}, missing: ${a.treat_missing_data}"
+      ]) }) == jsonencode({
+      alb_5xx                = ["AWS/ApplicationELB HTTPCode_ELB_5XX_Count Sum 300s×1 GreaterThanThreshold 20, missing: notBreaching"]
+      efs_io_limit           = ["AWS/EFS PercentIOLimit Maximum 300s×3 GreaterThanThreshold 90, missing: notBreaching"]
+      pg_connections         = ["AWS/RDS DatabaseConnections Maximum 300s×2 GreaterThanThreshold 160, missing: missing"]
+      pg_cpu                 = ["AWS/RDS CPUUtilization Average 300s×3 GreaterThanThreshold 80, missing: missing"]
+      pg_memory              = ["AWS/RDS FreeableMemory Minimum 300s×3 LessThanThreshold 134217728, missing: missing"]
+      pg_storage             = ["AWS/RDS FreeStorageSpace Minimum 300s×1 LessThanThreshold 2147483648, missing: missing"]
+      site_no_healthy_target = ["AWS/ApplicationELB HealthyHostCount Minimum 60s×3 LessThanThreshold 1, missing: breaching"]
+      site_target_5xx        = ["AWS/ApplicationELB HTTPCode_Target_5XX_Count Sum 300s×1 GreaterThanThreshold 20, missing: notBreaching"]
+      site_worker_running    = ["ECS/ContainerInsights RunningTaskCount Minimum 60s×5 LessThanThreshold 1, missing: notBreaching"]
+      tg_unhealthy           = ["AWS/ApplicationELB UnHealthyHostCount Maximum 60s×5 GreaterThanThreshold 0, missing: notBreaching"]
+      valkey_member_cpu      = ["AWS/ElastiCache EngineCPUUtilization Average 300s×3 GreaterThanThreshold 80, missing: missing"]
+      valkey_member_lag      = ["AWS/ElastiCache ReplicationLag Maximum 300s×2 GreaterThanThreshold 5, missing: notBreaching"]
+      valkey_member_memory   = ["AWS/ElastiCache DatabaseMemoryUsagePercentage Maximum 300s×2 GreaterThanThreshold 75, missing: missing"]
+    }) && length(regexall("(?m)^resource \"aws_cloudwatch_metric_alarm\"", file("${path.module}/main.tf"))) == 13
+    error_message = "an alarm's metric, period, threshold or missing-data rule, or an alarm without a line here"
+  }
+  # What each alarm watches: its own database, Valkey node, target group or service.
   assert {
     condition = (
-      length(regexall("(?m)^resource \"aws_cloudwatch_metric_alarm\"", file("${path.module}/main.tf"))) == 13 &&
-      jsonencode(regexall("(?m)^(?:resource \"aws_cloudwatch_metric_alarm\"|  (?:for_each|alarm_name|namespace|metric_name|dimensions|statistic|period|evaluation_periods|threshold|comparison_operator|treat_missing_data|alarm_actions|ok_actions) ).*$", split("module \"stream_events\"", file("${path.module}/main.tf"))[0])) ==
-      jsonencode(regexall("(?m)^(?:resource \"aws_cloudwatch_metric_alarm\"|  (?:for_each|alarm_name|namespace|metric_name|dimensions|statistic|period|evaluation_periods|threshold|comparison_operator|treat_missing_data|alarm_actions|ok_actions) ).*$", file("${path.module}/../observability/main.tf")))
+      alltrue(flatten([for set in [aws_cloudwatch_metric_alarm.pg_cpu, aws_cloudwatch_metric_alarm.pg_storage, aws_cloudwatch_metric_alarm.pg_memory, aws_cloudwatch_metric_alarm.pg_connections] :
+        [for p, a in set : a.dimensions == tomap({ DBInstanceIdentifier = "gkoi-prod2-pg-${p}" }) && startswith(a.alarm_name, "gkoi-prod2-pg-${p}-")]
+      ])) &&
+      alltrue(flatten([for set in [aws_cloudwatch_metric_alarm.valkey_member_memory, aws_cloudwatch_metric_alarm.valkey_member_cpu, aws_cloudwatch_metric_alarm.valkey_member_lag] :
+        [for m, a in set : a.dimensions == tomap({ CacheClusterId = m }) && startswith(a.alarm_name, "${m}-")]
+      ])) &&
+      alltrue(flatten([for set in [aws_cloudwatch_metric_alarm.site_no_healthy_target, aws_cloudwatch_metric_alarm.site_target_5xx] :
+        [for k, tg in { cms = "targetgroup/cms/1", cms-api = "targetgroup/cms-api/2" } : set[k].dimensions == tomap({ LoadBalancer = "app/gkoi-prod2/1", TargetGroup = tg })]
+      ])) &&
+      aws_cloudwatch_metric_alarm.site_worker_running.dimensions == tomap({ ClusterName = "gkoi-prod2", ServiceName = "cms-worker" })
     )
-    error_message = "an alarm differs from the observability stack's"
-  }
-  assert {
-    condition = alltrue([for v in ["log_retention_days", "rds_cpu_high_pct", "rds_free_storage_low_bytes", "rds_freeable_memory_low_bytes", "rds_connections_high", "valkey_memory_high_pct", "alb_5xx_per_5min", "valkey_replication_lag_high_s", "site_role_target_groups", "ecs_cluster_name"] :
-      regex("(?s)variable \"${v}\" \\{.*?default\\s*=\\s*([^\\n]+)", file("${path.module}/variables.tf"))[0] ==
-      regex("(?s)variable \"${v}\" \\{.*?default\\s*=\\s*([^\\n]+)", file("${path.module}/../observability/variables.tf"))[0]
-    ])
-    error_message = "a threshold differs from the observability stack's"
+    error_message = "an alarm watches another object than its own"
   }
 }
 
