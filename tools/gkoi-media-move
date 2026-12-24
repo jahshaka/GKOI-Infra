@@ -22,32 +22,23 @@
 # them). A stream-key stream waiting in standby is NOT in it (it joins at go-live): for those, and for the split, ask the
 # engine database for its live / standby rows as well.
 #
-# roll with home = use1 is REFUSED, for every region and before anything is changed, unless all hold (unreadable = refuse):
-#   check 1   the markers db.cms, db.engine, db.fm, db.stats, efs.cms and efs.stats are final: no way back after a roll
+# roll with home = use1 is REFUSED, for every region and before anything is changed, unless both hold (unreadable = refuse):
 #   check 2   the OLD engine-api (us-west-2) wants 0 tasks and has none left, not even a stopping one: roll.sh looks for
 #             streams once and then goes on, and the old engine could still place one on the box. The old service or its
 #             cluster DELETED passes (2026-12-24: so the old side can be removed); an answer that cannot be read refuses
-#   check 3   the NEW engine-api (us-east-1): the marker started.engine is set, it wants at least one task and all run, and
-#             every target group it registers in has a healthy target; the public group (gkoi-p2-engine-api-<port>) and the
-#             boxes' own door (gkoi-prod2-engine-api-int) must be among them. status says "new engine: healthy yes|no"
-#             (at use1 only; it does not change status' exit code: before S8 the answer is no)
+#   check 3   the NEW engine-api (us-east-1): it wants at least one task and all run, and every target group it registers in
+#             has a healthy target; the public group (gkoi-p2-engine-api-<port>) and the boxes' own door
+#             (gkoi-prod2-engine-api-int) must be among them. status says "new engine: healthy yes|no" (at use1 only; it
+#             does not change status' exit code)
+# (Check 1 read the move's markers; it went with them after the move.)
 # The home is read from control-home.json; the variable GKOI_HOME_REGION does not count here. At home = usw2: no checks.
 #
 # Exit: 0 = every box asked for did it (status: every box answered AND is idle);
-#       1 = at least one region failed, named in the last lines; status: a box is not idle; roll: refused, or the marker
-#           could not be written; 2 = usage.
+#       1 = at least one region failed, named in the last lines; status: a box is not idle; roll: refused; 2 = usage.
 #
-# THE MARKER `boxes` in SSM /gkoi/prod2/move/state (us-east-1; one JSON object, shared with the other gkoi-move-* tools):
-# how many of the five regions have their box (every box, should a region hold two) on the NEW engine and clean. Only a
-# roll with home = use1 (control-home.json) writes it: a roll before the switch (P8) leaves it alone. Before the first box
-# is touched it becomes at least 1 (the start of the roll IS the point of no return; and an unwritable marker stops the
-# roll while that is still harmless). After the roll all five regions are counted, so `roll --only euc1` after a 4 gives 5:
-# a box counts when its own `check` is clean, it is not draining, and its last roll (last-roll.json) put it on a us-east-1
-# address. It never goes back to 0 from here.
 # Needs, in the five regions: autoscaling:DescribeAutoScalingGroups, ssm:SendCommand (AWS-RunShellScript, the boxes),
-# ssm:GetCommandInvocation; in us-east-1 ssm:GetParameter + ssm:PutParameter on the marker; in us-west-2
-# ecs:DescribeServices, ListTasks, DescribeTasks (check 2); in us-east-1 ecs:DescribeServices and
-# elasticloadbalancing:DescribeTargetHealth (check 3, status). No secret is read or printed.
+# ssm:GetCommandInvocation; in us-west-2 ecs:DescribeServices, ListTasks, DescribeTasks (check 2); in us-east-1
+# ecs:DescribeServices and elasticloadbalancing:DescribeTargetHealth (check 3, status). No secret is read or printed.
 set -euo pipefail
 GKOI_TOOL=gkoi-media-move
 POLL="${GKOI_POLL_SECONDS:-3}"
@@ -86,7 +77,6 @@ agent_command() { # METHOD → prints two lines: the agent's drain report, the e
   # shellcheck disable=SC2016  # $STATE is media-lib.sh's, on the box
   printf 'bash -c '\''export HOME=/root; cd / && . /opt/gkoi-media/media-lib.sh && agent_call %s /drain && echo && { jq -r .portal_internal_url "$STATE/last-roll.json" 2>/dev/null || echo unknown; }'\' "$1"
 }
-CHECK_COMMAND='/opt/gkoi-media/media-bootstrap.sh check >&2'
 ROLL_COMMAND='/opt/gkoi-media/media-bootstrap.sh apply --only config && /opt/gkoi-media/roll.sh --dns-drain-wait 0'
 
 GKOI_WORK="$(mktemp -d "${TMPDIR:-/tmp}/gkoi-media-move.XXXXXX")"
@@ -189,41 +179,8 @@ region_job() {
   esac
 }
 
-# ---- the marker (the parent process only) ------------------------------------------------------------------------------
-STATE_REGION=us-east-1 STATE_PARAM=/gkoi/prod2/move/state
-LOCK="${GKOI_MOVE_LOCK:-$HOME/.cache/gkoi/move-state.lock}" # the same lock as gkoi-move-db
-marker_read() { # → the JSON object
-  local v
-  v="$(awsc ssm get-parameter --region "$STATE_REGION" --name "$STATE_PARAM" --query Parameter.Value --output text 2>"$GKOI_WORK/marker.err")" || return 1
-  jq -ce 'objects' <<<"$v" 2>"$GKOI_WORK/marker.err"
-}
-mark_boxes() { # COUNT | --at-least-1 : change the key `boxes` and nothing else; the last line it prints is the new value
-  local now new
-  mkdir -p "$(dirname "$LOCK")"
-  exec 9>"$LOCK"
-  flock -w "${GKOI_MOVE_LOCK_WAIT:-60}" 9 || { say "the marker lock $LOCK is held: boxes was NOT set" >&2; exec 9>&-; return 1; }
-  if ! now="$(marker_read)"; then say "cannot read SSM $STATE_PARAM in $STATE_REGION as a JSON object: boxes was NOT set. $(cat "$GKOI_WORK/marker.err")" >&2; exec 9>&-; return 1; fi
-  jq -n --argjson s "$now" --arg n "$STATE_PARAM" --arg c "$1" '
-    ($s | .boxes = (if $c == "--at-least-1" then ([1, (.boxes // 0 | tonumber)] | max) else ($c | tonumber) end)) as $new
-    | {Name: $n, Type: "String", Overwrite: true, Value: ($new | tojson)}' >"$GKOI_WORK/put.json" \
-    || { say "the marker boxes holds no number: it was NOT set" >&2; exec 9>&-; return 1; }
-  if ! awsc ssm put-parameter --region "$STATE_REGION" --cli-input-json file://put.json >/dev/null 2>"$GKOI_WORK/marker.err"; then
-    say "cannot write SSM $STATE_PARAM: boxes was NOT set. $(cat "$GKOI_WORK/marker.err")" >&2; exec 9>&-; return 1
-  fi
-  exec 9>&-
-  new="$(jq -r '.Value | fromjson | .boxes' "$GKOI_WORK/put.json")"
-  say "marker boxes = $new"
-}
-
-# ---- may the boxes move to the new engine now? (home = use1) -------------------------------------------------------------
+# ---- may the boxes be rolled now? (home = use1) --------------------------------------------------------------------------
 home_now() { jq -er .home "$GKOI_INFRA/envs/prod2/control-home.json" 2>/dev/null; } # from the file only: a variable left in a shell must not switch the checks off
-copies_are_final() { # all six: after the roll nothing goes back, so nothing may still be missing on the new side
-  local v
-  MARKERS="$(marker_read)" && [ -n "$MARKERS" ] || { say "cannot read the markers (SSM $STATE_PARAM, $STATE_REGION): $(cat "$GKOI_WORK/marker.err")" >&2; return 1; }
-  v="$(jq -r '. as $m | ["db.cms", "db.engine", "db.fm", "db.stats", "efs.cms", "efs.stats"]
-    | map(select($m[.] != "final") | "\(.) = \($m[.] // "not set")") | join(", ")' <<<"$MARKERS")" || { say "cannot understand the markers" >&2; return 1; }
-  [ -z "$v" ] || { say "markers that are not 'final': $v" >&2; return 1; }
-}
 OLD_REGION=us-west-2 OLD_CLUSTER=gkoi-prod2 OLD_SERVICE=engine-api
 old_ecs() { awsc ecs "$1" --region "$OLD_REGION" --cluster "$OLD_CLUSTER" "${@:2}" --output json 2>"$GKOI_WORK/ecs.err"; }
 # shellcheck disable=SC2015  # "a && b || refuse": either failing must refuse
@@ -284,23 +241,15 @@ new_engine_healthy() { # 0 = healthy; else 1, and why on stdout. An answer that 
   [[ "$names" =~ \ gkoi-p2-engine-api-[0-9]+\  ]] || { echo "$NEW_SERVICE in $NEW_REGION is not in the public load balancer's target group gkoi-p2-engine-api-<port>"; return 1; }
   [[ "$names" == *" gkoi-prod2-engine-api-int "* ]] || { echo "$NEW_SERVICE in $NEW_REGION is not in the internal load balancer's target group gkoi-prod2-engine-api-int, the boxes' door"; return 1; }
 }
-new_engine_ready() { # needs MARKERS (check 1)
-  local v
-  v="$(jq -r '."started.engine" // "" | tostring' <<<"$MARKERS")" || v=""
-  [ -n "$v" ] || { say "the marker started.engine is not set: no healthy 'gkoi-home-services start --home use1 engine-api' yet" >&2; return 1; }
-  v="$(new_engine_healthy)" || { say "the new engine is not healthy: $v" >&2; return 1; }
-}
 
-MARK=0 ROLL_ENGINE=""
+ROLL_ENGINE=""
 if [ "$CMD" = roll ]; then
   case "$(home_now)" in
     use1)
-      MARK=1 ROLL_ENGINE=us-east-1
-      copies_are_final || die "roll REFUSED by check 1 (the final copies of the four databases and both disks). Nothing was rolled."
+      ROLL_ENGINE=us-east-1
       old_engine_gone || die "roll REFUSED by check 2 (no old engine-api task). Nothing was rolled."
-      new_engine_ready || die "roll REFUSED by check 3 (the new engine-api started and healthy). Nothing was rolled."
-      mark_boxes --at-least-1 || die "nothing was rolled: the marker must be writable first" ;;
-    usw2) ROLL_ENGINE=us-west-2; say "home = usw2: a roll on the old side; the marker boxes is left alone" ;;
+      m="$(new_engine_healthy)" || die "roll REFUSED by check 3: the new engine is not healthy: $m. Nothing was rolled." ;;
+    usw2) ROLL_ENGINE=us-west-2; say "home = usw2: a roll on the old side" ;;
     *) die "roll REFUSED: no usable \"home\" (usw2 | use1) in envs/prod2/control-home.json. Nothing was rolled." ;;
   esac
 fi
@@ -320,39 +269,15 @@ done
 for k in "${KEYS[@]}"; do if [ -f "$GKOI_WORK/$k.reports" ]; then cat "$GKOI_WORK/$k.reports"; fi; done >"$GKOI_WORK/all.reports"
 say "$CMD: $((${#KEYS[@]} - ${#failed[@]})) of ${#KEYS[@]} regions ok; $(jq -rs '"\(length) boxes answered: \(map(select(.draining)) | length) draining, \(map(select(.idle)) | length) idle; NOT idle: \(map(select(.idle | not) | .box) | if length == 0 then "none" else join(", ") end)"' "$GKOI_WORK/all.reports")"
 
-# status shows the marker; an unreadable one is "unknown", never 0 (va-move may not be applied yet), and is no box's fault.
-if [ "$CMD" = status ]; then
-  if [ "$(home_now)" = use1 ]; then
-    if m="$(new_engine_healthy)"; then say "new engine: healthy yes"; else say "new engine: healthy no ($m)"; fi
-  fi
-  if m="$(marker_read)"; then say "marker boxes = $(jq -r '.boxes // "0 (not set)"' <<<"$m")"
-  else say "marker boxes = unknown: cannot read SSM $STATE_PARAM in $STATE_REGION: $(cat "$GKOI_WORK/marker.err")"; fi
+if [ "$CMD" = status ] && [ "$(home_now)" = use1 ]; then
+  if m="$(new_engine_healthy)"; then say "new engine: healthy yes"; else say "new engine: healthy no ($m)"; fi
 fi
 
-marked=1
-if [ $MARK = 1 ]; then
-  # Rolled clean in this run = counted from its own answer. Every other region is asked now (read-only).
-  clean=0
-  for k in usw2 euc1 use1 apne1 apse1; do
-    if [[ " ${KEYS[*]} " != *" $k "* ]] || [[ " ${failed[*]} " == *" $k "* ]]; then
-      if ! (KEY="$k"; REGION="$(region_of "$k")"; find_boxes && agent check "$CHECK_COMMAND && $(agent_command GET)" false us-east-1) >"$GKOI_WORK/$k.count" 2>&1; then
-        say "$k is not counted in the marker:"; sed 's/^/  /' "$GKOI_WORK/$k.count"; continue
-      fi
-    fi
-    clean=$((clean + 1))
-  done
-  # A roll was sent: never back to 0, which would tell the other tools that no box can be on the new side.
-  if [ $clean = 0 ]; then say "no box is clean on the new engine; the marker stays at 1 or more: past the point of no return"; clean=--at-least-1; fi
-  mark_boxes "$clean" || marked=0
-fi
-
-if [ $marked = 0 ]; then say "the rolls are done, the MARKER is not: run '$GKOI_TOOL roll --only <one idle region>' to count again" >&2; fi
-if [ ${#failed[@]} -gt 0 ]; then # (a failed marker alone exits 1 below)
+if [ ${#failed[@]} -gt 0 ]; then
   say "FAILED in: ${failed[*]} (above). The other regions are done; again for these only: $GKOI_TOOL $CMD --only $(IFS=,; echo "${failed[*]}")" >&2
   [ "$CMD" != status ] || say "all idle: no (not every box answered)"
   exit 1
 fi
-[ $marked = 1 ] || exit 1
 
 case "$CMD" in
   drain) say "app and browser go-lives are NOT closed by this: only engine-api at 0 tasks closes them" ;;

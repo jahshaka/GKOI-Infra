@@ -13,7 +13,7 @@
 #            tcp 443       media origin (CloudFront → /r/<slug>/…)      SG `-origin`: CloudFront's prefix list
 #   private  tcp (i+1)8888  LL-HLS, (i+1)8889 WHIP/WHEP signalling, (i+1)9997 control API — for the engine api/worker
 #            (the api proxies watch/WHIP/WHEP and reads readiness at the pool's apiHost; DOCKER-USER on the old box
-#            allowed only the control box — here the SG does it: the home ECS tasks only)
+#            allowed only the control box — here the SG does it: the home VPC only)
 #   NOT open: plain RTMP (i+1)1935 (published by compose as on the old box, which closed it in its firewall too),
 #             22 (SSM only), 80.
 
@@ -125,29 +125,9 @@ resource "aws_vpc_security_group_ingress_rule" "srt" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-# The engine api / worker → the pools' HLS, WHIP/WHEP signalling and control API (RELAY registration's apiHost).
-resource "aws_vpc_security_group_ingress_rule" "engine_sg" {
-  for_each                     = var.is_home ? toset([for p in local.private_tcp : tostring(p)]) : toset([])
-  security_group_id            = aws_security_group.box.id
-  description                  = "Engine ECS tasks to pool port ${each.value}"
-  ip_protocol                  = "tcp"
-  from_port                    = tonumber(each.value)
-  to_port                      = tonumber(each.value)
-  referenced_security_group_id = var.ecs_tasks_security_group_id
-}
-
-resource "aws_vpc_security_group_ingress_rule" "engine_cidr" {
-  for_each          = var.is_home ? toset([]) : toset([for p in local.private_tcp : tostring(p)])
-  security_group_id = aws_security_group.box.id
-  description       = "Engine (home VPC, peered) to pool port ${each.value}"
-  ip_protocol       = "tcp"
-  from_port         = tonumber(each.value)
-  to_port           = tonumber(each.value)
-  cidr_ipv4         = var.home_cidr
-}
-
-# More home VPCs (var.extra_home_cidrs), the usw2 box too: rules of their own beside the two above, whose addresses stay
-# as they are, so adding or removing a home replaces nothing.
+# The engine api / worker → the pools' HLS, WHIP/WHEP signalling and control API (RELAY registration's apiHost): from each
+# home VPC of var.extra_home_cidrs, over peering, on every box. One rule per home and port, so adding or removing a home
+# replaces nothing.
 resource "aws_vpc_security_group_ingress_rule" "engine_extra_cidr" {
   for_each          = { for p in setproduct(var.extra_home_cidrs, local.private_tcp) : "${p[0]}#${p[1]}" => { cidr = p[0], port = tonumber(p[1]) } }
   security_group_id = aws_security_group.box.id

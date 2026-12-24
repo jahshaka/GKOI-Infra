@@ -7,7 +7,7 @@ locals {
   }
 }
 
-# Home (us-west-2): the usw2 box, the engine's internal ALB, the secrets, the bundle objects, the Valkey rule.
+# us-west-2: the usw2 box and the bundle objects. (The secrets are read through aws.use1.)
 provider "aws" {
   region              = "us-west-2"
   allowed_account_ids = [var.account_id]

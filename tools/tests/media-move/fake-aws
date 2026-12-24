@@ -8,8 +8,8 @@
 #   $FAKE/<region>.roll        a roll's exit code (default 0); 0 clears the box's drain
 #   $FAKE/<region>.keepdrain   the roll leaves the drain set
 #   $FAKE/next-roll.json       what a good roll writes as the box's last-roll.json ($FAKE/state/<region>/)
-#   $FAKE/marker               the SSM parameter /gkoi/prod2/move/state (none = not found; marker.readonly = no writes)
 #   $FAKE/<region>.calls      every call, one line; $FAKE/sent the parameters of every send, one line each
+# There are no SSM parameters here (the move's marker is gone): get-parameter / put-parameter are unexpected calls.
 set -u
 [ "${1:-} ${2:-}" != " " ] || exit 2
 args=("$@")
@@ -82,17 +82,5 @@ case "$1 $2" in
       describe-tasks) jq '.lost as $l | {tasks: [.tasks | to_entries[] | select(.key | IN($l[]?) | not) | {taskArn: .key, lastStatus: .value}]}' "$FAKE/ecs.json" ;;
       *) exit 252 ;;
     esac ;;
-  "ssm get-parameter")
-    [ "$region $(opt --name)" = "us-east-1 /gkoi/prod2/move/state" ] || exit 252
-    if [ ! -f "$FAKE/marker" ]; then echo "An error occurred (ParameterNotFound)" >&2; exit 254; fi
-    cat "$FAKE/marker" ;;
-  "ssm put-parameter")
-    in="$(opt --cli-input-json)"; in="${in#file://}"
-    [ "$region" = us-east-1 ] && jq -e '.Name == "/gkoi/prod2/move/state" and .Type == "String" and .Overwrite == true' "$in" >/dev/null || exit 252
-    if [ -f "$FAKE/marker.readonly" ]; then echo "An error occurred (AccessDeniedException)" >&2; exit 254; fi
-    # the writer must hold the shared lock, and nothing may have been rolled before the first write
-    if flock -n "$GKOI_MOVE_LOCK" true; then echo "fake-aws: put-parameter without the lock" >&2; exit 252; fi
-    jq -r .Value "$in" >"$FAKE/marker"
-    printf '%s after %s rolls\n' "$(jq -c .boxes "$FAKE/marker")" "$(grep -c roll.sh "$FAKE/sent")" >>"$FAKE/marks" ;;
   *) echo "fake-aws: unexpected call: $*" >&2; exit 252 ;;
 esac

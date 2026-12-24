@@ -16,19 +16,8 @@ data "terraform_remote_state" "network" {
   }
 }
 
-data "terraform_remote_state" "edge" {
-  backend = "s3"
-  config = {
-    bucket = var.state_bucket
-    key    = "prod2/edge-alb/terraform.tfstate"
-    region = "us-west-2"
-  }
-}
-
-# The new home's load balancers. Read only once the control plane lives there: a missing state file is an error, and a
-# plan at home = usw2 must need nothing of the new side's state.
+# The home's load balancers (us-east-1).
 data "terraform_remote_state" "va_edge" {
-  count   = local.at_use1 ? 1 : 0
   backend = "s3"
   config = {
     bucket = var.state_bucket
@@ -59,15 +48,10 @@ locals {
   net  = data.terraform_remote_state.network.outputs
   data = data.terraform_remote_state.data.outputs
   obs  = data.terraform_remote_state.observability.outputs
-  # edge-alb's internal ALB (the media boxes' path to the engine api's /internal/**); null until edge-alb has it
-  engine_internal = try(data.terraform_remote_state.edge.outputs.engine_internal, null)
-  home_key        = module.regions.home_key
 
-  # THE SWITCH (SPEC-PROD-MOVE-TO-VIRGINIA-V3 A3, B8): where the CONTROL PLANE lives. use1 changes exactly three keys of
-  # every box's config: portal_internal_url, secrets_region, secrets. A box takes them at its next roll, not at the apply.
-  # home_key above stays usw2: that is where ECR and the bundles live, and which box sits in the old home VPC.
+  # Where the CONTROL PLANE lives (envs/prod2/control-home.json). This stack knows only use1: the preflight refuses any
+  # other value (the old side's load balancer and secrets are gone from here).
   control_home = var.control_home != null ? var.control_home : jsondecode(file("${path.module}/../control-home.json")).home
-  at_use1      = local.control_home == "use1"
 
   # Enabled = asked for here AND the region is enabled in the catalogue (its VPC exists).
   enabled = { for k, v in var.media_regions : k => v if v.enabled && contains(keys(module.regions.enabled), k) }
@@ -105,7 +89,7 @@ locals {
   origin_ingress    = { for k, v in local.enabled : k => distinct(concat(v.origin_ingress_cidrs, local.rehearsal_origin)) }
 
   # ---- the engine's private api address -------------------------------------------------------------------------
-  engine_internal_url = local.at_use1 ? try(data.terraform_remote_state.va_edge[0].outputs.engine_internal.url, "") : try(local.engine_internal.url, "")
+  engine_internal_url = try(data.terraform_remote_state.va_edge.outputs.engine_internal.url, "")
   portal_internal_url = var.engine_internal_url_override != "" ? var.engine_internal_url_override : local.engine_internal_url
 
   # ---- the media origin's nginx: our ECR mirror (gkoi/ci-nginx, replicated) by the digest each region's replica has
@@ -189,10 +173,10 @@ locals {
         # which would defer the module's data sources and re-version the launch template on every apply
         uploaded = length([for o in aws_s3_object.bundle : o.key])
       }
-      secrets_region = local.at_use1 ? "us-east-1" : "us-west-2"
+      secrets_region = "us-east-1"
       secrets = merge(
-        { for n, s in var.engine_secrets : n => local.at_use1 ? data.aws_secretsmanager_secret.engine_use1[n].arn : data.aws_secretsmanager_secret.engine[n].arn },
-        { MEDIA_ORIGIN_VERIFY_SECRET = local.at_use1 ? data.aws_secretsmanager_secret.origin_verify_use1[k].arn : data.aws_secretsmanager_secret.origin_verify[k].arn },
+        { for n, s in var.engine_secrets : n => data.aws_secretsmanager_secret.engine_use1[n].arn },
+        { MEDIA_ORIGIN_VERIFY_SECRET = data.aws_secretsmanager_secret.origin_verify_use1[k].arn },
       )
       origin_verify_json_key      = var.origin_verify_secret_json_key
       agent_env                   = local.agent_env
@@ -234,11 +218,9 @@ locals {
   # lineage still renews on the box) and the automatic name (a SAN of the stream lineage). At the defaults = cert_hosts.
   acme_names = { for k, v in local.enabled : k => distinct(concat(local.config[k].cert_hosts, [v.live_stream_host], local.ingest_auto_on ? [var.ingest_auto_host] : [], local.slot_hosts[k])) }
 
-  # The role reads BOTH regions' set at either home: a box rolled forward or back always finds the set its config names.
+  # The role reads exactly the set its box's config names.
   secret_arns = {
     for k, v in local.enabled : k => concat(
-      [for n, s in var.engine_secrets : data.aws_secretsmanager_secret.engine[n].arn],
-      [data.aws_secretsmanager_secret.origin_verify[k].arn],
       [for n, s in var.engine_secrets : data.aws_secretsmanager_secret.engine_use1[n].arn],
       [data.aws_secretsmanager_secret.origin_verify_use1[k].arn],
     )
@@ -266,11 +248,11 @@ resource "terraform_data" "preflight" {
     }
     precondition {
       condition     = local.portal_internal_url != ""
-      error_message = "No PORTAL_INTERNAL_URL: apply ${local.at_use1 ? "va-edge-alb" : "edge-alb"} (its engine_internal output — the internal ALB) first."
+      error_message = "No PORTAL_INTERNAL_URL: apply va-edge-alb (its engine_internal output — the internal ALB) first."
     }
     precondition {
-      condition     = contains(["usw2", "use1"], local.control_home)
-      error_message = "envs/prod2/control-home.json: home must be usw2 or use1 (got \"${local.control_home}\")."
+      condition     = local.control_home == "use1"
+      error_message = "envs/prod2/control-home.json: home must be use1, the only home this stack knows (got \"${local.control_home}\")."
     }
     precondition {
       condition     = var.engine_internal_url_override == ""
@@ -339,19 +321,9 @@ data "aws_ecr_image" "origin_apse1" {
   image_tag       = var.media_origin_image_tag
 }
 
-# --- the secrets (EXISTING, us-west-2 — read by ARN; values never enter this state) -----------------------------
+# --- the secrets (EXISTING, us-east-1, made by va-secrets — read by ARN; values never enter this state; a missing one
+# stops the plan here) --------------------------------------------------------------------------------------------
 
-data "aws_secretsmanager_secret" "engine" {
-  for_each = var.engine_secrets
-  name     = each.value
-}
-
-data "aws_secretsmanager_secret" "origin_verify" {
-  for_each = local.enabled
-  name     = each.value.origin_verify_secret
-}
-
-# The same names in us-east-1 (va-secrets made them; a missing one stops the plan here).
 data "aws_secretsmanager_secret" "engine_use1" {
   for_each = var.engine_secrets
   provider = aws.use1
@@ -384,12 +356,9 @@ module "box_usw2" {
   key                         = "usw2"
   region                      = module.regions.all.usw2.region
   account_id                  = var.account_id
-  is_home                     = local.home_key == "usw2"
   vpc_id                      = local.net.regions.usw2.vpc_id
   public_subnet_ids           = local.net.regions.usw2.public_subnet_ids
-  home_cidr                   = local.net.home_cidr
   extra_home_cidrs            = var.extra_home_cidrs
-  ecs_tasks_security_group_id = local.net.ecs_tasks_security_group_id
   instance_type               = coalesce(local.enabled.usw2.instance_type, var.default_instance_type)
   root_volume_gib             = local.enabled.usw2.root_volume_gib
   ami_ssm_parameter           = var.ami_ssm_parameter
@@ -432,10 +401,8 @@ module "box_euc1" {
   key                         = "euc1"
   region                      = module.regions.all.euc1.region
   account_id                  = var.account_id
-  is_home                     = false
   vpc_id                      = local.net.regions.euc1.vpc_id
   public_subnet_ids           = local.net.regions.euc1.public_subnet_ids
-  home_cidr                   = local.net.home_cidr
   extra_home_cidrs            = var.extra_home_cidrs
   instance_type               = coalesce(local.enabled.euc1.instance_type, var.default_instance_type)
   root_volume_gib             = local.enabled.euc1.root_volume_gib
@@ -479,10 +446,8 @@ module "box_use1" {
   key                         = "use1"
   region                      = module.regions.all.use1.region
   account_id                  = var.account_id
-  is_home                     = false
   vpc_id                      = local.net.regions.use1.vpc_id
   public_subnet_ids           = local.net.regions.use1.public_subnet_ids
-  home_cidr                   = local.net.home_cidr
   extra_home_cidrs            = var.extra_home_cidrs
   instance_type               = coalesce(local.enabled.use1.instance_type, var.default_instance_type)
   root_volume_gib             = local.enabled.use1.root_volume_gib
@@ -526,10 +491,8 @@ module "box_apne1" {
   key                         = "apne1"
   region                      = module.regions.all.apne1.region
   account_id                  = var.account_id
-  is_home                     = false
   vpc_id                      = local.net.regions.apne1.vpc_id
   public_subnet_ids           = local.net.regions.apne1.public_subnet_ids
-  home_cidr                   = local.net.home_cidr
   extra_home_cidrs            = var.extra_home_cidrs
   instance_type               = coalesce(local.enabled.apne1.instance_type, var.default_instance_type)
   root_volume_gib             = local.enabled.apne1.root_volume_gib
@@ -575,10 +538,8 @@ module "box_apse1" {
   key                         = "apse1"
   region                      = module.regions.all.apse1.region
   account_id                  = var.account_id
-  is_home                     = false
   vpc_id                      = local.net.regions.apse1.vpc_id
   public_subnet_ids           = local.net.regions.apse1.public_subnet_ids
-  home_cidr                   = local.net.home_cidr
   extra_home_cidrs            = var.extra_home_cidrs
   instance_type               = coalesce(local.enabled.apse1.instance_type, var.default_instance_type)
   root_volume_gib             = local.enabled.apse1.root_volume_gib
@@ -614,21 +575,5 @@ module "box_apse1" {
   probe_port                  = var.media_probe_port
 }
 
-# --- Valkey: the boxes use the ENGINE's own Valkey (gkoi/prod2/engine/REDIS_URL). The data stack's product-store admits
-# them itself (the usw2 box by its SG, the spokes by network's edge_cidrs); this stack holds no rule on any Valkey. The
-# rule on the old shared Valkey (valkey_from_home_box) was removed with that store on 2026-12-18. ------------------
-
-# --- the usw2 box → edge-alb's internal ALB (same VPC: an SG reference; the spokes are admitted by CIDR there) -------
-# Always the OLD load balancer (local.engine_internal), at home = use1 too: the box uses it until its roll, and this rule
-# is its only way in. va-edge-alb needs no rule from here: it admits all five media VPCs by CIDR (a group in another
-# region cannot be referenced).
-
-resource "aws_vpc_security_group_ingress_rule" "engine_internal_from_home_box" {
-  count                        = length(module.box_usw2) > 0 && local.engine_internal != null ? 1 : 0
-  security_group_id            = local.engine_internal.security_group_id
-  description                  = "usw2 media box to engine internal ALB (3000)"
-  ip_protocol                  = "tcp"
-  from_port                    = 3000
-  to_port                      = 3000
-  referenced_security_group_id = module.box_usw2[0].security_group_id
-}
+# --- This stack holds no rule on any load balancer or Valkey: va-edge-alb's internal ALB and va-data's engine Valkey
+# (gkoi/prod2/engine/REDIS_URL) admit all five media VPCs themselves, by CIDR (va-network's edge_cidrs). -----------------

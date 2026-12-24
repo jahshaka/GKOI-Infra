@@ -52,10 +52,8 @@ variables {
   key                         = "euc1"
   region                      = "eu-central-1"
   account_id                  = "127214190346"
-  is_home                     = false
   vpc_id                      = "vpc-euc1"
   public_subnet_ids           = ["subnet-c", "subnet-d"]
-  home_cidr                   = "10.10.0.0/16"
   instance_type               = "m6in.xlarge"
   root_volume_gib             = 100
   ami_ssm_parameter           = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"

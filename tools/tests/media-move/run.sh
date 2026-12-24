@@ -13,9 +13,7 @@ cp "$REPO/tools/gkoi-media-move" "$W/repo/tools/gkoi-media-move"; cp "$REPO/tool
 T="$W/repo/tools/gkoi-media-move" HOMEF="$W/repo/envs/prod2/control-home.json"
 home() { echo "{\"home\":\"$1\",\"idle_boot\":[],\"hold\":[]}" >"$HOMEF"; }
 export GKOI_AWS="$D/fake-aws" GKOI_POLL_SECONDS=0 GKOI_MEDIA_MOVE_WAIT_CALL=60 GKOI_MEDIA_MOVE_WAIT_ROLL=60
-export GKOI_MOVE_LOCK="$W/move-state.lock" GKOI_MOVE_LOCK_WAIT=1
 unset GKOI_HOME_REGION
-OTHERS='{"db.engine":"final","db.cms":"final","db.cms.freshness":"ins=1,upd=2,del=3,sha=0123456789abcdef","db.fm":"final","db.stats":"final","efs.cms":"final","efs.stats":"final","started.engine":"2026-12-24T06:10:00Z"}' # other tools' markers
 PUB=gkoi-p2-engine-api-8443 INT=gkoi-prod2-engine-api-int # the new engine-api's two target groups
 REGIONS="us-west-2 eu-central-1 us-east-1 ap-northeast-1 ap-southeast-1"
 
@@ -32,15 +30,11 @@ fresh() {
   export FAKE="$W/fake.$RANDOM$RANDOM"; mkdir -p "$FAKE/bin" "$FAKE/box"
   # media-lib.sh sets its own PATH; the stub docker goes in front of it
   sed "s|^PATH=\"|PATH=\"$FAKE/bin:|; s|^STATE=.*|STATE=$FAKE/state/\$FAKE_BOX|" "$REPO/envs/prod2/media/box/media-lib.sh" >"$FAKE/box/media-lib.sh"
-  # shellcheck disable=SC2016
-  printf '#!/bin/sh\necho "container: agent"; [ ! -f "$FAKE/$FAKE_BOX.unclean" ] || { echo "container: pool-0 NOT running"; exit 1; }\n' >"$FAKE/box/media-bootstrap.sh"
-  chmod +x "$FAKE/box/media-bootstrap.sh"
   echo '{"portal_internal_url":"http://internal-new-1.us-east-1.elb.amazonaws.com:3000"}' >"$FAKE/next-roll.json"
   for r in $REGIONS; do
     mkdir -p "$FAKE/state/$r"
     echo '{"portal_internal_url":"http://internal-old-1.us-west-2.elb.amazonaws.com:3000"}' >"$FAKE/state/$r/last-roll.json"
   done
-  echo "$OTHERS" >"$FAKE/marker"
   cat >"$FAKE/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 # `docker ps …` → the agent's container (none when <region>.noagent exists); `docker exec C node -e JS METHOD PATH`
@@ -129,58 +123,26 @@ expect "a roll without an answer is a failure that says it may still run" '[ $rc
 fresh; echo 1 >"$FAKE/eu-central-1.roll"; echo 3 >"$FAKE/us-west-2.roll"; run roll
 expect "two failed regions are both named" '[ $rc = 1 ] && has "FAILED in: usw2 euc1"'
 
-# ---- the marker `boxes`
-marker() { jq -r '.boxes // "none"' "$FAKE/marker"; }
-others_kept() { [ "$(jq -cS 'del(.boxes)' "$FAKE/marker")" = "$(jq -cS . <<<"$OTHERS")" ]; }
-fresh; run status
-expect "status prints the marker and writes nothing" '[ $rc = 0 ] && has "marker boxes = 0 (not set)" && [ ! -f "$FAKE/marks" ]'
-rm "$FAKE/marker"; run status
-expect "an unreadable marker is unknown, not 0" '[ $rc = 0 ] && has "marker boxes = unknown" && has ParameterNotFound'
-fresh; run drain; run undrain
-expect "drain and undrain do not touch the marker" '[ ! -f "$FAKE/marks" ]'
-fresh; run roll
-expect "a clean roll of five: boxes = 5, the other keys untouched" '[ $rc = 0 ] && [ "$(marker)" = 5 ] && others_kept && has "marker boxes = 5"'
-expect "the marker is above 0 before the first box is rolled" '[ "$(head -n 1 "$FAKE/marks")" = "1 after 0 rolls" ]'
+# ---- where the boxes are after a roll; the move's marker plays no part in it
+no_marker() { ! grep -Eq "^ssm (get|put)-parameter" "$FAKE"/*.calls && ! grep -qi marker "$W/out"; }
+fresh; run roll --only euc1
+expect "a clean roll of one region asks and changes that region's box only" '[ $rc = 0 ] && has "1 of 1 regions ok" && [ "$(sent_to)" = "eu-central-1 " ] && no_marker'
 run status
-expect "status prints 5 and the new engine" 'has "marker boxes = 5" && has "engine=us-east-1"'
-fresh; echo 1 >"$FAKE/eu-central-1.roll"; run roll
-expect "one region fails: boxes = 4, exit 1, the region named, the other keys untouched" '[ $rc = 1 ] && [ "$(marker)" = 4 ] && has "FAILED in: euc1" && others_kept'
-rm "$FAKE/eu-central-1.roll"; run roll --only euc1
-expect "that region rolled again: boxes = 5" '[ $rc = 0 ] && [ "$(marker)" = 5 ] && [ "$(grep -c "roll.sh" "$FAKE/sent")" = 6 ]'
-touch "$FAKE/us-west-2.unclean"; run roll --only euc1
-expect "a box whose own check is not clean is not counted, and the reason is shown" '[ "$(marker)" = 4 ] && has "usw2 is not counted" && has "pool-0 NOT running"'
-fresh; for r in $REGIONS; do echo 1 >"$FAKE/$r.roll"; done; run roll
-expect "every roll fails: the marker is not 0" '[ $rc = 1 ] && [ "$(marker)" = 1 ] && has "FAILED in: usw2 euc1 use1 apne1 apse1"'
+expect "status prints each box's engine, and no marker" '[ $rc = 0 ] && has "euc1: box-eu-central-1 draining=false idle=true sessions=0 recordings=0 builds=0 engine=us-east-1" && [ "$(grep -c "engine=us-west-2" "$W/out")" = 4 ] && no_marker'
+fresh; echo 1 >"$FAKE/eu-central-1.roll"; run roll; rm "$FAKE/eu-central-1.roll"; run roll --only euc1
+expect "a failed region rolled again alone" '[ $rc = 0 ] && [ "$(grep -c "roll.sh" "$FAKE/sent")" = 6 ]'
 fresh; cp "$FAKE/state/us-west-2/last-roll.json" "$FAKE/next-roll.json"; run roll
-expect "boxes rolled onto the OLD engine are a failure, not 5" '[ $rc = 1 ] && [ "$(marker)" = 1 ] && has "onto the engine in"'
-fresh; touch "$FAKE/marker.readonly"; run roll
-expect "a marker that cannot be written: nothing is rolled" '[ $rc = 1 ] && ! grep -q "roll.sh" "$FAKE/sent" && has "boxes was NOT set"'
-fresh; flock "$GKOI_MOVE_LOCK" sleep 4 & sleep 0.3; run roll; wait
-expect "the lock held by another tool: nothing is rolled" '[ $rc = 1 ] && ! grep -q "roll.sh" "$FAKE/sent" && has "lock" && [ "$(marker)" = none ]'
-fresh; cp "$FAKE/state/us-west-2/last-roll.json" "$FAKE/next-roll.json"; home usw2; run roll
-expect "a roll before the switch leaves the marker alone" '[ $rc = 0 ] && [ ! -f "$FAKE/marks" ] && others_kept'
+expect "boxes rolled onto the OLD engine are a failure" '[ $rc = 1 ] && has "onto the engine in" && has "FAILED in: usw2 euc1 use1 apne1 apse1"'
 
 # ---- the stage guards of a roll at home = use1
-refused() { [ $rc = 1 ] && [ ! -s "$FAKE/sent" ] && [ ! -f "$FAKE/marks" ] && has "roll REFUSED$1"; }
-for v in '{}' '{"db.engine":"ready"}' '{"db.engine":"copying","db.cms":"final"}' '"final"' ''; do
-  fresh; echo "$v" >"$FAKE/marker"; run roll
-  expect "check 1 refuses, nothing sent, no marker written: markers = '$v'" 'refused " by check 1"'
-done
-for k in db.cms db.engine db.fm db.stats efs.cms efs.stats; do
-  for v in null '"ready"' '"copying-final"'; do
-    fresh; jq -c --arg k "$k" --argjson v "$v" 'if $v == null then del(.[$k]) | .[$k + ".at"] = "final" else .[$k] = $v end' <<<"$OTHERS" >"$FAKE/marker"; run roll
-    expect "check 1 refuses and names $k alone when it is $v" 'refused " by check 1" && has "not '"'final'"': $k = " && [ "$(grep -o " = " "$W/out" | wc -l)" = 1 ]'
-  done
-done
-fresh; rm "$FAKE/marker"; run roll
-expect "check 1 refuses when the markers cannot be read" 'refused " by check 1" && has ParameterNotFound'
-fresh; echo '{}' >"$FAKE/marker"; GKOI_HOME_REGION=us-west-2 run roll
-expect "a GKOI_HOME_REGION left in the shell does not switch the checks off" 'refused " by check 1"'
+refused() { [ $rc = 1 ] && [ ! -s "$FAKE/sent" ] && has "roll REFUSED$1"; }
+fresh; echo '{"counts":[1,1,0],"tasks":{}}' >"$FAKE/ecs.json"; GKOI_HOME_REGION=us-west-2 run roll
+expect "a GKOI_HOME_REGION left in the shell does not switch the checks off" 'refused " by check 2"'
 for v in '{"counts":[1,1,0],"tasks":{}}' '{"counts":[0,1,0],"tasks":{}}' '{"counts":[0,0,1],"tasks":{}}' '{"counts":[1,0,0],"tasks":{}}' \
   '{"counts":[0,0,0],"tasks":{"arn:x/a":"STOPPED","arn:x/b":"RUNNING"}}' '{"counts":[0,0,0],"tasks":{"arn:x/b":"PENDING"}}' \
   '{"counts":[0,0,0],"tasks":{"arn:x/b":"STOPPED"},"lost":["arn:x/b"]}' '{"tasks":{}}'; do
   fresh; echo "$v" >"$FAKE/ecs.json"; run roll --only euc1
-  expect "check 2 refuses, nothing sent, no marker written: old engine-api = $v" 'refused " by check 2"'
+  expect "check 2 refuses, nothing sent: old engine-api = $v" 'refused " by check 2"'
 done
 for v in describe-services list-tasks describe-tasks; do
   fresh; echo "$v" >"$FAKE/ecs.fail"; run roll
@@ -188,18 +150,16 @@ for v in describe-services list-tasks describe-tasks; do
 done
 for v in missing inactive; do
   fresh; echo "$v" >"$FAKE/ecs.deleted"; run roll --only euc1
-  expect "check 2 passes when the old engine-api is deleted ($v)" '! refused " by check 2" && has "is deleted: gone"'
+  expect "check 2 passes when the old engine-api is deleted ($v)" '[ $rc = 0 ] && has "is deleted: gone" && has "1 of 1 regions ok"'
 done
 fresh; : >"$FAKE/ecs.nocluster"; run roll --only euc1
-expect "check 2 passes when the old cluster is deleted" '! refused " by check 2" && has "does not exist any more: gone"'
+expect "check 2 passes when the old cluster is deleted" '[ $rc = 0 ] && has "does not exist any more: gone" && has "1 of 1 regions ok"'
 fresh; echo other >"$FAKE/ecs.deleted"; run roll --only euc1
 expect "check 2 refuses an empty answer that does not name our service MISSING" 'refused " by check 2"'
 new_engine_is() { has "new engine: healthy $1" && [ "$(grep -c "new engine: healthy" "$W/out")" = 1 ]; }
-fresh; jq -c 'del(.["started.engine"])' <<<"$OTHERS" >"$FAKE/marker"; run roll
-expect "check 3 refuses without the marker started.engine" 'refused " by check 3" && has "started.engine is not set"'
 while read -r why want running pub int; do
   fresh; engine "$want" "$running" "$pub" "$int"; run roll
-  expect "check 3 refuses, nothing sent, no marker written: ${why//_/ } ($want $running $pub $int)" 'refused " by check 3" && has "the new engine is not healthy: " && has "${why//_/ }"'
+  expect "check 3 refuses, nothing sent:${why//_/ } ($want $running $pub $int)" 'refused " by check 3" && has "the new engine is not healthy: " && has "${why//_/ }"'
   run status
   expect "  … status says no, and why; the boxes' answer stands" '[ $rc = 0 ] && new_engine_is "no (" && has "${why//_/ }" && last "all idle: yes"'
 done <<EOF
@@ -232,8 +192,8 @@ fresh; echo '{"home":"mars"}' >"$HOMEF"; run roll
 expect "no usable home: refused" 'refused ": no usable"'
 fresh; rm "$HOMEF"; run roll
 expect "no control-home.json: refused" 'refused ": no usable"'
-fresh; home usw2; cp "$FAKE/state/us-west-2/last-roll.json" "$FAKE/next-roll.json"; echo '{}' >"$FAKE/marker"; echo '{"counts":[1,1,0],"tasks":{}}' >"$FAKE/ecs.json"; run roll
-expect "home = usw2: no check, the old engine runs, all five roll" '[ $rc = 0 ] && [ "$(marker)" = none ] && ! grep -q "^ecs" "$FAKE/us-west-2.calls" && has "5 of 5 regions ok"'
+fresh; home usw2; cp "$FAKE/state/us-west-2/last-roll.json" "$FAKE/next-roll.json"; echo '{"counts":[1,1,0],"tasks":{}}' >"$FAKE/ecs.json"; run roll
+expect "home = usw2: no check, the old engine runs, all five roll" '[ $rc = 0 ] && ! grep -q "^ecs" "$FAKE/us-west-2.calls" && has "5 of 5 regions ok"'
 
 # ---- usage
 fresh; run help

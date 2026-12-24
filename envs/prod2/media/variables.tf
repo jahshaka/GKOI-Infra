@@ -224,16 +224,15 @@ variable "engine_home_region" {
 }
 
 variable "control_home" {
-  description = "Where the control plane lives: usw2 | use1. null = envs/prod2/control-home.json (the committed switch); only the tests set it."
+  description = "Where the control plane lives; anything but use1 is refused by the plan. null = envs/prod2/control-home.json; only the tests set it."
   type        = string
   default     = null
 }
 
 variable "extra_home_cidrs" {
   description = <<-EOT
-    Home VPCs beside `network`'s, whose engine tasks may reach every box's private pool ports: va-network's
-    (10.60.0.0/16), so both homes reach the boxes during the move to us-east-1. A plain value on purpose: this stack reads
-    no state of the new side while home = usw2.
+    The home VPCs whose engine tasks may reach every box's private pool ports: va-network's (10.60.0.0/16). The engine's
+    ONLY way in to those ports: without it no new stream works.
   EOT
   type        = list(string)
   default     = ["10.60.0.0/16"]
@@ -250,7 +249,7 @@ variable "engine_internal_url_override" {
 }
 
 variable "engine_secrets" {
-  description = "Env name → the EXISTING secret the box reads: us-west-2 (made by compute) and, under the same name, us-east-1 (made by va-secrets). Values are the engine's own."
+  description = "Env name → the EXISTING secret the box reads, in us-east-1 (made by va-secrets). Values are the engine's own."
   type        = map(string)
   default = {
     REDIS_URL           = "gkoi/prod2/engine/REDIS_URL" # the Valkey URL + /0: the engine's db (the registry + the relay queues)

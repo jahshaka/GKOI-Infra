@@ -4,10 +4,6 @@
 #   docker run --rm --entrypoint sh -v "$PWD/../../..":/w -w /w/envs/prod2/media hashicorp/terraform:1.9.8 \
 #     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test -filter=tests/multi.tftest.hcl'
 
-variables {
-  control_home = "usw2" # pinned, whatever control-home.json says (control-home.tftest.hcl has both homes)
-}
-
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
@@ -166,14 +162,14 @@ override_data {
   }
 }
 override_data {
-  target = data.terraform_remote_state.edge
+  target = data.terraform_remote_state.va_edge
   values = {
     outputs = {
       engine_internal = {
-        target_group_arn  = "arn:aws:elasticloadbalancing:us-west-2:127214190346:targetgroup/gkoi-prod2-engine-api-int/1"
-        dns_name          = "internal-gkoi-prod2-engine-internal-1.us-west-2.elb.amazonaws.com"
-        url               = "http://internal-gkoi-prod2-engine-internal-1.us-west-2.elb.amazonaws.com:3000"
-        security_group_id = "sg-internal"
+        target_group_arn  = "arn:aws:elasticloadbalancing:us-east-1:127214190346:targetgroup/gkoi-prod2-engine-api-int/1"
+        dns_name          = "internal-gkoi-prod2-engine-internal-2.us-east-1.elb.amazonaws.com"
+        url               = "http://internal-gkoi-prod2-engine-internal-2.us-east-1.elb.amazonaws.com:3000"
+        security_group_id = "sg-internal-use1"
       }
     }
   }
