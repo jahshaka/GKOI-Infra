@@ -1,6 +1,8 @@
 # Offline checks of SPEC-PROD-MOVE-TO-VIRGINIA-V3 B4: the us-east-1 stores and both disks (mock provider: no AWS call, no
 # state). The stack holds no prevent_destroy, so the wiring runs are APPLIED with the mock (its ids exist only then).
-# Run as tools/tests/site-roles/steps.sh's suite() does, for va-data.
+# By hand, from the repo root:
+#   docker run --rm --entrypoint sh -v "$PWD":/w -w /w/envs/prod2/va-data hashicorp/terraform:1.9.8 \
+#     -c 'terraform init -backend=false -lockfile=readonly >/dev/null && terraform test'
 
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" {

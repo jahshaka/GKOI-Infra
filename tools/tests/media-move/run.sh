@@ -53,7 +53,6 @@ STUB
   chmod +x "$FAKE/bin/docker"
   : >"$FAKE/sent"
   home use1
-  echo '{"counts":[0,0,0],"tasks":{"arn:x/old1":"STOPPED"}}' >"$FAKE/ecs.json"
   engine 1 1 '["healthy"]' '["draining","healthy"]'
   for r in $REGIONS; do printf 'i-%s\tInService\n' "${r//-/}" >"$FAKE/$r.asg"; done
 }
@@ -136,26 +135,10 @@ expect "boxes rolled onto the OLD engine are a failure" '[ $rc = 1 ] && has "ont
 
 # ---- the stage guards of a roll at home = use1
 refused() { [ $rc = 1 ] && [ ! -s "$FAKE/sent" ] && has "roll REFUSED$1"; }
-fresh; echo '{"counts":[1,1,0],"tasks":{}}' >"$FAKE/ecs.json"; GKOI_HOME_REGION=us-west-2 run roll
-expect "a GKOI_HOME_REGION left in the shell does not switch the checks off" 'refused " by check 2"'
-for v in '{"counts":[1,1,0],"tasks":{}}' '{"counts":[0,1,0],"tasks":{}}' '{"counts":[0,0,1],"tasks":{}}' '{"counts":[1,0,0],"tasks":{}}' \
-  '{"counts":[0,0,0],"tasks":{"arn:x/a":"STOPPED","arn:x/b":"RUNNING"}}' '{"counts":[0,0,0],"tasks":{"arn:x/b":"PENDING"}}' \
-  '{"counts":[0,0,0],"tasks":{"arn:x/b":"STOPPED"},"lost":["arn:x/b"]}' '{"tasks":{}}'; do
-  fresh; echo "$v" >"$FAKE/ecs.json"; run roll --only euc1
-  expect "check 2 refuses, nothing sent: old engine-api = $v" 'refused " by check 2"'
-done
-for v in describe-services list-tasks describe-tasks; do
-  fresh; echo "$v" >"$FAKE/ecs.fail"; run roll
-  expect "check 2 refuses when $v fails" 'refused " by check 2" && has AccessDenied'
-done
-for v in missing inactive; do
-  fresh; echo "$v" >"$FAKE/ecs.deleted"; run roll --only euc1
-  expect "check 2 passes when the old engine-api is deleted ($v)" '[ $rc = 0 ] && has "is deleted: gone" && has "1 of 1 regions ok"'
-done
-fresh; : >"$FAKE/ecs.nocluster"; run roll --only euc1
-expect "check 2 passes when the old cluster is deleted" '[ $rc = 0 ] && has "does not exist any more: gone" && has "1 of 1 regions ok"'
-fresh; echo other >"$FAKE/ecs.deleted"; run roll --only euc1
-expect "check 2 refuses an empty answer that does not name our service MISSING" 'refused " by check 2"'
+fresh; engine 0 0 '["healthy"]' '["healthy"]'; GKOI_HOME_REGION=us-west-2 run roll
+expect "a GKOI_HOME_REGION left in the shell does not switch the check off" 'refused " by check 3"'
+fresh; run roll
+expect "a roll asks us-west-2 nothing about services" '[ $rc = 0 ] && ! grep -Eq "^(ecs|elbv2)" "$FAKE/us-west-2.calls"'
 new_engine_is() { has "new engine: healthy $1" && [ "$(grep -c "new engine: healthy" "$W/out")" = 1 ]; }
 while read -r why want running pub int; do
   fresh; engine "$want" "$running" "$pub" "$int"; run roll
@@ -192,8 +175,8 @@ fresh; echo '{"home":"mars"}' >"$HOMEF"; run roll
 expect "no usable home: refused" 'refused ": no usable"'
 fresh; rm "$HOMEF"; run roll
 expect "no control-home.json: refused" 'refused ": no usable"'
-fresh; home usw2; cp "$FAKE/state/us-west-2/last-roll.json" "$FAKE/next-roll.json"; echo '{"counts":[1,1,0],"tasks":{}}' >"$FAKE/ecs.json"; run roll
-expect "home = usw2: no check, the old engine runs, all five roll" '[ $rc = 0 ] && ! grep -q "^ecs" "$FAKE/us-west-2.calls" && has "5 of 5 regions ok"'
+fresh; home usw2; cp "$FAKE/state/us-west-2/last-roll.json" "$FAKE/next-roll.json"; run roll
+expect "home = usw2: no check, all five roll" '[ $rc = 0 ] && ! grep -q "^ecs" "$FAKE"/*.calls && has "5 of 5 regions ok"'
 
 # ---- usage
 fresh; run help

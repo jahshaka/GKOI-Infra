@@ -47,40 +47,17 @@ case "$1 $2" in
       1) echo '{"Status":"InProgress","ResponseCode":-1}' ;;
       *) cat "$FAKE/$region.$id" ;;
     esac ;;
-  "ecs describe-services"|"elbv2 describe-target-health") # us-east-1: the NEW engine-api
+  "ecs describe-services"|"elbv2 describe-target-health") # the engine-api, us-east-1 only
     #   $FAKE/new.json {counts: [desired, running], groups: {name: [target states]}}; new.fail = the operation that fails
-    if [ "$region" = us-east-1 ]; then
-      if [ "$(cat "$FAKE/new.fail" 2>/dev/null)" = "$2" ]; then echo "An error occurred (AccessDeniedException) $2" >&2; exit 254; fi
-      if [ "$2" = describe-services ]; then
-        [ "$(opt --cluster) $(opt --services)" = "gkoi-prod2 engine-api" ] || exit 252
-        jq '{services: (if .counts then [{serviceName: "engine-api", status: "ACTIVE", desiredCount: .counts[0], runningCount: .counts[1],
-          loadBalancers: [.groups | keys[] | {targetGroupArn: "arn:aws:elasticloadbalancing:us-east-1:127214190346:targetgroup/\(.)/abc"}]}] else [] end)}' "$FAKE/new.json"
-      else
-        g="$(opt --target-group-arn)"; g="${g#*targetgroup/}"
-        jq --arg g "${g%/*}" '.groups[$g] | if type == "array" then {TargetHealthDescriptions: map({TargetHealth: {State: .}})} else {} end' "$FAKE/new.json"
-      fi
-      exit 0
-    fi ;;&
-  "ecs "*) # the OLD engine-api: $FAKE/ecs.json {counts: [desired, running, pending], tasks: {id: lastStatus}, lost: [id]}
-    [ "$region $(opt --cluster)" = "us-west-2 gkoi-prod2" ] || exit 252
-    if [ -f "$FAKE/ecs.nocluster" ]; then echo "An error occurred (ClusterNotFoundException) when calling the DescribeServices operation: Cluster not found." >&2; exit 254; fi
-    if [ "$2" = describe-services ] && [ -f "$FAKE/ecs.deleted" ]; then
-      case "$(cat "$FAKE/ecs.deleted")" in
-        missing) echo '{"services":[],"failures":[{"arn":"arn:aws:ecs:us-west-2:1:service/gkoi-prod2/engine-api","reason":"MISSING"}]}' ;;
-        inactive) echo '{"services":[{"serviceName":"engine-api","status":"INACTIVE","desiredCount":0,"runningCount":0,"pendingCount":0}],"failures":[]}' ;;
-        other) echo '{"services":[],"failures":[{"arn":"arn:aws:ecs:us-west-2:1:service/gkoi-prod2/cms","reason":"MISSING"}]}' ;;
-      esac; exit 0
-    fi
-    if [ "$(cat "$FAKE/ecs.fail" 2>/dev/null)" = "$2" ]; then echo "An error occurred (AccessDeniedException) $2" >&2; exit 254; fi
-    case "$2" in
-      describe-services)
-        [ "$(opt --services)" = engine-api ] || exit 252
-        jq '{services: (if .counts then [{serviceName: "engine-api", desiredCount: .counts[0], runningCount: .counts[1], pendingCount: .counts[2]}] else [] end)}' "$FAKE/ecs.json" ;;
-      list-tasks) # as ECS: a stopping task (any last status) is listed under STOPPED
-        [ "$(opt --service-name)" = engine-api ] || exit 252
-        if [ "$(opt --desired-status)" = STOPPED ]; then jq '{taskArns: (.tasks | keys)}' "$FAKE/ecs.json"; else echo '{"taskArns":[]}'; fi ;;
-      describe-tasks) jq '.lost as $l | {tasks: [.tasks | to_entries[] | select(.key | IN($l[]?) | not) | {taskArn: .key, lastStatus: .value}]}' "$FAKE/ecs.json" ;;
-      *) exit 252 ;;
-    esac ;;
+    [ "$region" = us-east-1 ] || { echo "fake-aws: unexpected call: $*" >&2; exit 252; }
+    if [ "$(cat "$FAKE/new.fail" 2>/dev/null)" = "$2" ]; then echo "An error occurred (AccessDeniedException) $2" >&2; exit 254; fi
+    if [ "$2" = describe-services ]; then
+      [ "$(opt --cluster) $(opt --services)" = "gkoi-prod2 engine-api" ] || exit 252
+      jq '{services: (if .counts then [{serviceName: "engine-api", status: "ACTIVE", desiredCount: .counts[0], runningCount: .counts[1],
+        loadBalancers: [.groups | keys[] | {targetGroupArn: "arn:aws:elasticloadbalancing:us-east-1:127214190346:targetgroup/\(.)/abc"}]}] else [] end)}' "$FAKE/new.json"
+    else
+      g="$(opt --target-group-arn)"; g="${g#*targetgroup/}"
+      jq --arg g "${g%/*}" '.groups[$g] | if type == "array" then {TargetHealthDescriptions: map({TargetHealth: {State: .}})} else {} end' "$FAKE/new.json"
+    fi ;;
   *) echo "fake-aws: unexpected call: $*" >&2; exit 252 ;;
 esac

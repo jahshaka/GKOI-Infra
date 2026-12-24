@@ -22,23 +22,20 @@
 # them). A stream-key stream waiting in standby is NOT in it (it joins at go-live): for those, and for the split, ask the
 # engine database for its live / standby rows as well.
 #
-# roll with home = use1 is REFUSED, for every region and before anything is changed, unless both hold (unreadable = refuse):
-#   check 2   the OLD engine-api (us-west-2) wants 0 tasks and has none left, not even a stopping one: roll.sh looks for
-#             streams once and then goes on, and the old engine could still place one on the box. The old service or its
-#             cluster DELETED passes (2026-12-24: so the old side can be removed); an answer that cannot be read refuses
-#   check 3   the NEW engine-api (us-east-1): it wants at least one task and all run, and every target group it registers in
+# roll with home = use1 is REFUSED, for every region and before anything is changed, unless this holds (unreadable = refuse):
+#   check 3   the engine-api (us-east-1) is healthy: it wants at least one task and all run, and every target group it registers in
 #             has a healthy target; the public group (gkoi-p2-engine-api-<port>) and the boxes' own door
 #             (gkoi-prod2-engine-api-int) must be among them. status says "new engine: healthy yes|no" (at use1 only; it
 #             does not change status' exit code)
-# (Check 1 read the move's markers; it went with them after the move.)
+# (Checks 1 and 2 were the move's: its markers, and the old us-west-2 engine-api at 0. Both are gone, 2026-12-24.)
 # The home is read from control-home.json; the variable GKOI_HOME_REGION does not count here. At home = usw2: no checks.
 #
 # Exit: 0 = every box asked for did it (status: every box answered AND is idle);
 #       1 = at least one region failed, named in the last lines; status: a box is not idle; roll: refused; 2 = usage.
 #
 # Needs, in the five regions: autoscaling:DescribeAutoScalingGroups, ssm:SendCommand (AWS-RunShellScript, the boxes),
-# ssm:GetCommandInvocation; in us-west-2 ecs:DescribeServices, ListTasks, DescribeTasks (check 2); in us-east-1
-# ecs:DescribeServices and elasticloadbalancing:DescribeTargetHealth (check 3, status). No secret is read or printed.
+# ssm:GetCommandInvocation; in us-east-1 ecs:DescribeServices and elasticloadbalancing:DescribeTargetHealth
+# (check 3, status). No secret is read or printed.
 set -euo pipefail
 GKOI_TOOL=gkoi-media-move
 POLL="${GKOI_POLL_SECONDS:-3}"
@@ -181,42 +178,6 @@ region_job() {
 
 # ---- may the boxes be rolled now? (home = use1) --------------------------------------------------------------------------
 home_now() { jq -er .home "$GKOI_INFRA/envs/prod2/control-home.json" 2>/dev/null; } # from the file only: a variable left in a shell must not switch the checks off
-OLD_REGION=us-west-2 OLD_CLUSTER=gkoi-prod2 OLD_SERVICE=engine-api
-old_ecs() { awsc ecs "$1" --region "$OLD_REGION" --cluster "$OLD_CLUSTER" "${@:2}" --output json 2>"$GKOI_WORK/ecs.err"; }
-# shellcheck disable=SC2015  # "a && b || refuse": either failing must refuse
-old_engine_gone() { # wanted 0, and no task in any state but STOPPED. ECS lists a stopping task under STOPPED: both are read.
-  local j s i v arns=()
-  # The old side DELETED (after the move is closed) is "gone" too, in the two shapes ECS gives it: the cluster does not exist
-  # (ClusterNotFoundException), or the answer holds no service and names ours MISSING / holds it INACTIVE. Anything else that
-  # cannot be read (access denied, throttled, no network) still refuses.
-  if ! j="$(old_ecs describe-services --services "$OLD_SERVICE")"; then
-    if grep -q 'ClusterNotFoundException' "$GKOI_WORK/ecs.err"; then say "check 2: the old cluster $OLD_CLUSTER in $OLD_REGION does not exist any more: gone"; return 0; fi
-    say "cannot read the service $OLD_SERVICE in $OLD_REGION: $(cat "$GKOI_WORK/ecs.err")" >&2; return 1
-  fi
-  if jq -e --arg s "$OLD_SERVICE" '((.services | length) == 0 and ([.failures[]? | select(.reason == "MISSING" and (.arn | endswith("/" + $s)))] | length) == 1)
-       or ((.services | length) == 1 and .services[0].serviceName == $s and .services[0].status == "INACTIVE")' <<<"$j" >/dev/null 2>&1; then
-    say "check 2: the old service $OLD_SERVICE in $OLD_REGION is deleted: gone"; return 0
-  fi
-  true \
-    && v="$(jq -er --arg s "$OLD_SERVICE" '.services | select(length == 1) | .[0] | select(.serviceName == $s)
-         | [.desiredCount, .runningCount, .pendingCount] | select(all(type == "number")) | join(" ")' <<<"$j")" \
-    || { say "cannot read the service $OLD_SERVICE in $OLD_REGION: $(cat "$GKOI_WORK/ecs.err")" >&2; return 1; }
-  [ "$v" = "0 0 0" ] || { say "$OLD_SERVICE in $OLD_REGION is not at 0 (wanted, running, pending: $v)" >&2; return 1; }
-  for s in RUNNING STOPPED; do
-    j="$(old_ecs list-tasks --service-name "$OLD_SERVICE" --desired-status "$s")" \
-      && v="$(jq -r '.taskArns | if type == "array" then .[] else error("no list") end' <<<"$j" 2>"$GKOI_WORK/ecs.err")" \
-      || { say "cannot list the tasks of $OLD_SERVICE in $OLD_REGION: $(cat "$GKOI_WORK/ecs.err")" >&2; return 1; }
-    while IFS= read -r i; do [ -z "$i" ] || arns+=("$i"); done <<<"$v"
-  done
-  for ((i = 0; i < ${#arns[@]}; i += 100)); do
-    s=("${arns[@]:i:100}")
-    j="$(old_ecs describe-tasks --tasks "${s[@]}")" \
-      && jq -e --argjson n "${#s[@]}" '(.tasks | length) == $n and (.tasks | all(.lastStatus | type == "string"))' <<<"$j" >/dev/null 2>&1 \
-      || { say "cannot read every task of $OLD_SERVICE in $OLD_REGION (try again): $(cat "$GKOI_WORK/ecs.err")" >&2; return 1; }
-    v="$(jq -r '[.tasks[] | select(.lastStatus != "STOPPED") | "\(.taskArn | split("/") | last) \(.lastStatus)"] | join(", ")' <<<"$j")"
-    [ -z "$v" ] || { say "$OLD_SERVICE in $OLD_REGION still has a task: $v" >&2; return 1; }
-  done
-}
 # The new engine-api: every task it wants runs, and every target group it registers in has a healthy target. Two groups must
 # be among them: the public door's (gkoi-p2-engine-api-<port>) and the internal one's, which the boxes call.
 NEW_REGION=us-east-1 NEW_SERVICE=engine-api
@@ -247,7 +208,6 @@ if [ "$CMD" = roll ]; then
   case "$(home_now)" in
     use1)
       ROLL_ENGINE=us-east-1
-      old_engine_gone || die "roll REFUSED by check 2 (no old engine-api task). Nothing was rolled."
       m="$(new_engine_healthy)" || die "roll REFUSED by check 3: the new engine is not healthy: $m. Nothing was rolled." ;;
     usw2) ROLL_ENGINE=us-west-2; say "home = usw2: a roll on the old side" ;;
     *) die "roll REFUSED: no usable \"home\" (usw2 | use1) in envs/prod2/control-home.json. Nothing was rolled." ;;
