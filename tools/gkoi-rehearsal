@@ -38,6 +38,11 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument $1" ;;
   esac
 done
+# The rehearsal stack (envs/prod2/rehearsal) was built on the OLD control plane (us-west-2) and was not moved. With the home in
+# use1 a run would drive the stopped old engine: refuse, and say so, rather than fail in a confusing way. --dry-run still prints.
+if [ "$(jq -er .home "$GKOI_INFRA/envs/prod2/control-home.json" 2>/dev/null || echo usw2)" = use1 ] && [ "$DRY" != 1 ]; then
+  die "the rehearsal was not moved to us-east-1 (home = use1): its stack and run config belong to the stopped us-west-2 side. Nothing started. (Real-path tests run on DEV; a Virginia rehearsal stack is a separate build.)"
+fi
 [ -z "$ONLY" ] || [[ "$ONLY" =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]] || die "--only takes region keys: usw2,euc1,use1"
 if [ -n "$SECONDS_OPT" ]; then
   [[ "$SECONDS_OPT" =~ ^[0-9]+$ ]] && [ "$SECONDS_OPT" -ge 20 ] && [ "$SECONDS_OPT" -le 600 ] || die "--seconds takes 20–600"

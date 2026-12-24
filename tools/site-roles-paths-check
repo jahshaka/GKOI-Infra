@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# site-roles-paths-check: the site's api path list, vendored for edge-alb's ALB rules (GKOIBuilder SPEC-SITE-ROLES-V1 §6 (4)).
+# site-roles-paths-check: the site's api path list, vendored for the ALB rules (GKOIBuilder SPEC-SITE-ROLES-V1 §6 (4)).
+# WHICH copy: the stack of the home in envs/prod2/control-home.json — use1 = envs/prod2/va-edge-alb/site-roles (since the
+# move of 2026-12-23), usw2 = envs/prod2/edge-alb/site-roles. The paths below name edge-alb; read them as that stack.
 #
 #   site-roles-paths-check check [<ref>] [--site DIR]   exit 0 when envs/prod2/edge-alb/site-roles/service-paths.json is
 #                                                       BYTE-equal to the site's infra/roles/service-paths.json at <ref>
@@ -32,7 +34,9 @@ while [ $# -gt 0 ]; do
     *) [ -z "$REF" ] || die "one <ref> only"; REF="$1"; shift ;;
   esac
 done
-VDIR="$GKOI_INFRA/envs/prod2/edge-alb/site-roles"
+# The stack whose rules are live follows the home (control-home.json, the file only): use1 = va-edge-alb, usw2 = edge-alb.
+case "$(jq -er .home "$GKOI_INFRA/envs/prod2/control-home.json" 2>/dev/null || echo usw2)" in use1) STACK=va-edge-alb ;; *) STACK=edge-alb ;; esac
+VDIR="$GKOI_INFRA/envs/prod2/$STACK/site-roles"
 VFILE="$VDIR/service-paths.json"
 SFILE="$VDIR/source.json"
 SITE_PATH="infra/roles/service-paths.json"
@@ -72,7 +76,7 @@ case "$ACTION" in
     diff <(jq -r '.api[] | "api " + .' "$VFILE"; jq -r '.frontendExceptions[] | "frontend-exception " + .' "$VFILE") \
          <(jq -r '.api[] | "api " + .' "$W/site.json"; jq -r '.frontendExceptions[] | "frontend-exception " + .' "$W/site.json") \
       | sed 's/^/  /' || true
-    say "the ALB rules follow the VENDORED list: re-vendor (update <ref>) and apply edge-alb before / with the release that changes them"
+    say "the ALB rules follow the VENDORED list: re-vendor (update <ref>) and apply $STACK before / with the release that changes them"
     exit 1
     ;;
   update)
@@ -86,7 +90,7 @@ case "$ACTION" in
     jq -n --arg c "$c" --arg s "$sha" --arg p "$SITE_PATH" --arg note "$(jq -r ._comment "$SFILE" 2>/dev/null || echo "")" \
       '{_comment: $note, repo: "aisolver-www", path: $p, commit: $c, sha256: $s}' > "$SFILE.tmp" && mv "$SFILE.tmp" "$SFILE"
     say "vendored $SITE_PATH at $c (sha256 $sha, $(jq '.api | length' "$VFILE") api patterns, $(jq '.frontendExceptions | length' "$VFILE") front-end exceptions)"
-    say "next: commit it, then tools/gkoi-infra-run edge-alb plan — the generated rules change with it"
+    say "next: commit it, then tools/gkoi-infra-run $STACK plan — the generated rules change with it"
     ;;
   *) usage ;;
 esac

@@ -63,6 +63,14 @@ case "$1 $2" in
     fi ;;&
   "ecs "*) # the OLD engine-api: $FAKE/ecs.json {counts: [desired, running, pending], tasks: {id: lastStatus}, lost: [id]}
     [ "$region $(opt --cluster)" = "us-west-2 gkoi-prod2" ] || exit 252
+    if [ -f "$FAKE/ecs.nocluster" ]; then echo "An error occurred (ClusterNotFoundException) when calling the DescribeServices operation: Cluster not found." >&2; exit 254; fi
+    if [ "$2" = describe-services ] && [ -f "$FAKE/ecs.deleted" ]; then
+      case "$(cat "$FAKE/ecs.deleted")" in
+        missing) echo '{"services":[],"failures":[{"arn":"arn:aws:ecs:us-west-2:1:service/gkoi-prod2/engine-api","reason":"MISSING"}]}' ;;
+        inactive) echo '{"services":[{"serviceName":"engine-api","status":"INACTIVE","desiredCount":0,"runningCount":0,"pendingCount":0}],"failures":[]}' ;;
+        other) echo '{"services":[],"failures":[{"arn":"arn:aws:ecs:us-west-2:1:service/gkoi-prod2/cms","reason":"MISSING"}]}' ;;
+      esac; exit 0
+    fi
     if [ "$(cat "$FAKE/ecs.fail" 2>/dev/null)" = "$2" ]; then echo "An error occurred (AccessDeniedException) $2" >&2; exit 254; fi
     case "$2" in
       describe-services)

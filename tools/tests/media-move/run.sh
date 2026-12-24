@@ -186,6 +186,14 @@ for v in describe-services list-tasks describe-tasks; do
   fresh; echo "$v" >"$FAKE/ecs.fail"; run roll
   expect "check 2 refuses when $v fails" 'refused " by check 2" && has AccessDenied'
 done
+for v in missing inactive; do
+  fresh; echo "$v" >"$FAKE/ecs.deleted"; run roll --only euc1
+  expect "check 2 passes when the old engine-api is deleted ($v)" '! refused " by check 2" && has "is deleted: gone"'
+done
+fresh; : >"$FAKE/ecs.nocluster"; run roll --only euc1
+expect "check 2 passes when the old cluster is deleted" '! refused " by check 2" && has "does not exist any more: gone"'
+fresh; echo other >"$FAKE/ecs.deleted"; run roll --only euc1
+expect "check 2 refuses an empty answer that does not name our service MISSING" 'refused " by check 2"'
 new_engine_is() { has "new engine: healthy $1" && [ "$(grep -c "new engine: healthy" "$W/out")" = 1 ]; }
 fresh; jq -c 'del(.["started.engine"])' <<<"$OTHERS" >"$FAKE/marker"; run roll
 expect "check 3 refuses without the marker started.engine" 'refused " by check 3" && has "started.engine is not set"'

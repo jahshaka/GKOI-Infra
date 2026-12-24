@@ -25,7 +25,8 @@
 # roll with home = use1 is REFUSED, for every region and before anything is changed, unless all hold (unreadable = refuse):
 #   check 1   the markers db.cms, db.engine, db.fm, db.stats, efs.cms and efs.stats are final: no way back after a roll
 #   check 2   the OLD engine-api (us-west-2) wants 0 tasks and has none left, not even a stopping one: roll.sh looks for
-#             streams once and then goes on, and the old engine could still place one on the box
+#             streams once and then goes on, and the old engine could still place one on the box. The old service or its
+#             cluster DELETED passes (2026-12-24: so the old side can be removed); an answer that cannot be read refuses
 #   check 3   the NEW engine-api (us-east-1): the marker started.engine is set, it wants at least one task and all run, and
 #             every target group it registers in has a healthy target; the public group (gkoi-p2-engine-api-<port>) and the
 #             boxes' own door (gkoi-prod2-engine-api-int) must be among them. status says "new engine: healthy yes|no"
@@ -228,7 +229,18 @@ old_ecs() { awsc ecs "$1" --region "$OLD_REGION" --cluster "$OLD_CLUSTER" "${@:2
 # shellcheck disable=SC2015  # "a && b || refuse": either failing must refuse
 old_engine_gone() { # wanted 0, and no task in any state but STOPPED. ECS lists a stopping task under STOPPED: both are read.
   local j s i v arns=()
-  j="$(old_ecs describe-services --services "$OLD_SERVICE")" \
+  # The old side DELETED (after the move is closed) is "gone" too, in the two shapes ECS gives it: the cluster does not exist
+  # (ClusterNotFoundException), or the answer holds no service and names ours MISSING / holds it INACTIVE. Anything else that
+  # cannot be read (access denied, throttled, no network) still refuses.
+  if ! j="$(old_ecs describe-services --services "$OLD_SERVICE")"; then
+    if grep -q 'ClusterNotFoundException' "$GKOI_WORK/ecs.err"; then say "check 2: the old cluster $OLD_CLUSTER in $OLD_REGION does not exist any more: gone"; return 0; fi
+    say "cannot read the service $OLD_SERVICE in $OLD_REGION: $(cat "$GKOI_WORK/ecs.err")" >&2; return 1
+  fi
+  if jq -e --arg s "$OLD_SERVICE" '((.services | length) == 0 and ([.failures[]? | select(.reason == "MISSING" and (.arn | endswith("/" + $s)))] | length) == 1)
+       or ((.services | length) == 1 and .services[0].serviceName == $s and .services[0].status == "INACTIVE")' <<<"$j" >/dev/null 2>&1; then
+    say "check 2: the old service $OLD_SERVICE in $OLD_REGION is deleted: gone"; return 0
+  fi
+  true \
     && v="$(jq -er --arg s "$OLD_SERVICE" '.services | select(length == 1) | .[0] | select(.serviceName == $s)
          | [.desiredCount, .runningCount, .pendingCount] | select(all(type == "number")) | join(" ")' <<<"$j")" \
     || { say "cannot read the service $OLD_SERVICE in $OLD_REGION: $(cat "$GKOI_WORK/ecs.err")" >&2; return 1; }
