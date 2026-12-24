@@ -123,12 +123,32 @@ run "log_groups" {
   }
 }
 
-run "alarm_settings_and_no_dashboard" {
+run "alarm_settings_and_one_dashboard" {
   command = plan
 
   assert {
-    condition     = length(regexall("aws_cloudwatch_dashboard", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 0 && length(fileset(path.module, "*.tf")) == 5
-    error_message = "dashboard names are account-wide: none here"
+    condition = (
+      length(regexall("(?m)^resource \"aws_cloudwatch_dashboard\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 1 &&
+      length(fileset(path.module, "*.tf")) == 5 && aws_cloudwatch_dashboard.home.dashboard_name == "gkoi-prod2-home"
+    )
+    error_message = "dashboard names are account-wide: exactly one here, gkoi-prod2-home"
+  }
+  # Every graph reads us-east-1 and this side's own load balancer, databases, Valkey nodes, disk and services.
+  assert {
+    condition = (
+      alltrue([for w in jsondecode(aws_cloudwatch_dashboard.home.dashboard_body).widgets : w.properties.region == "us-east-1" if w.type == "metric"]) &&
+      jsonencode({ for w in jsondecode(aws_cloudwatch_dashboard.home.dashboard_body).widgets : w.properties.title => sort(distinct([
+        for m in w.properties.metrics : join(" ", [m[0], m[2], try(m[4] == "ServiceName" ? m[5] : m[3], m[3])]) if m[0] != "."
+        ])) if w.type == "metric" }) == jsonencode({
+        "ALB requests / 5xx"                                                          = ["AWS/ApplicationELB LoadBalancer app/gkoi-prod2/1"]
+        "ALB target response time (p95)"                                              = ["AWS/ApplicationELB LoadBalancer app/gkoi-prod2/1"]
+        "EFS IO limit / throughput"                                                   = ["AWS/EFS FileSystemId fs-site"]
+        "RDS CPU / connections"                                                       = [for p in ["cms", "engine", "fm", "stats"] : "AWS/RDS DBInstanceIdentifier gkoi-prod2-pg-${p}"]
+        "Site roles: CPU / memory % per service (front end cms, cms-api, cms-worker)" = [for s in ["cms", "cms-api", "cms-worker"] : "AWS/ECS ClusterName ${s}"]
+        "Valkey memory % / engine CPU"                                                = flatten([for p in ["cms", "engine", "fm"] : [for n in ["001", "002"] : "AWS/ElastiCache CacheClusterId gkoi-prod2-valkey-${p}-${n}"]])
+      })
+    )
+    error_message = "a graph is missing, or reads another region or resource"
   }
   # When each alarm rings: metric, statistic, period × periods, threshold, what missing data means. One line per alarm
   # resource; an alarm that is added gets a line here.

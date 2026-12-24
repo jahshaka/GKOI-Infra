@@ -1,6 +1,7 @@
-# va-observability — the control plane's log groups (30 days) and alarms in us-east-1 (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6):
-# the HOME part of envs/prod2/observability under the same names. The media / game boxes' log groups and every dashboard
-# stay there: dashboard names are account-wide, so there is none here.
+# va-observability — the control plane's log groups (30 days), alarms and overview dashboard in us-east-1
+# (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6; the dashboard: SPEC-PROD-OREGON-REMOVAL-V1 A4a). The media / game boxes' log groups and
+# the "Streaming — event" dashboard are envs/prod2/observability's. Dashboard names are account-wide: the one here is
+# gkoi-prod2-home.
 # Reads the va-edge-alb and va-data stacks' state, so it applies after them, and before va-compute (whose tasks write to
 # these groups and do not create them).
 #
@@ -311,9 +312,117 @@ resource "aws_cloudwatch_metric_alarm" "site_worker_running" {
   ok_actions          = local.home_alarm_actions
 }
 
+# --- the overview dashboard -----------------------------------------------------------------------------------
+# The control plane at a glance: the public load balancer, each product's database and Valkey, the site's disk, the site's
+# three services. The widgets of the old us-west-2 overview gkoi-prod2, on this side's resources.
+locals {
+  # One row per metric (full rows: no "." shorthand across products). Each row is wrapped in an object before flatten(),
+  # which would otherwise flatten the rows themselves into loose strings.
+  product_db_dashboard_rows = [
+    for r in flatten([
+      for p in sort(keys(local.product_db)) : [
+        { row = ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.product_db[p].instance_id] },
+        { row = ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", local.product_db[p].instance_id, { yAxis = "right" }] },
+      ]
+    ]) : r.row
+  ]
+  # Per member node (CacheClusterId): memory %, engine CPU, and replication lag (s) on the right axis.
+  valkey_member_dashboard_rows = [
+    for r in flatten([
+      for m in sort(keys(local.valkey_members)) : [
+        { row = ["AWS/ElastiCache", "DatabaseMemoryUsagePercentage", "CacheClusterId", m] },
+        { row = ["AWS/ElastiCache", "EngineCPUUtilization", "CacheClusterId", m] },
+        { row = ["AWS/ElastiCache", "ReplicationLag", "CacheClusterId", m, { yAxis = "right" }] },
+      ]
+    ]) : r.row
+  ]
+}
+
+resource "aws_cloudwatch_dashboard" "home" {
+  dashboard_name = "gkoi-prod2-home"
+  dashboard_body = jsonencode({
+    widgets = [
+      {
+        type       = "text", x = 0, y = 0, width = 24, height = 2
+        properties = { markdown = "## GKOI prod2 — control plane (us-east-1)\nLoad balancer, databases, Valkey, the site's disk and services. Streaming has its own dashboard: gkoi-prod2-streaming-event." }
+      },
+      {
+        type = "metric", x = 0, y = 2, width = 12, height = 6
+        properties = {
+          title  = "ALB requests / 5xx"
+          region = "us-east-1"
+          stat   = "Sum"
+          period = 300
+          metrics = [
+            ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", local.edge.alb_arn_suffix],
+            [".", "HTTPCode_ELB_5XX_Count", ".", "."],
+            [".", "HTTPCode_Target_5XX_Count", ".", "."],
+          ]
+        }
+      },
+      {
+        type = "metric", x = 12, y = 2, width = 12, height = 6
+        properties = {
+          title   = "ALB target response time (p95)"
+          region  = "us-east-1"
+          stat    = "p95"
+          period  = 300
+          metrics = [["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", local.edge.alb_arn_suffix]]
+        }
+      },
+      {
+        type = "metric", x = 0, y = 8, width = 12, height = 6
+        properties = {
+          title   = "RDS CPU / connections"
+          region  = "us-east-1"
+          stat    = "Average"
+          period  = 300
+          metrics = local.product_db_dashboard_rows
+        }
+      },
+      {
+        type = "metric", x = 12, y = 8, width = 12, height = 6
+        properties = {
+          title   = "Valkey memory % / engine CPU"
+          region  = "us-east-1"
+          stat    = "Maximum"
+          period  = 300
+          metrics = local.valkey_member_dashboard_rows
+        }
+      },
+      {
+        type = "metric", x = 0, y = 14, width = 12, height = 6
+        properties = {
+          title  = "EFS IO limit / throughput"
+          region = "us-east-1"
+          stat   = "Maximum"
+          period = 300
+          metrics = [
+            ["AWS/EFS", "PercentIOLimit", "FileSystemId", local.data.efs_id],
+            [".", "MeteredIOBytes", ".", ".", { stat = "Sum", yAxis = "right" }],
+          ]
+        }
+      },
+      {
+        type = "metric", x = 12, y = 14, width = 12, height = 6
+        properties = {
+          title  = "Site roles: CPU / memory % per service (front end cms, cms-api, cms-worker)"
+          region = "us-east-1"
+          stat   = "Average"
+          period = 300
+          metrics = concat([for s in var.site_role_services : [ # concat, not flatten: flatten would unpack the rows
+            ["AWS/ECS", "CPUUtilization", "ClusterName", var.ecs_cluster_name, "ServiceName", s],
+            ["AWS/ECS", "MemoryUtilization", "ClusterName", var.ecs_cluster_name, "ServiceName", s, { yAxis = "right" }],
+          ]]...)
+        }
+      },
+    ]
+  })
+}
+
 # --- the engine api's streaming event (observability/streaming-event.tf, Q17.9) ----------------------------------
 # GKOI/Streaming IngestNoFreshReport, now published in us-east-1. The media boxes' filters and the "Streaming — event"
-# dashboard stay in the observability stack; its Q17.9 and live-session widgets read us-west-2 until they are re-pointed.
+# dashboard stay in the observability stack.
 
 module "stream_events" {
   source        = "../../../modules/stream-event-filters"

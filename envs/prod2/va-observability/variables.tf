@@ -88,6 +88,12 @@ variable "ecs_cluster_name" {
   default     = "gkoi-prod2"
 }
 
+variable "site_role_services" {
+  description = "The site's three ECS services: the dashboard's per-role widget."
+  type        = list(string)
+  default     = ["cms", "cms-api", "cms-worker"]
+}
+
 variable "site_role_target_groups" {
   description = "The site's web target groups (va-edge-alb output keys) that get the no-healthy-target and per-group 5xx alarms."
   type        = list(string)
