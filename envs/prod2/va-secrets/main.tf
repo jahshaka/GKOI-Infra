@@ -1,12 +1,12 @@
 # va-secrets — PROD's secrets in us-east-1 (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B3): every secret we fill ourselves, under the
-# SAME name as in us-west-2, created EMPTY. No value is ever in Terraform: the tasks in copy.tf carry them over
-# (tools/gkoi-move-secrets).
+# SAME name as in us-west-2, created EMPTY. No value is ever in Terraform. The move's tasks copied the values on 2026-12-23
+# and are gone (SPEC-PROD-OREGON-REMOVAL-V1 P4d); a NEW secret is filled by hand, from a 0600 file.
 #
-# names.json is the ONE list: this stack and the tool both read it. tools/tests/move-secrets/run.sh compares it with the
-# stacks that look the secrets up (va-compute, va-stats, va-edge-alb, media, game). Not here: gkoi/prod2/<product>/valkey
-# (va-data makes them) and the database master secrets (RDS makes them).
+# names.json is the ONE list; the stacks that look the secrets up are va-compute, va-stats, va-edge-alb, media and game. Not
+# here: gkoi/prod2/<product>/valkey (va-data makes them) and the database master secrets (RDS makes them).
 #
-# gkoi/prod2/edge/site-roles-door is made and copied like every other one, whether the door is open or not.
+# gkoi/prod2/edge/site-roles-door is made like every other one, whether the door is open or not. The descriptions still name
+# the old tool on purpose: a new text would change all 49 live secrets.
 
 locals {
   region = "us-east-1"
@@ -32,5 +32,14 @@ resource "aws_secretsmanager_secret" "this" {
       condition     = contains(["usw2", "use1"], local.control_home)
       error_message = "envs/prod2/control-home.json: home must be usw2 or use1."
     }
+  }
+}
+
+# The copy tasks' log (/gkoi/prod2/ecs/move-secrets: names, lengths, equal yes/no) is kept in AWS, no longer in Terraform.
+# Its lines expire after 30 days; the group is deleted by hand with the other old ones (step B5).
+removed {
+  from = aws_cloudwatch_log_group.copy
+  lifecycle {
+    destroy = false
   }
 }

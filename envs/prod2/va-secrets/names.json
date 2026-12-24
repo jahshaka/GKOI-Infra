@@ -61,22 +61,5 @@
       "gkoi/prod2/game/match-server-key",
       "gkoi/prod2/game/results-key"
     ]
-  },
-  "may_be_empty": [
-    "gkoi/prod2/cms/COMMERCE_PAYOUT_KEY",
-    "gkoi/prod2/cms/SMTP_PASS",
-    "gkoi/prod2/engine/TWITCH_CLIENT_SECRET",
-    "gkoi/prod2/engine/GOOGLE_CLIENT_SECRET",
-    "gkoi/prod2/engine/KICK_CLIENT_SECRET",
-    "gkoi/prod2/edge/site-roles-door",
-    "gkoi/prod2/edge/site-origin"
-  ],
-  "built": {
-    "gkoi/prod2/cms/RATE_LIMIT_REDIS_URL": "gkoi/prod2/cms/valkey",
-    "gkoi/prod2/engine/REDIS_URL": "gkoi/prod2/engine/valkey",
-    "gkoi/prod2/fm/REDIS_URL": "gkoi/prod2/fm/valkey"
-  },
-  "temporary": {
-    "gkoi/prod2/move/engine-old-redis-url": "gkoi/prod2/engine/REDIS_URL"
   }
 }
