@@ -7,7 +7,7 @@ locals {
   }
 }
 
-# Home (us-west-2): the usw2 box, the match-server key secret, the box bundle objects.
+# us-west-2: the usw2 box, the box bundle objects.
 provider "aws" {
   region              = "us-west-2"
   allowed_account_ids = [var.account_id]
@@ -21,6 +21,7 @@ provider "aws" {
   default_tags { tags = local.tags }
 }
 
+# us-east-1: the use1 box, and the lookup of every secret the boxes read.
 provider "aws" {
   alias               = "use1"
   region              = "us-east-1"

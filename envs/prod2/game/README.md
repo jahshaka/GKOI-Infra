@@ -25,8 +25,9 @@ Per enabled region (`modules/game-box`, in that region's VPC, public subnets):
 | Route 53 | A records (TTL 60) → the EIP for the **rehearsal** names `game-<key>-p2` + `gw-<key>-p2.gkoi.com`; the **live** names `game-<key>` + `gw-<key>.gkoi.com` (TTL 300, as today) only with `manage_live_records` (allow_overwrite + `prevent_destroy`) |
 | Alarms → the region's `gkoi-ops-alerts` | in-service < min (10 min), status check (5 min), CPU > 70 % (15 min), **CPU credit balance < 100** (T types), disk > 80 %, **matchd silent** (no `/metrics` sample for 15 min), **steal > 10 %** (matchd's 5-min window, 15 min) |
 
-Once (us-west-2): the secret `gkoi/prod2/game/match-server-key` (EMPTY: no value in Terraform) and the box bundle in
-`s3://gkoi-build-sources-…/gkoi-infra/game-box/` (stable keys; the config carries each file's sha256).
+Once (us-west-2): the box bundle in `s3://gkoi-build-sources-…/gkoi-infra/game-box/` (stable keys; the config carries each
+file's sha256). The secrets are NOT made here: every box reads them in **us-east-1** (`secrets_region`), where the
+`va-secrets` stack makes them (EMPTY: no value in Terraform) and this stack looks them up.
 
 ## Design choices
 
@@ -64,12 +65,12 @@ Once (us-west-2): the secret `gkoi/prod2/game/match-server-key` (EMPTY: no value
   box's matchd.json has a `results` block: with the block and no key file matchd STOPS at start, so a box without a value
   waits (`secrets.pending`, the start timer) instead of crash-looping; a file installed by hand earlier is kept until the
   secret has a value. Put it like the match-server key:
-  `gkoi-aws secretsmanager put-secret-value --region us-west-2 --secret-id gkoi/prod2/game/results-key --secret-string file://key.txt`
-  (no trailing newline), then `roll.sh` on each box. `ticket_key_secret` per region pins one in Secrets Manager instead (base64 of the DER) if ever wanted. A box
+  `gkoi-aws secretsmanager put-secret-value --region us-east-1 --secret-id gkoi/prod2/game/results-key --secret-string file://key.txt`
+  (no trailing newline), then `roll.sh` on each box. `ticket_key_secret` per region pins one in Secrets Manager (us-east-1) instead (base64 of the DER) if ever wanted. A box
   whose secret has no value yet does everything else, then `gkoi-game-start.timer` retries `secrets,image,stack` every
   5 min until the stack is up.
   **`stats-push-<key>.key`** (matchd 0.13.0+, War Room 2.0: `analytics.push` → `https://stats.gkoi.com`) from
-  `gkoi/prod2/stats/MATCHD_KEY_<key>` — the STATS stack's secret (64 hex, the same bytes statd holds for that region),
+  `gkoi/prod2/stats/MATCHD_KEY_<key>` — us-east-1, made by `va-secrets` (64 hex, the same secret statd reads for that region),
   looked up here (`stats_key_secret_prefix`); each box's role reads only its own. Wanted only when matchd.json has
   `analytics.push` (key file `/run/secrets/warroom/stats-push-<key>.key`, spool `/var/lib/warroom/statd-spool-<key>` —
   the bootstrap makes the spool on the data dir). NEVER pending: without the file matchd runs with its push OFF, so a
@@ -112,13 +113,13 @@ Once (us-west-2): the secret `gkoi/prod2/game/match-server-key` (EMPTY: no value
 ## Apply order
 
 ```
-tools/gkoi-infra-run game plan        # read the summary: per region ~24 creates (ASG, LT, EIP, SG + 4 rules, role + 2 attachments + policy, profile, SSM, log group, 2 A records, 7 alarms), + the secret + 6 bundle objects + preflight
+tools/gkoi-infra-run game plan        # read the summary: per region ~24 creates (ASG, LT, EIP, SG + 4 rules, role + 2 attachments + policy, profile, SSM, log group, 2 A records, 7 alarms), + 6 bundle objects + preflight
 tools/gkoi-infra-run game apply
 ```
 
 The plan STOPS (precondition) without `releases/warroom-game.json`, and on a missing ECR replica (the `aws_ecr_image`
 lookup per region). The runner role needs `s3:PutObject` on `gkoi-build-sources-…/gkoi-infra/game-box/*` (media needed
-the same for its prefix) and `secretsmanager:CreateSecret` on `gkoi/prod2/game/*` — neither was verified.
+the same for its prefix) — not verified.
 
 Then **the secret** (the boxes are up and waiting for it — `gkoi-game-start.timer`):
 
@@ -128,7 +129,7 @@ Then **the secret** (the boxes are up and waiting for it — `gkoi-game-start.ti
 # /var/lib/warroom-game/secrets/match-server-key.txt on either live box (read it over SSM as root — the orchestrator's
 # role cannot run SSM commands; the operator can). Never print it.
 printf '%s' "<the gk_… key>" > key.txt            # no trailing newline (the box refuses whitespace)
-gkoi-aws secretsmanager put-secret-value --region us-west-2 --secret-id gkoi/prod2/game/match-server-key --secret-string file://key.txt
+gkoi-aws secretsmanager put-secret-value --region us-east-1 --secret-id gkoi/prod2/game/match-server-key --secret-string file://key.txt
 shred -u key.txt
 ```
 
@@ -294,9 +295,8 @@ What the box needs that is NOT in this stack, in order:
    `matchd.beta-apne1.json` (0.18.0 shape, `min_web_version` included) with `region` + `identity.default_region` apse1,
    `gateway.public_url` / `admission_url` `https://gw-apse1.gkoi.com:8443`, `ticket.kid` `beta-apse1-1`, and
    `analytics.push` `stats-push-apse1.key` / `statd-spool-apse1` (the box refuses other paths: push OFF).
-2. **The stats key:** the stats stack with `statd_regions_staged = ["apse1"]` applied, `MATCHD_KEY_apse1` filled
-   (`openssl rand -hex 32`, no newline), then `statd_regions` += apse1 applied (stats README). This plan looks the secret
-   up: without it the plan fails.
+2. **The stats key:** `MATCHD_KEY_apse1` made in `va-secrets` (us-east-1) and filled (`openssl rand -hex 32`, no newline),
+   then `va-stats`' `statd_regions` += apse1 applied. This plan looks the secret up: without it the plan fails.
 3. **The pin:** `releases/warroom-game.json` = the 2.0.3.0 tag (G4's commit), so the box boots 2.0.3.0 directly.
 
 Then `gkoi-infra-run game plan` → only `module.box_apse1[0]` creates + `data.aws_ecr_image.game_apse1` read (anything in
@@ -349,6 +349,5 @@ at 100 % (4 vCPUs − the 1.6 baseline × $0.05/h).
 3. **The certbot deploy hook** of `ops/warroom-game` copies any renewed lineage; `certtidy` keeps one lineage here, but the
    hook should ignore lineages other than the env's cert name (a change in GKOIBuilder_AI, not made here).
 4. **The live boxes' IMDS exposure** (host networking, no guard) — same fix available for them by hand.
-5. **Runner rights** (`s3:PutObject` on the bundle prefix, `secretsmanager:CreateSecret` on `gkoi/prod2/game/*`) and the
-   orchestrator's `s3:PutObject` on `warroom-game/tool/*` were not verified.
+5. **Runner rights** (`s3:PutObject` on the bundle prefix) and the orchestrator's `s3:PutObject` on `warroom-game/tool/*` were not verified.
 6. **m6a / unlimited** — decide after the load test (alarms now show it).

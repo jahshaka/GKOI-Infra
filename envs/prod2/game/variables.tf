@@ -30,7 +30,7 @@ variable "game_regions" {
                            to false stops the plan — point the records back by hand + `terraform state rm` (README)
       instance_type        default var.default_instance_type (the live boxes' t3a.xlarge)
       cpu_credits          T types only: standard (the live boxes') | unlimited
-      ticket_key_secret    OPTIONAL Secrets Manager name (us-west-2) of this box's gateway-ticket key (base64 of the
+      ticket_key_secret    OPTIONAL Secrets Manager name (us-east-1) of this box's gateway-ticket key (base64 of the
                            PKCS#8 v2 DER). null (default) = the box generates its own at first boot (matchd signs and
                            the gateway verifies with the same file on the same box — nothing else holds it)
       root_volume_gib, min_size / max_size / desired_capacity — see the defaults
@@ -62,7 +62,7 @@ variable "game_regions" {
     # Singapore (SPEC-MEDIA-SCALING-V1 §9; ON with War Room 2.0.3.0, README "Singapore (apse1)"): both names new, so
     # live names from the first boot (as Tokyo). APPLY ONLY AFTER (1) releases/warroom-game.json pins the 2.0.3.0 tag whose
     # tool zip carries ops.beta-apse1.env + config/matchd.beta-apse1.json (an older tool = the box stops at phase tool) and
-    # (2) the stats stack holds gkoi/prod2/stats/MATCHD_KEY_apse1 (this plan looks it up). Unlisted on the site until the
+    # (2) va-secrets holds gkoi/prod2/stats/MATCHD_KEY_apse1 (this plan looks it up). Unlisted on the site until the
     # 2.0.3.0 page is published (labs.game_regions).
     apse1 = { enabled = true, serve_live_names = true, manage_live_records = true }
   }
@@ -197,19 +197,19 @@ variable "release_tool_snap_free" {
 }
 
 variable "results_key_secret" {
-  description = "Secrets Manager name (us-west-2) of the prod RESULTS key (gk_…, results:write only; matchd's results.key_file), created EMPTY here."
+  description = "Secrets Manager name (us-east-1) of the prod RESULTS key (gk_…, results:write only; matchd's results.key_file). Made by the va-secrets stack, looked up here."
   type        = string
   default     = "gkoi/prod2/game/results-key"
 }
 
 variable "stats_key_secret_prefix" {
-  description = "Secrets Manager name prefix (us-west-2) of matchd's statistics push keys: <prefix><region key> per enabled region (the stats stack owns them: MATCHD_KEY_<k>, 64 hex). Each box may read ONLY its own. \"\" = no stats key on any box."
+  description = "Secrets Manager name prefix (us-east-1) of matchd's statistics push keys: <prefix><region key> per enabled region (the va-secrets stack makes them: MATCHD_KEY_<k>, 64 hex). Each box may read ONLY its own. \"\" = no stats key on any box."
   type        = string
   default     = "gkoi/prod2/stats/MATCHD_KEY_"
 }
 
 variable "match_server_key_secret" {
-  description = "Secrets Manager name (us-west-2) of OUR prod match-server key (gk_…, invites:read + plays:write), created EMPTY here."
+  description = "Secrets Manager name (us-east-1) of OUR prod match-server key (gk_…, invites:read + plays:write). Made by the va-secrets stack, looked up here."
   type        = string
   default     = "gkoi/prod2/game/match-server-key"
 }

@@ -17,9 +17,6 @@ mock_provider "aws" {
   mock_data "aws_secretsmanager_secret" {
     defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/use1/ticket-key-AbCdEf" }
   }
-  mock_resource "aws_secretsmanager_secret" {
-    defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/match-server-key-AbCdEf" }
-  }
   mock_resource "aws_iam_instance_profile" {
     defaults = { arn = "arn:aws:iam::127214190346:instance-profile/gkoi/x" }
   }
@@ -47,9 +44,6 @@ mock_provider "aws" {
   mock_data "aws_secretsmanager_secret" {
     defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/use1/ticket-key-AbCdEf" }
   }
-  mock_resource "aws_secretsmanager_secret" {
-    defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/match-server-key-AbCdEf" }
-  }
   mock_resource "aws_iam_instance_profile" {
     defaults = { arn = "arn:aws:iam::127214190346:instance-profile/gkoi/x" }
   }
@@ -74,11 +68,9 @@ mock_provider "aws" {
   mock_data "aws_ecr_image" {
     defaults = { image_digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
+  # the only provider whose secret lookups answer us-east-1: a lookup through another one shows in the ARN
   mock_data "aws_secretsmanager_secret" {
-    defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/use1/ticket-key-AbCdEf" }
-  }
-  mock_resource "aws_secretsmanager_secret" {
-    defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/match-server-key-AbCdEf" }
+    defaults = { arn = "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/game/use1/ticket-key-AbCdEf" }
   }
   mock_resource "aws_iam_instance_profile" {
     defaults = { arn = "arn:aws:iam::127214190346:instance-profile/gkoi/x" }
@@ -106,9 +98,6 @@ mock_provider "aws" {
   }
   mock_data "aws_secretsmanager_secret" {
     defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/use1/ticket-key-AbCdEf" }
-  }
-  mock_resource "aws_secretsmanager_secret" {
-    defaults = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/match-server-key-AbCdEf" }
   }
   mock_resource "aws_iam_instance_profile" {
     defaults = { arn = "arn:aws:iam::127214190346:instance-profile/gkoi/x" }
@@ -197,36 +186,6 @@ override_data {
 override_data {
   target = data.aws_secretsmanager_secret.stats_key["apse1"]
   values = { arn = "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apse1-Ee5555" }
-}
-
-# The old us-west-2 pair and stats keys: in the box roles until SPEC-PROD-OREGON-REMOVAL-V1 B3, in no box config.
-override_resource {
-  target = aws_secretsmanager_secret.match_server_key
-  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/match-server-key-Mm9999" }
-}
-override_resource {
-  target = aws_secretsmanager_secret.results_key
-  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/results-key-Rr9999" }
-}
-override_data {
-  target = data.aws_secretsmanager_secret.stats_key_usw2["usw2"]
-  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_usw2-Aa9999" }
-}
-override_data {
-  target = data.aws_secretsmanager_secret.stats_key_usw2["euc1"]
-  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_euc1-Bb9999" }
-}
-override_data {
-  target = data.aws_secretsmanager_secret.stats_key_usw2["use1"]
-  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_use1-Cc9999" }
-}
-override_data {
-  target = data.aws_secretsmanager_secret.stats_key_usw2["apne1"]
-  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apne1-Dd9999" }
-}
-override_data {
-  target = data.aws_secretsmanager_secret.stats_key_usw2["apse1"]
-  values = { arn = "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apse1-Ee9999" }
 }
 
 variables {
@@ -383,8 +342,8 @@ run "ticket_secret_and_tool_override_everywhere" {
     game_regions = { use1 = { enabled = true, ticket_key_secret = "gkoi/prod2/game/use1/ticket-key", cpu_credits = "unlimited" } }
   }
   assert {
-    condition     = local.config.use1.secrets.ticket_key == "arn:aws:secretsmanager:us-west-2:127214190346:secret:gkoi/prod2/game/use1/ticket-key-AbCdEf"
-    error_message = "ticket secret"
+    condition     = local.config.use1.secrets.ticket_key == "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/game/use1/ticket-key-AbCdEf"
+    error_message = "ticket secret, looked up in secrets_region (us-east-1)"
   }
   assert {
     condition     = local.config.use1.tool.s3_key == "warroom-game/tool/0123456789abcdef0123456789abcdef01234567.zip"
@@ -443,7 +402,7 @@ run "stats_key_off" {
     stats_key_secret_prefix       = ""
   }
   assert {
-    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : local.config[k].secrets.stats_key == null]) && length(data.aws_secretsmanager_secret.stats_key) == 0 && length(data.aws_secretsmanager_secret.stats_key_usw2) == 0
+    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : local.config[k].secrets.stats_key == null]) && length(data.aws_secretsmanager_secret.stats_key) == 0
     error_message = "prefix \"\" = no stats key anywhere (config null, no lookup)"
   }
 }
@@ -489,8 +448,8 @@ run "stats_key_bootstrap_lines" {
   }
 }
 
-# The role side needs the computed ARNs of the match-server + results secrets, so it is an APPLY (all four regions, no
-# live records — prevent_destroy would stop the teardown): secret_arns = the OwnSecrets statement's resources.
+# The role side: secret_arns = the OwnSecrets statement's resources. An APPLY (four regions, no live records —
+# prevent_destroy would stop the teardown).
 run "apply_stats_key_role_scope" {
   command = apply
   variables {
@@ -503,27 +462,29 @@ run "apply_stats_key_role_scope" {
     warroom_tool_override_regions = ["apne1"]
   }
   assert {
-    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : contains(local.secret_arns[k], local.config[k].secrets.stats_key) && length(local.secret_arns[k]) == 6])
-    error_message = "each role reads the match-server key, the results key and its OWN stats key, in both regions"
+    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : contains(local.secret_arns[k], local.config[k].secrets.stats_key) && length(local.secret_arns[k]) == 3])
+    error_message = "each role reads the match-server key, the results key and its OWN stats key, nothing else"
   }
   assert {
     condition = alltrue(flatten([for k in ["usw2", "euc1", "use1", "apne1"] : [
-      for r in ["us-east-1", "us-west-2"] : [
-        for n in ["game/match-server-key", "game/results-key", "stats/MATCHD_KEY_${k}"] :
-        length([for a in local.secret_arns[k] : a if startswith(a, "arn:aws:secretsmanager:${r}:127214190346:secret:gkoi/prod2/${n}-")]) == 1
-      ]
+      for n in ["game/match-server-key", "game/results-key", "stats/MATCHD_KEY_${k}"] :
+      length([for a in local.secret_arns[k] : a if startswith(a, "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/${n}-")]) == 1
     ]]))
-    error_message = "the three secrets once per region: us-east-1 (what the config names) and us-west-2 (until B3)"
+    error_message = "the three secrets once each, by their us-east-1 ARNs only"
+  }
+  assert {
+    condition     = length(regexall("(?m)^resource \"aws_secretsmanager_secret\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 0
+    error_message = "this stack makes no secret: va-secrets does"
   }
   assert {
     condition = alltrue(flatten([for k in ["usw2", "euc1", "use1", "apne1"] : [
       for o in ["usw2", "euc1", "use1", "apne1"] : length([for a in local.secret_arns[k] : a if strcontains(a, "MATCHD_KEY_${o}-")]) == 0 if o != k
     ]]))
-    error_message = "no role may read another region's stats key, in either region"
+    error_message = "no role may read another region's stats key"
   }
   assert {
-    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : length([for a in local.secret_arns[k] : a if strcontains(a, "MATCHD_KEY_")]) == 2])
-    error_message = "exactly two MATCHD_KEY ARNs per role: its own, in us-east-1 and us-west-2"
+    condition     = alltrue([for k in ["usw2", "euc1", "use1", "apne1"] : length([for a in local.secret_arns[k] : a if strcontains(a, "MATCHD_KEY_")]) == 1])
+    error_message = "exactly one MATCHD_KEY ARN per role: its own"
   }
 }
 
@@ -637,7 +598,7 @@ run "apply_tokyo_values" {
     error_message = "config size ${length(jsonencode(local.config.apne1))}"
   }
   assert {
-    condition     = length(local.secret_arns.apne1) == 6 && local.config.apne1.secrets.results_key != null && local.config.apne1.secrets.stats_key == "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apne1-Dd4444" && local.config.apne1.secrets.ticket_key == null
+    condition     = length(local.secret_arns.apne1) == 3 && local.config.apne1.secrets.results_key != null && local.config.apne1.secrets.stats_key == "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/stats/MATCHD_KEY_apne1-Dd4444" && local.config.apne1.secrets.ticket_key == null
     error_message = "match-server + results + its own stats key; the ticket key generated on the box"
   }
 }
