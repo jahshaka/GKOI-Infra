@@ -1,7 +1,7 @@
 # va-observability — the control plane's log groups (30 days), alarms and overview dashboard in us-east-1
 # (SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6; the dashboard: SPEC-PROD-OREGON-REMOVAL-V1 A4a). The media / game boxes' log groups and
-# the "Streaming — event" dashboard are envs/prod2/observability's. Dashboard names are account-wide: the one here is
-# gkoi-prod2-home.
+# the "Streaming — event" dashboard are envs/prod2/observability's. Dashboard names are account-wide: the two here are
+# gkoi-prod2-home and gkoi-prod2-cdn (CloudFront, SPEC-DOWNLOAD-SPEED-WINS-V1 A6).
 # Reads the va-edge-alb and va-data stacks' state, so it applies after them, and before va-compute (whose tasks write to
 # these groups and do not create them).
 #
@@ -416,6 +416,75 @@ resource "aws_cloudwatch_dashboard" "home" {
         }
       },
     ]
+  })
+}
+
+# --- CloudFront: the additional metrics + their dashboard (SPEC-DOWNLOAD-SPEED-WINS-V1 A6) -----------------------
+# The distributions are made by hand and are in no state. The subscription only needs a distribution's id: it switches on
+# CacheHitRate, OriginLatency and the error rate per status, at a flat price per distribution. CloudFront publishes in
+# us-east-1 with Region = Global: worldwide numbers, not per place.
+
+resource "aws_cloudfront_monitoring_subscription" "cdn" {
+  for_each        = var.cdn_distributions
+  distribution_id = each.value
+
+  monitoring_subscription {
+    realtime_metrics_subscription_config {
+      realtime_metrics_subscription_status = "Enabled"
+    }
+  }
+}
+
+resource "aws_cloudwatch_dashboard" "cdn" {
+  dashboard_name = "gkoi-prod2-cdn"
+  dashboard_body = jsonencode({
+    # One row of four graphs per distribution. The widgets are objects, so flatten() leaves their metric rows alone.
+    widgets = flatten([for i, name in sort(keys(var.cdn_distributions)) : [
+      {
+        type = "metric", x = 0, y = i * 6, width = 6, height = 6
+        properties = {
+          title   = "${name}: cache hit rate %"
+          region  = "us-east-1"
+          stat    = "Average"
+          period  = 300
+          metrics = [["AWS/CloudFront", "CacheHitRate", "DistributionId", var.cdn_distributions[name], "Region", "Global"]]
+        }
+      },
+      {
+        type = "metric", x = 6, y = i * 6, width = 6, height = 6
+        properties = {
+          title  = "${name}: origin latency (p50, p95)"
+          region = "us-east-1"
+          stat   = "p50"
+          period = 300
+          metrics = [for s in ["p50", "p95"] :
+            ["AWS/CloudFront", "OriginLatency", "DistributionId", var.cdn_distributions[name], "Region", "Global", { stat = s, label = s }]
+          ]
+        }
+      },
+      {
+        type = "metric", x = 12, y = i * 6, width = 6, height = 6
+        properties = {
+          title  = "${name}: error rates %"
+          region = "us-east-1"
+          stat   = "Average"
+          period = 300
+          metrics = [for m in ["4xxErrorRate", "401ErrorRate", "403ErrorRate", "404ErrorRate", "5xxErrorRate"] :
+            ["AWS/CloudFront", m, "DistributionId", var.cdn_distributions[name], "Region", "Global"]
+          ]
+        }
+      },
+      {
+        type = "metric", x = 18, y = i * 6, width = 6, height = 6
+        properties = {
+          title   = "${name}: bytes downloaded"
+          region  = "us-east-1"
+          stat    = "Sum"
+          period  = 300
+          metrics = [["AWS/CloudFront", "BytesDownloaded", "DistributionId", var.cdn_distributions[name], "Region", "Global"]]
+        }
+      },
+    ]])
   })
 }
 

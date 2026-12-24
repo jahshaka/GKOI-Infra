@@ -99,3 +99,16 @@ variable "site_role_target_groups" {
   type        = list(string)
   default     = ["cms", "cms-api"]
 }
+
+variable "cdn_distributions" {
+  description = "The CloudFront distributions (made by hand, in no state) that get the additional metrics and a row on gkoi-prod2-cdn: name => id."
+  type        = map(string)
+  default = {
+    labs = "E28154TBILFIGK"
+    cdn  = "E16YQ7HYLBQUPQ"
+    dl   = "E27Z0UTJK9ZKID"
+    www  = "E32GUUVFJFZWS7"
+    live = "E18952ZBU48RL9"
+    vod  = "E2LXDFW5VZ1UHD"
+  }
+}

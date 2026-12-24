@@ -123,15 +123,46 @@ run "log_groups" {
   }
 }
 
-run "alarm_settings_and_one_dashboard" {
+run "alarm_settings_and_two_dashboards" {
   command = plan
 
   assert {
     condition = (
-      length(regexall("(?m)^resource \"aws_cloudwatch_dashboard\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 1 &&
-      length(fileset(path.module, "*.tf")) == 5 && aws_cloudwatch_dashboard.home.dashboard_name == "gkoi-prod2-home"
+      length(regexall("(?m)^resource \"aws_cloudwatch_dashboard\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 2 &&
+      length(fileset(path.module, "*.tf")) == 5 && aws_cloudwatch_dashboard.home.dashboard_name == "gkoi-prod2-home" &&
+      aws_cloudwatch_dashboard.cdn.dashboard_name == "gkoi-prod2-cdn"
     )
-    error_message = "dashboard names are account-wide: exactly one here, gkoi-prod2-home"
+    error_message = "dashboard names are account-wide: exactly two here, gkoi-prod2-home and gkoi-prod2-cdn"
+  }
+  # The additional CloudFront metrics: on for exactly these six distributions.
+  assert {
+    condition = { for k, s in aws_cloudfront_monitoring_subscription.cdn :
+      k => "${s.distribution_id} ${s.monitoring_subscription[0].realtime_metrics_subscription_config[0].realtime_metrics_subscription_status}"
+      } == {
+      labs = "E28154TBILFIGK Enabled"
+      cdn  = "E16YQ7HYLBQUPQ Enabled"
+      dl   = "E27Z0UTJK9ZKID Enabled"
+      www  = "E32GUUVFJFZWS7 Enabled"
+      live = "E18952ZBU48RL9 Enabled"
+      vod  = "E2LXDFW5VZ1UHD Enabled"
+    }
+    error_message = "the additional metrics are not on for exactly the six distributions"
+  }
+  # The CDN dashboard: every metric with its statistic, per distribution, from us-east-1 / Global.
+  assert {
+    condition = (
+      alltrue([for w in jsondecode(aws_cloudwatch_dashboard.cdn.dashboard_body).widgets : w.properties.region == "us-east-1"]) &&
+      toset(flatten([for w in jsondecode(aws_cloudwatch_dashboard.cdn.dashboard_body).widgets : [
+        for m in w.properties.metrics : "${join(" ", slice(m, 0, 6))} ${try(m[6].stat, w.properties.stat)}"
+        ]])) == toset(flatten([
+        for id in ["E28154TBILFIGK", "E16YQ7HYLBQUPQ", "E27Z0UTJK9ZKID", "E32GUUVFJFZWS7", "E18952ZBU48RL9", "E2LXDFW5VZ1UHD"] : [
+          for m in ["CacheHitRate Average", "OriginLatency p50", "OriginLatency p95", "4xxErrorRate Average", "401ErrorRate Average",
+          "403ErrorRate Average", "404ErrorRate Average", "5xxErrorRate Average", "BytesDownloaded Sum"] :
+          "AWS/CloudFront ${split(" ", m)[0]} DistributionId ${id} Region Global ${split(" ", m)[1]}"
+        ]
+      ]))
+    )
+    error_message = "a CDN graph is missing, or reads another metric, statistic, distribution or region"
   }
   # Every graph reads us-east-1 and this side's own load balancer, databases, Valkey nodes, disk and services.
   assert {
