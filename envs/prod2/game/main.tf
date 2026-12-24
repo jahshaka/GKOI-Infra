@@ -91,6 +91,16 @@ locals {
     { for k, s in data.aws_secretsmanager_secret.stats_key : k => s.arn },
   )
 
+  # The same three secrets in us-west-2, for the box role only: a box whose /etc/gkoi-game/config.json still says us-west-2
+  # can read its keys until it takes the new config. SPEC-PROD-OREGON-REMOVAL-V1 B3 removes this, the two resources below
+  # and data.stats_key_usw2 (before the stats stack drops its MATCHD_KEY_* secrets: the lookup needs them).
+  secret_arns_usw2 = {
+    for k, v in local.enabled : k => concat(
+      [aws_secretsmanager_secret.match_server_key.arn, aws_secretsmanager_secret.results_key.arn],
+      [for r, s in data.aws_secretsmanager_secret.stats_key_usw2 : s.arn if r == k],
+    )
+  }
+
   # ---- per-region config (the SSM parameter's body; the module adds the EIP + ASG facts) ------------------------
   config = {
     for k, v in local.enabled : k => {
@@ -119,7 +129,8 @@ locals {
         # a reference, so the config (and through it the ASG) waits for the uploads
         uploaded = length([for o in aws_s3_object.bundle : o.key])
       }
-      secrets_region = "us-west-2"
+      # one region for every ARN below (the box reads them all with --region secrets_region)
+      secrets_region = "us-east-1"
       secrets = {
         match_server_key = local.match_server_key_arn
         results_key      = local.results_key_arn
@@ -140,7 +151,12 @@ locals {
 
   live_records = { for k, v in local.enabled : k => v.manage_live_records ? local.names[k].live : [] }
   acme_names   = { for k, v in local.enabled : k => distinct(concat(local.names[k].rehearsal, local.names[k].live)) }
-  secret_arns  = { for k, v in local.enabled : k => compact([local.match_server_key_arn, local.results_key_arn, local.ticket_secret_arn[k], local.stats_key_arn[k]]) }
+  secret_arns = {
+    for k, v in local.enabled : k => concat(
+      compact([local.match_server_key_arn, local.results_key_arn, local.ticket_secret_arn[k], local.stats_key_arn[k]]),
+      local.secret_arns_usw2[k],
+    )
+  }
 
   bundle_object_arns = [
     "arn:aws:s3:::${var.bundle_bucket}/${var.bundle_prefix}/*",
@@ -148,8 +164,8 @@ locals {
     "arn:aws:s3:::${var.bundle_bucket}/warroom-game/tool/*",
   ]
 
-  match_server_key_arn = aws_secretsmanager_secret.match_server_key.arn
-  results_key_arn      = aws_secretsmanager_secret.results_key.arn
+  match_server_key_arn = data.aws_secretsmanager_secret.match_server_key.arn
+  results_key_arn      = data.aws_secretsmanager_secret.results_key.arn
 }
 
 # The plan stops here, naming what is missing, before anything is created.
@@ -219,8 +235,20 @@ data "aws_ecr_image" "game_apse1" {
   image_digest    = local.release_digest
 }
 
-# --- the secrets (us-west-2; values are NEVER in Terraform: put them with the CLI — README "Secrets") -----------
+# --- the secrets (values are NEVER in Terraform: put them with the CLI — README "Secrets") ------------------------
 
+# What the boxes read: us-east-1, made by the va-secrets stack under the same names, only LOOKED UP here.
+data "aws_secretsmanager_secret" "match_server_key" {
+  provider = aws.use1
+  name     = var.match_server_key_secret
+}
+
+data "aws_secretsmanager_secret" "results_key" {
+  provider = aws.use1
+  name     = var.results_key_secret
+}
+
+# The old us-west-2 pair: named in no box config any more, only in the box roles (local.secret_arns_usw2).
 resource "aws_secretsmanager_secret" "match_server_key" {
   name                    = var.match_server_key_secret
   description             = "GKOI prod2 game boxes: our match-server key (gk_..., invites:read + plays:write) as matchd key_file text"
@@ -240,10 +268,17 @@ data "aws_secretsmanager_secret" "ticket" {
   name     = each.value
 }
 
-# matchd 0.13.0+ (War Room 2.0): the statistics push key, one per region. The secrets belong to the STATS stack
-# (envs/prod2/stats: gkoi/prod2/stats/MATCHD_KEY_<k>, the same bytes statd holds for that region) and are only LOOKED UP
-# here (us-west-2). The box writes it as stats-push-<k>.key; without a value matchd runs with its push OFF.
+# matchd 0.13.0+ (War Room 2.0): the statistics push key, one per region. The secrets are made by the va-secrets stack
+# (us-east-1: gkoi/prod2/stats/MATCHD_KEY_<k>, the same bytes statd holds for that region) and are only LOOKED UP here.
+# The box writes it as stats-push-<k>.key; without a value matchd runs with its push OFF.
 data "aws_secretsmanager_secret" "stats_key" {
+  provider = aws.use1
+  for_each = var.stats_key_secret_prefix == "" ? {} : { for k, v in local.enabled : k => "${var.stats_key_secret_prefix}${k}" }
+  name     = each.value
+}
+
+# The old us-west-2 copies (the stats stack's), for the box roles only (local.secret_arns_usw2).
+data "aws_secretsmanager_secret" "stats_key_usw2" {
   for_each = var.stats_key_secret_prefix == "" ? {} : { for k, v in local.enabled : k => "${var.stats_key_secret_prefix}${k}" }
   name     = each.value
 }
