@@ -1,5 +1,11 @@
 # The website's PROD split into three ECS services — the staged switch
 
+> **Historical. Done on 2026-12-18, in us-west-2.** Since 2026-12-23 the site runs in us-east-1, and the stacks this runbook
+> names were removed on 2026-12-24 (SPEC-PROD-OREGON-REMOVAL-V1). Do not run its steps or its undo as written. For what still
+> applies ("Why the rollout check", "Afterwards: releases", "Alarms") read `va-compute`, `va-edge-alb`, `va-observability` for
+> `compute`, `edge-alb`, `observability`. Releases: the workspace's `docs/runbooks/RELEASE.md`.
+> `tools/tests/site-roles/steps.sh`, named below, still loops over the two removed stacks.
+
 > **UNDO ORDER (only if the platform breaks, on the operator's word): D → C → A4 → A3.** Never undo C while `cms` is the
 > front end (edge-alb's plan refuses it: it reads compute's `cms_roles.frontend_role`). Each undo is applied AND steady
 > (`tools/site-roles-rollout-check`) before the next.

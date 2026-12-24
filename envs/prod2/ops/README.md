@@ -1,5 +1,10 @@
 # `envs/prod2/ops` — SQL on prod 2's RDS from the dev box
 
+> **Historical. This stack is an empty shell since 2026-12-24** (SPEC-PROD-OREGON-REMOVAL-V1 A3). The same pieces with the same
+> names live in us-east-1, stack **`envs/prod2/va-ops`**; `prod-psql.sh` uses that one. How the task works, below, still holds:
+> read `va-ops`, `va-compute`, `va-data` for `ops`, `compute`, `data`, and `iam/gkoi-orchestrator-va.json` for `-ops.json`.
+> Do not follow "Apply order" here.
+
 Each app's own RDS instance (`gkoi-prod2-pg-{cms,engine,fm}`; the old shared `gkoi-prod2-pg` was retired on
 2026-12-18) is private to the VPC. The orchestrator's prod tools (GKOIBuilder_AI `scripts/session-tools/`:
 `prod-psql.sh`, and on it `prodop.sh`, `mintlink-prod.sh`, `prod-del-ids.sh`, `stale-members.py`, `mac-readback.py`)

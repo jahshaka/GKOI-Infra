@@ -1,5 +1,11 @@
 # Retire the OLD shared database and cache on PROD (`gkoi-prod2-pg` + `gkoi-prod2-valkey`)
 
+> **Historical. Done on 2026-12-18.** Since then the whole us-west-2 control plane was removed too (2026-12-24,
+> SPEC-PROD-OREGON-REMOVAL-V1): `db-restore` with its transit bucket is gone, and `compute` and `ops` are empty shells. **What
+> still holds:** the snapshots are in **us-west-2**, and step 9 (three log groups in `data`, on or after 2027-01-17). `db-restore`'s
+> log group is no longer in Terraform: delete it by hand then. **"Restore":** no product's subnet or security group is left in
+> us-west-2. Make new ones there, or copy the snapshot to us-east-1 first.
+
 > **WHAT CANNOT BE UNDONE: step 7.** It deletes the RDS instance `gkoi-prod2-pg` and the ElastiCache group
 > `gkoi-prod2-valkey`. After it, the way back is a RESTORE from their final snapshots into NEW resources (section
 > "Restore" below) — never the same instances, endpoints or auth token. Every other step is a code-only undo.

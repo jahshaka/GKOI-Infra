@@ -3,9 +3,11 @@
 PLAN-AWS-MIGRATION-PROD2-V1 §P6 (+ R2). One ASG of ONE EC2 instance per enabled region (`var.game_regions`: usw2 /
 euc1 / use1 / apne1 — Tokyo added 2026-11-11, "Tokyo" below — / apse1, "Singapore (apse1)" below), each running the War Room game
 stack (matchd + wasm-gateway + one UnrealServer per match) through the War Room's OWN hosting tool `ops/warroom-game`
-(GKOIBuilder_AI). The two live game boxes (usw2 `i-08b3f695d885fe5bb`, euc1 `i-0d024ca1ecbc63523`, default VPC, hand-made
-on 2026-11-07) are NOT touched by this stack: the new boxes come up beside them on rehearsal names, then take the live
-names one region at a time.
+(GKOIBuilder_AI). All five regions are live. (Before this stack there were two hand-made boxes, usw2 and euc1; what this file
+says about "the live boxes" and taking over their names is from that first switch, 2026-11.)
+
+**Since 2026-12-24** every box reads its keys in us-east-1 and the us-west-2 copies are deleted
+(SPEC-PROD-OREGON-REMOVAL-V1 B1–B3). The Ubuntu image is pinned per region (`ami_ids`); move a pin on purpose.
 
 State: `prod2/game/terraform.tfstate`.
 

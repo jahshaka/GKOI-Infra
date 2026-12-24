@@ -8,8 +8,10 @@ says so: `{"home":"use1","idle_boot":[],"hold":[]}`. The step-by-step release is
 | `va-compute` | website, engine api, file server. **Every release applies this one** |
 | `va-edge-alb` | the public + internal load balancers: applied when hosts or the site's api paths change |
 | `va-network` `va-data` `va-secrets` `va-stats` `va-observability` `va-ops` | live in us-east-1, not part of a normal release |
-| `media` `game` | unchanged by the move: the boxes of the five regions. `game` keeps its state, secrets and home registry in us-west-2 |
-| `compute` `edge-alb` `data` `network` `stats` `observability` `ops` | **the stopped Oregon side: never applied for a release.** Kept until the operator says delete |
+| `media` `game` | the boxes of the five regions. The game boxes read their keys in us-east-1 (`secrets_region`) since 2026-12-24; the image registry they come from starts in us-west-2 |
+| `network` `data` `stats` `observability` | trimmed on 2026-12-24 to what is still live: the five media / game networks · two us-west-2 buckets · the stats image repositories, CloudFront and DNS · the box log groups and the streaming dashboard. Not part of a normal release |
+| `compute` `edge-alb` `ops` `rehearsal` `db-restore` | **empty shells.** What they held in us-west-2 was removed on 2026-12-24 (SPEC-PROD-OREGON-REMOVAL-V1). Only `removed` blocks are left; never apply them |
+| `va-move` | destroyed on 2026-12-24. **Never apply it:** its code is still here and would make the move's tasks again |
 
 CodeBuild, the build bucket and every Terraform state stay in us-west-2, whatever the home is (`lib/gkoi-tools.sh`:
 `GKOI_BUILD_REGION` / `GKOI_HOME_REGION`).
@@ -24,7 +26,7 @@ the checkout it is started from, so a stale worktree applies old pins. The War R
 | `gkoi-tag <repo> (--gate-log F \| --yes) [--push]` | cut `gkoi-YYYY.MM.DD-N` (UTC, next free N) on the repo's current commit after its gate passed |
 | `gkoi-release <repo> <tag> [--dry-run] …` | zip the tag from the local checkout → S3 → CodeBuild gate + build + push → `envs/prod2/releases/<repo>.json`; aisolver-www also writes one pin per service (`roles`: frontend / api / worker) and takes `--only frontend` (a PAGE-ONLY release, the only partial one; refused on a migration, an `infra/roles/` change, a view the api / worker code reaches (`tools/lib/site-views-reached.py`) or any other non-page file — `tools/lib/site-roles.sh`); va-compute's preflight enforces the pin rule on the file |
 | `gkoi-infra-run <stack> plan\|apply\|destroy …` (destroy: `loadtest`, and `va-*` with limits, below) | zip this repo → S3 → the `gkoi-infra-runner` CodeBuild project → stream its log |
-| `gkoi-rehearsal [--only K,K] [--seconds N] [--parallel] [--config F] [--dry-run]` | the private go-live rehearsal: the one-off ECS task `gkoi-prod2-rehearsal-driver` (stack `rehearsal`) — every media region: session, 60 s RTMPS publish, live + LL-HLS via the origin and the engine, recording + thumbnails + MP4 in the scratch bucket; follows the log, exits with the driver's PASS/FAIL code. **Not moved to us-east-1:** the tool and its stack still use us-west-2, the stopped side, so do not use it until that is changed |
+| `gkoi-rehearsal [--only K,K] [--seconds N] [--parallel] [--config F] [--dry-run]` | the private go-live rehearsal: the one-off ECS task `gkoi-prod2-rehearsal-driver` (stack `rehearsal`) — every media region: session, 60 s RTMPS publish, live + LL-HLS via the origin and the engine, recording + thumbnails + MP4 in the scratch bucket; follows the log, exits with the driver's PASS/FAIL code. **Not usable:** its stack was removed on 2026-12-24 and the tool refuses to start. Real-path tests run on DEV |
 | `gkoi-media-move status\|drain\|undrain\|roll [--only KEY[,KEY]]` | the five media boxes over SSM: what each holds; stop / allow new stream-key streams; take the applied `media` config (containers recreated, drain cleared). **For a release always `--only <one region>`** (without it: all five at once), idle only, after a drain and five minutes for DNS (the tool does not wait). A busy box refuses, and the tool cannot override that. A drain does not stop app / browser go-lives; `status` does not see a stream key in standby (ask the engine database). `roll` refuses unless the old `engine-api` in us-west-2 is at 0 tasks or deleted, and the one in us-east-1 is healthy (it no longer reads the move's markers). Exit 0 = every box asked for did it (`status`: and is idle). Offline test: `tools/tests/media-move/run.sh` |
 | `gkoi-move-check idle\|pre\|post` | read-only: does the control plane in us-east-1 answer as it must. `post` asks the real names through DNS and CloudFront and compares the builds with the committed pins |
 | `gkoi-origin-header check\|set\|stage\|push\|promote\|abort\|repair\|remove\|wait [--dry-run]` | the `X-Origin-Verify` origin header of the hand-managed CloudFront distributions www / cdn / labs and the secret `gkoi/prod2/edge/site-origin` behind it (va-edge-alb's site-origin lock; where the tool's own messages say "edge-alb apply", it is `va-edge-alb` now — the root README has the order of the roll-out and of a rotation); never prints the value; refuses every step that would 403 the site. Offline test: `tools/tests/origin-header/run.sh` |
@@ -114,8 +116,8 @@ tools/gkoi-infra-run registry apply                      # clean tree only; asks
 tools/gkoi-infra-run va-compute apply --allow-destroy --yes    # ALLOW_DESTROY=yes: the runner refuses deletes without it
 ```
 
-With home = `use1` the runner refuses an apply of the old `compute`, `data` and `stats` unless their old services are stopped
-(`tools/tf-run.sh`). They ARE stopped, so that guard does not stop you today, and it does not cover `edge-alb`: check the
+With home = `use1` the runner still asks us-west-2 whether the old services are stopped before an apply of `compute`, `data` or
+`stats` (`tools/tf-run.sh`). The old cluster is deleted, which counts as stopped, so that guard does not stop you: check the
 stack name yourself. `destroy` of a `va-*` stack is refused while home = `use1`, except `va-move`.
 
 It zips the repo (`git archive HEAD`, or `--worktree`: tracked + untracked minus `.gitignore`, so `.terraform/` and
@@ -135,11 +137,11 @@ README). Offline test of the build step itself: `tools/tests/tf-run/run.sh` (fak
 ## Databases
 
 Each product has its own stores (SPEC-PROD-NO-CROSSOVER-V1), in us-east-1 since 2026-12-23 (stack `va-data`; the buckets stayed
-in us-west-2). The old databases in us-west-2 are fenced and frozen. The move's tools (`gkoi-move-db`,
+in us-west-2). The old databases in us-west-2 were removed on 2026-12-24; their snapshots are kept (SPEC-PROD-OREGON-REMOVAL-V1 §4). The move's tools (`gkoi-move-db`,
 `-efs`, `-dns`, `-secrets`, `gkoi-home-services`) went with the move's copy tasks (SPEC-PROD-OREGON-REMOVAL-V1 P4d).
 Two earlier database moves were one-time jobs and their tools are gone: the 2026-11 Lightsail → RDS move (`gkoi-db-dump`, `gkoi-db-restore`, retired 2026-11-17)
 and the 2026-12-17 split onto the product stores (`gkoi-db-split`, its copy / key-carry tasks, `envs/prod2/db-home.json`
 and `iam/gkoi-orchestrator-db-split.json`, retired 2026-12-18 together with the old shared `gkoi-prod2-pg` /
 `gkoi-prod2-valkey`: `docs/runbooks/RETIRE-OLD-SHARED-STORES.md`, which also outlines a restore from their final
 snapshots). SQL on a product's database: the workspace's `scripts/session-tools/prod-psql.sh` (task from stack `va-ops`). It reads us-east-1
-by default since 2026-12-24; `PROD_PSQL_REGION` overrides it.
+by default since 2026-12-24; there is no database left in us-west-2 for `PROD_PSQL_REGION` to point at.

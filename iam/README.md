@@ -5,7 +5,11 @@
 `-night`, `-sprint`); the runner role may not edit it, so these files are attached by the operator or an AWS MCP
 sign-in, never by a stack.
 
-- `gkoi-orchestrator-ops.json` — what `scripts/session-tools/prod-psql.sh` (GKOIBuilder_AI) needs to run SQL on prod 2's
+> **Since 2026-12-24 the us-west-2 control plane is gone** (SPEC-PROD-OREGON-REMOVAL-V1). Four files here name only objects in
+> us-west-2 that no longer exist: `-ops`, `-origin-lock`, `-site-roles-door`, `-stats-bootstrap`. They grant nothing useful
+> now. The one in use is **`-va`**. Clean-up of the files and of the live copies is that spec's B5: shown to the operator first.
+
+- `gkoi-orchestrator-ops.json` — **historical: us-west-2, its objects were removed 2026-12-24; `prod-psql.sh` works through `-va` (below).** What `scripts/session-tools/prod-psql.sh` (GKOIBuilder_AI) needs to run SQL on prod 2's
   RDS through the `ops` stack's task: `ssm:GetParameter` on `/gkoi/prod2/ops/psql-run-config`; `ecs:RunTask` on the
   three `gkoi-prod2-ops-psql-{cms,engine,fm}` families, only in cluster `gkoi-prod2`; `iam:PassRole` on
   `/gkoi/gkoi-prod2-exec-ops-psql` only, only to ECS tasks; `ecs:DescribeTasks` in that cluster; `logs:GetLogEvents` on
@@ -21,7 +25,7 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 gkoi-aws ssm get-parameter --name /gkoi/prod2/ops/psql-run-config --query Parameter.Value --output text
 ```
 
-- `gkoi-orchestrator-origin-lock.json` — `secretsmanager:GetSecretValue`, `ListSecretVersionIds` and
+- `gkoi-orchestrator-origin-lock.json` — **names the us-west-2 secret, removed 2026-12-24. The live one is in us-east-1 (`va-secrets`): a us-east-1 twin of this file is needed before the lock is ever switched on.** `secretsmanager:GetSecretValue`, `ListSecretVersionIds` and
   `UpdateSecretVersionStage` on the ONE secret `gkoi/prod2/edge/site-origin` (edge-alb's site-origin lock, README "The
   site-origin lock"). `tools/gkoi-origin-header` needs it from the FIRST roll-out on: `set` reads the stored value back
   (to prove it has no trailing newline) before it goes to CloudFront, `check` compares CloudFront's header with the
@@ -36,7 +40,7 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 gkoi-aws secretsmanager list-secret-version-ids --secret-id gkoi/prod2/edge/site-origin --query 'length(Versions)'
 ```
 
-- `gkoi-orchestrator-site-roles-door.json` — `secretsmanager:GetSecretValue` on the ONE secret
+- `gkoi-orchestrator-site-roles-door.json` — **historical: the us-west-2 secret, removed 2026-12-24; the switch it served was finished 2026-12-18.** `secretsmanager:GetSecretValue` on the ONE secret
   `gkoi/prod2/edge/site-roles-door` (edge-alb's private door to the site's API service, GKOIBuilder SPEC-SITE-ROLES-V1
   §6 (3); docs/runbooks/SITE-ROLES-PROD-SWITCH.md). `tools/site-roles-door-check put-secret` reads the stored value
   back (to prove it is byte-exact) and `door --from-secret` reads it for the checks — never printed. (Storing uses the
@@ -48,8 +52,10 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 ```
 
 - `gkoi-orchestrator-va.json` — the move to us-east-1 (GKOIBuilder SPEC-PROD-MOVE-TO-VIRGINIA-V3 B6): the `ops` policy's
-  us-east-1 twin (`envs/prod2/va-ops`), and what `tools/gkoi-move-*` and `gkoi-home-services` call. Attach it by hand
-  after `va-move` is applied, before the proofs. **Accept this first:** it names no `GetSecretValue`, but a RunTask caller
+  us-east-1 twin (`envs/prod2/va-ops`), and what `tools/gkoi-move-*` and `gkoi-home-services` called. **State 2026-12-24:** those
+  tools are retired and `va-move` is destroyed; only the SQL task's part is still needed. The move statements are still in the
+  file and are to be taken out (SPEC-PROD-OREGON-REMOVAL-V1 B5). The rest of this entry is from before the move.
+  **Accept this first:** it names no `GetSecretValue`, but a RunTask caller
   may override a container's command, and the move tasks hold the NEW databases' master passwords and roles that read the
   secrets they copy; with the right to read their logs its holder could print them (the risk written at `stats-bootstrap`
   below). When `va-move` goes (G4), take the move statements out; the SQL task's part stays. A role's inline policies may
@@ -61,8 +67,8 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 ```bash
 aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-va \
   --policy-document file://iam/gkoi-orchestrator-va.json
-# check from the dev box (prints the markers, no AccessDenied):
-gkoi-aws ssm get-parameter --region us-east-1 --name /gkoi/prod2/move/state --query Parameter.Value --output text
+# check from the dev box (prints the run config, no AccessDenied; the move's markers are gone):
+gkoi-aws ssm get-parameter --region us-east-1 --name /gkoi/prod2/ops/psql-run-config --query Parameter.Value --output text
 ```
 
 - `gkoi-orchestrator-upgrade-page.json` — what `tools/gkoi-upgrade-page` (the maintenance-page switch,
@@ -82,7 +88,7 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
   INLINE policy on `gkoi-orchestrator`, detached on 2026-12-17 after the switch; before deleting the file the runbook
   checks it is absent: `aws iam list-role-policies --role-name gkoi-orchestrator` must not list it.)
 
-- `gkoi-orchestrator-stats-bootstrap.json` — **not attached; attaching it would let its holder read the RDS master
+- `gkoi-orchestrator-stats-bootstrap.json` — **historical: the us-west-2 bootstrap task was removed 2026-12-24 and us-east-1 has none.** **Not attached; attaching it would let its holder read the RDS master
   password via RunTask overrides plus the log; only for a future orchestrator-run bootstrap, after that risk is
   accepted.** (A RunTask caller may override the container's command — e.g. to print `PGPASSWORD`, which the task's
   execution role injects from the RDS-managed master secret — and this policy also grants reading the task's log.) The

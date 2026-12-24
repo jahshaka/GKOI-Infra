@@ -1,5 +1,9 @@
 # `envs/prod2/rehearsal` — the PRIVATE go-live rehearsal of prod 2
 
+> **Historical. Removed on 2026-12-24** (SPEC-PROD-OREGON-REMOVAL-V1 A2): the stack is an empty shell and `tools/gkoi-rehearsal`
+> refuses to start. It was never moved to us-east-1. Only the scratch bucket is left (stack `data`, empty). Real-path tests run
+> on DEV. The text below is how it worked; do not follow it.
+
 One command proves, per media region (usw2 / euc1 / use1), the whole streaming path of the GKOI Live app against the
 ECS engine and the EC2 media boxes — before any DNS moves and with nothing live touched:
 

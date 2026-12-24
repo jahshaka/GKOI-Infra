@@ -2,9 +2,14 @@
 
 Terraform for account 127214190346 (PLAN-AWS-MIGRATION-PROD2-V1 in GKOIBuilder_AI `docs/specs/`).
 
-- **Regions:** us-west-2 (home: control plane + data), eu-central-1, us-east-1 (media + game); ap-northeast-1 (Tokyo,
-  enabled 2026-11-11: media ONLY — its game box stays off in `envs/prod2/game`; `envs/prod2/media/README.md` "Adding
-  Tokyo (apne1)").
+- **Regions:** **us-east-1 is the home** (control plane + data) since 2026-12-23. Media + game boxes run in us-west-2,
+  eu-central-1, us-east-1, ap-northeast-1 and ap-southeast-1. us-west-2 also keeps the buckets, the primary image registry,
+  CodeBuild and every Terraform state. The old us-west-2 control plane was **removed on 2026-12-24** (GKOIBuilder_AI
+  `docs/specs/SPEC-PROD-OREGON-REMOVAL-V1.md`; its snapshots are kept).
+- **Old names in this file.** The control plane's stacks are now `va-<name>`. Where an older section says `edge-alb`, `compute`
+  or `ops`, read `va-edge-alb`, `va-compute`, `va-ops`; for the databases, caches and disks `va-data`; for the home network
+  `va-network`; for secrets `va-secrets`. Add `--region us-east-1` to a hand-typed `aws ecs`, `elbv2`, `secretsmanager` or `logs`
+  command for the control plane. Releases: GKOIBuilder_AI `docs/runbooks/RELEASE.md`.
 - **Rule (operator 2026-11-10):** the full infrastructure is built properly (ALB, NAT, endpoints, RDS, Valkey, EFS, CloudFront,
   Secrets Manager/KMS, CloudWatch, CI); only SERVER COUNTS stay minimal — every ECS service and ASG min 1 / max 1 until raised.
 - **No secrets in this repo.** Values live in Secrets Manager; Terraform state lives in the encrypted, versioned S3 bucket
@@ -33,8 +38,12 @@ modules/
   media-box/             one region's media box: ASG (1) + launch template, EIP, SGs, /gkoi/ role, SSM config, DNS, alarms
   game-box/              one region's War Room game box: ASG (1) + launch template, EIP, SG, /gkoi/ role, SSM config, DNS, alarms
 envs/prod2/
-  network/  edge-alb/  data/  registry/  observability/  compute/  media/  rehearsal/  game/  ops/  stats/   one state file each: prod2/<stack>/terraform.tfstate
-  releases/<repo>.json   the pinned image digests gkoi-release records (compute reads them)
+  va-network/  va-edge-alb/  va-data/  va-secrets/  va-compute/  va-stats/  va-observability/  va-ops/   the control plane in us-east-1
+  media/  game/  registry/  upgrade-page/  network/  data/  stats/  observability/   the boxes, shared parts, and what stays in us-west-2
+  compute/  edge-alb/  ops/  rehearsal/  db-restore/   empty shells since 2026-12-24;  va-move/ = destroyed, never apply
+                         one state file each: prod2/<stack>/terraform.tfstate
+  control-home.json      where the control plane runs (use1); the tools read it
+  releases/<repo>.json   the pinned image digests gkoi-release records (va-compute reads them)
 iam/                     policies for the hand-made gkoi-orchestrator role (attached by the operator; iam/README.md)
 ```
 
@@ -44,23 +53,27 @@ The state bucket, lock table, runner project and its role were created by hand i
 
 | Stack | Creates | Reads (never changes) |
 |---|---|---|
-| `network` | A VPC per enabled region (usw2 10.10/16, euc1 10.20/16, use1 10.30/16, apne1 10.40/16), 2 AZs, public + private /20s, IGW; ONE NAT gateway in usw2 (`home_nat_mode = per_az` for one per AZ); S3 gateway endpoint everywhere; interface endpoints in usw2 (ecr.api, ecr.dkr, secretsmanager, logs, ssm, ssmmessages, ec2messages, kms, sts); peering usw2 ↔ each spoke with routes in every route table; flow logs (ALL, 10-min aggregation) to `/gkoi/prod2/vpc-flow/<region>` (7 days) + the role `/gkoi/gkoi-prod2-vpc-flow-logs`; each VPC's default SG locked; the shared `gkoi-prod2-ecs-tasks` SG | — |
-| `edge-alb` | The public ALB `gkoi-prod2-alb` (usw2, 2 AZs, deletion protection on); an ACM cert for engine / files / origin-www / origin-cdn / origin-labs / origin-live `.gkoi.com` with its DNS-validation CNAMEs; HTTP→HTTPS 301; HTTPS default 404; host rules → target groups `cms` (origin-www/cdn/labs + www — behind the site-origin lock, below; the apex 301s to www), `engine-api` (engine), `fm-api` (files: public paths for all, the rest from `cms_source_cidrs` only), `fm-web` (no host: the FM admin is reached through the site's admin mount); the origin-live lock (below); ALB↔tasks SG rules; the INTERNAL ALB `gkoi-prod2-engine-internal` (:3000, `/internal/*` + health → target group `gkoi-prod2-engine-api-int`; from every peered edge VPC — the media boxes' path to the engine api, output `engine_internal`) | Route 53 zone `gkoi.com`; secret `gkoi/edge/live-origin`; network state. Creates the EMPTY secret `gkoi/prod2/edge/site-origin` |
-| `data` | Each product's OWN stores (SPEC-PROD-NO-CROSSOVER-V1, `modules/product-store`): RDS PostgreSQL 16 `gkoi-prod2-pg-{cms,engine,fm,stats}` (db.t4g.small Multi-AZ, gp3 20→100 GiB, encrypted, 7-day backups, deletion protection + a final snapshot, master password managed by RDS, parameter group `gkoi-prod2-pg16-<p>`: `rds.force_ssl=1` + slow/lock/temp/autovacuum/connection logging, logs to CloudWatch 30 days); ElastiCache Valkey 8 `gkoi-prod2-valkey-{cms,engine,fm}` (cache.t4g.small + one replica, failover, `maxmemory-policy noeviction`, TLS + at-rest encryption, auth token in `gkoi/prod2/<p>/valkey` with a `rediss://` URL); each admits only its product's task SG (the engine's Valkey also the media boxes). The old shared `gkoi-prod2-pg` / `gkoi-prod2-valkey` were retired on 2026-12-18 (`docs/runbooks/RETIRE-OLD-SHARED-STORES.md`; only their log groups stay until 2027-01-17); EFS `gkoi-prod2-cms` (encrypted, general purpose, elastic throughput, AWS Backup on, TLS-only policy) + the access point `/cms-content` at uid/gid 33; SGs: each store admits only the ECS tasks SG; the rehearsal's scratch recordings bucket `gkoi-prod2-rehearsal-vods-127214190346` (private, 3-day expiry); the engine's private archive of deleted recordings `gkoi-prod2-vod-archive-127214190346` (1.1.8 P7: private, SSE-S3, TLS only, no expiry, `prevent_destroy`) | network state |
-| `registry` | ECR `gkoi/{cms-server, cms-nginx, engine-api, engine-worker, engine-web, media-agent, media-origin, mediamtx, fm-api, fm-worker, fm-web, warroom-game}` (immutable tags, scan on push, keep last 20); registry replication of `gkoi/*` to euc1 + use1 with creation templates there; CodeBuild `gkoi-build-{aisolver-www, mikaido, filemanager}` (privileged, BUILD_GENERAL1_LARGE, S3 source `<repo>/source.zip`, local Docker layer cache), each with role `/gkoi/gkoi-build-<repo>` (read `<repo>/*`, read/write `cache/<repo>/*`, push its own repos, write `/gkoi/codebuild/<repo>`) | bucket `gkoi-build-sources-127214190346` |
-| `observability` | Log groups (30 days): `/gkoi/prod2/ecs/<service>`, `/gkoi/prod2/ops`, `/gkoi/prod2/{media,game}/<region>/{container,syslog,bootstrap}` per enabled region; dashboard `gkoi-prod2` (ALB, RDS, Valkey, EFS); alarms → `gkoi-ops-alerts` (usw2): RDS CPU / storage / memory / connections, Valkey memory / CPU, ALB 5xx, per-target-group unhealthy hosts, EFS IO limit | the `gkoi-ops-alerts` topics; network, edge-alb and data state |
-| `media` | Per enabled media region (usw2, euc1, use1, apne1 — all four by default; a map turns one off): an ASG of ONE EC2 media box (`m6in.xlarge` since the 2026-12-07 ruling — was `m7i.xlarge`; Ubuntu 24.04, SSM only; fq + BBR pacing), its EIP, SGs (public RTMPS / ICE / CloudFront→443; the engine's private pool ports), role `/gkoi/gkoi-prod2-media-<key>`, `/gkoi/prod2/media/<key>/config`, rehearsal A records, alarms; once: the box bundle in the sources bucket, the usw2 box's rules on Valkey + the internal ALB. README in `envs/prod2/media/` | network, edge-alb (`engine_internal`), data, observability state; `gkoi/ci-nginx` in each region's ECR; the engine + origin-verify secrets (ARNs); `releases/mikaido.json`; zone `gkoi.com` |
-| `compute` | ECS cluster `gkoi-prod2` (Container Insights, FARGATE); services `cms`, `engine-api`, `engine-worker`, `fm-api`, `fm-worker`, `fm-web` (each held at 0 while in `parked_services` — default all; `rehearsal = true` points the engine at the scratch bucket only); migrator task definitions `gkoi-prod2-{cms,engine,fm}-migrate` (the migration-time `gkoi-prod2-cms-content-sync` task and its secret `cms/CONTENT_SYNC_SSH_KEY` were removed on 2026-11-17 with the Lightsail site box); 29 EMPTY secrets `gkoi/prod2/<app>/<NAME>` (cms 10, engine 13, fm 6 since 1.1.8 P7); execution roles `/gkoi/gkoi-prod2-exec-{cms,engine,fm}` + task roles `/gkoi/gkoi-prod2-task-*`; log group `/gkoi/prod2/ecs/engine-edge` | network, edge-alb, data, registry state; the existing `gkoi/edge/live-origin` secret (ARN only); the buckets `gkoi-beta-vods` / `gkoi-beta-files`; observability's log groups |
-| `game` | Per enabled game region (usw2, euc1, use1 on; apne1 defined + off — its VPC exists for the Tokyo media box): an ASG of ONE War Room game box (`t3a.xlarge` standard credits = the live boxes, Ubuntu 24.04, SSM only) running GKOIBuilder_AI's `ops/warroom-game` from the release's own source.zip, its EIP, SG (tcp 9443, tcp + udp 8443), role `/gkoi/gkoi-prod2-game-<key>`, `/gkoi/prod2/game/<key>/config`, rehearsal A records `game-/gw-<key>-p2` (the live names behind `manage_live_records`), alarms; once: the EMPTY secret `gkoi/prod2/game/match-server-key`, the box bundle. README in `envs/prod2/game/` | network, observability state; `releases/warroom-game.json` (gkoi-release warroom-game); `gkoi/warroom-game` in each region's ECR; zone `gkoi.com` |
-| `rehearsal` | The private go-live rehearsal driver: task definition `gkoi-prod2-rehearsal-driver` (Node 22 Alpine from ECR Public + ffmpeg; the driver inlined), roles `/gkoi/gkoi-prod2-{exec,task}-rehearsal-driver`, log group `/gkoi/prod2/ecs/rehearsal-driver`, SSM `/gkoi/prod2/rehearsal/run-config`. README in `envs/prod2/rehearsal/` | network, edge-alb, data, compute and media state; the gateway + origin-verify secrets (ARNs) |
-| `ops` | The orchestrator's SQL path to RDS (`prod-psql.sh` in GKOIBuilder_AI `scripts/session-tools/`): task definitions `gkoi-prod2-ops-psql-{cms,engine,fm}` (psql as the APP role, one transaction, read only unless asked, the result framed in its log), execution role `/gkoi/gkoi-prod2-exec-ops-psql` (no task role), log group `/gkoi/prod2/ecs/ops-psql` (1 day), SSM `/gkoi/prod2/ops/psql-run-config`. The caller needs `iam/gkoi-orchestrator-ops.json`. README in `envs/prod2/ops/` | data, compute, registry state; `gkoi/ci-postgres` |
-| `stats` | The statistics system (SPEC-STATS-ON-AWS-V1): ECR `gkoi/{statd,stats-app}`; then (`stage = "full"`) its own EFS `gkoi-prod2-stats` (statd's buffer, access point uid 1000 / 0700), SGs `gkoi-prod2-{statd,stats-app,stats-db-bootstrap,stats-efs}`, 9 EMPTY secrets `gkoi/prod2/stats/*`, services `statd` (min 0 / max 100 %) + `stats-app` in cluster `gkoi-prod2` (held at 0 while `parked`), the one-off task `gkoi-prod2-stats-db-bootstrap`, CloudFront `stats.gkoi.com` → `stats-origin.gkoi.com` (origin-header lock), `stats-admin.gkoi.com` straight to the ALB, rules 500–509 + an extra certificate on the HTTPS listener, a listener :8860 on the internal ALB, Route 53 records. On shared objects only SEPARATE rule / listener / certificate resources. The bootstrap is run by the operator's own AWS user (`iam/gkoi-orchestrator-stats-bootstrap.json` is NOT attached). README in `envs/prod2/stats/` | network, edge-alb, data, compute state; zone `gkoi.com`; the internal ALB `gkoi-prod2-engine-internal` (data source); `gkoi/ci-postgres` |
+| `network` | The media / game VPC per enabled region (usw2 10.10/16, euc1 10.20/16, use1 10.30/16, apne1 10.40/16, apse1 10.50/16), 2 AZs, public + private /20s, IGW, S3 gateway endpoint, locked default SG; flow logs (ALL, 10-min aggregation) to `/gkoi/prod2/vpc-flow/<region>` (7 days) + the role `/gkoi/gkoi-prod2-vpc-flow-logs`. No NAT, interface endpoint or peering since 2026-12-24 | — |
+| `va-network` | The control plane's OWN VPC in us-east-1, `gkoi-prod2-home-use1` (10.60/16; separate from use1's media / game VPC): 2 AZs, ONE NAT gateway, the nine interface endpoints (ecr.api, ecr.dkr, secretsmanager, logs, ssm, ssmmessages, ec2messages, kms, sts), peering to all five media / game VPCs with routes on both sides, flow logs, the ECS cluster `gkoi-prod2`, the shared `gkoi-prod2-ecs-tasks` SG and one task SG per product | network state |
+| `va-edge-alb` | The public ALB `gkoi-prod2-alb` (us-east-1, 2 AZs, deletion protection on), its certificate, HTTP→HTTPS 301, HTTPS default 404, the host and path rules → target groups `cms`, `cms-api`, `engine-api`, `fm-api` (files: public paths for all, the rest only from the home NAT's address, read from `va-network`), the origin-live and site-origin locks (below), ALB↔tasks SG rules; the INTERNAL ALB `gkoi-prod2-engine-internal` (:3000 `/internal/*` from every media VPC; the private listeners :3100 / :3200 for the site); the control-plane DNS records | Route 53 zone `gkoi.com`; the two origin secrets; va-network state |
+| `va-data` | Each product's OWN stores in us-east-1 (SPEC-PROD-NO-CROSSOVER-V1, `modules/product-store`): RDS PostgreSQL 16 `gkoi-prod2-pg-{cms,engine,fm,stats}` (db.t4g.small Multi-AZ, encrypted, backups, deletion protection + a final snapshot, master password managed by RDS, `rds.force_ssl=1`); ElastiCache Valkey 8 `gkoi-prod2-valkey-{cms,engine,fm}` (a replica, failover, `noeviction`, TLS, auth token in `gkoi/prod2/<p>/valkey`); each admits only its product's task SG (the engine's Valkey also the five media VPCs). The website's and the statistics' EFS disks | va-network state |
+| `data` | What is left in us-west-2: the recordings archive bucket, the empty rehearsal scratch bucket, the log groups of the shared stores retired on 2026-12-18 (until 2027-01-17). The old databases, caches and disk were removed on 2026-12-24 | — |
+| `va-secrets` | The secrets `gkoi/prod2/…` in us-east-1, EMPTY (values are put by hand, never in Terraform) | — |
+| `registry` | ECR `gkoi/{cms-server, cms-nginx, engine-api, engine-edge, engine-worker, engine-web, media-agent, media-origin, mediamtx, fm-api, fm-worker, fm-web, warroom-game}` in us-west-2 (immutable tags, scan on push, keep last 20) + the `ci-*` mirrors; replication of `gkoi/*` to the other four regions with creation templates there (the control plane pulls the us-east-1 replica); CodeBuild `gkoi-build-{aisolver-www, mikaido, filemanager, warroom-game}` (S3 source `<repo>/source.zip`), each with role `/gkoi/gkoi-build-<repo>` | bucket `gkoi-build-sources-127214190346` |
+| `va-observability` | The control plane's log groups in us-east-1, the dashboard `gkoi-prod2-home`, its alarms → us-east-1's `gkoi-ops-alerts` (ALB, target groups, RDS, Valkey, EFS), the streaming events (ingest watch) | va-data, va-edge-alb state |
+| `observability` | The boxes' log groups `/gkoi/prod2/{media,game}/<region>/{container,syslog,bootstrap}`, the dashboard `gkoi-prod2-streaming-event`; the old us-west-2 control-plane log groups until 2027-01-23 | the `gkoi-ops-alerts` topics |
+| `media` | Per enabled media region (usw2, euc1, use1, apne1, apse1; a map turns one off): an ASG of ONE EC2 media box (`m6in.xlarge`; Ubuntu 24.04, SSM only; fq + BBR pacing), its EIP, SGs (public RTMPS / ICE / CloudFront→443; the engine's private pool ports), role `/gkoi/gkoi-prod2-media-<key>`, `/gkoi/prod2/media/<key>/config`, DNS records, alarms; once: the box bundle in the sources bucket. README in `envs/prod2/media/` | network, va-edge-alb (`engine_internal`), data, observability state; `gkoi/ci-nginx` in each region's ECR; the engine + origin-verify secrets in us-east-1 (ARNs); `releases/mikaido.json`; zone `gkoi.com` |
+| `va-compute` | The services in the us-east-1 cluster: `cms`, `cms-api`, `cms-worker`, `engine-api`, `engine-worker`, `fm-api`, `fm-worker` (each held at 0 while in `parked_services`); migrator task definitions `gkoi-prod2-{cms,engine,fm}-migrate`; execution roles and task roles. **Every release applies this one** ("The compute stack" below) | va-network, va-edge-alb, va-data, data, registry state; the secrets of `va-secrets`; the buckets `gkoi-beta-vods` / `gkoi-beta-files` |
+| `game` | Per enabled game region (all five): an ASG of ONE War Room game box (`t3a.xlarge` standard credits, Ubuntu 24.04 pinned per region, SSM only) running GKOIBuilder_AI's `ops/warroom-game` from the release's own source.zip, its EIP, SG (tcp 9443, tcp + udp 8443), role `/gkoi/gkoi-prod2-game-<key>`, `/gkoi/prod2/game/<key>/config`, DNS records, alarms; once: the box bundle. The keys are read in us-east-1. README in `envs/prod2/game/` | network, observability state; the secrets of `va-secrets`; `releases/warroom-game.json`; `gkoi/warroom-game` in each region's ECR; zone `gkoi.com` |
+| `compute` `edge-alb` `ops` `rehearsal` `db-restore` | **Nothing. Empty shells since 2026-12-24** (only `removed` blocks). `va-move`, the move's one-off tasks, was destroyed the same day. Never apply any of them | — |
+| `va-ops` | The orchestrator's SQL path to RDS (`prod-psql.sh` in GKOIBuilder_AI `scripts/session-tools/`): task definitions `gkoi-prod2-ops-psql-{cms,engine,fm}` (psql as the APP role, one transaction, read only unless asked), execution role, log group `/gkoi/prod2/ecs/ops-psql` (1 day), SSM `/gkoi/prod2/ops/psql-run-config`, all in us-east-1. The caller needs `iam/gkoi-orchestrator-va.json`. How it works: `envs/prod2/ops/README.md` | va-data, va-compute state; `gkoi/ci-postgres` |
+| `stats` + `va-stats` | The statistics system (SPEC-STATS-ON-AWS-V1), in two halves. `stats`: ECR `gkoi/{statd,stats-app}`, CloudFront `stats.gkoi.com` with its certificate and origin lock, the `stats*` DNS records. `va-stats`: the services `statd` and `stats-app`, SGs, load balancer rules and listener. Its secrets are in `va-secrets`, its disk and database in `va-data`. README in `envs/prod2/stats/` | `stats`: va-edge-alb. `va-stats`: stats, va-data, va-edge-alb, va-network state |
 
-**Service counts.** The services live in `compute`. `edge-alb`'s `services` variable carries each control-plane service's
+**Service counts.** The services live in `va-compute`. `va-edge-alb`'s `services` variable carries each control-plane service's
 port, health path, hosts and ECS `min_capacity` / `max_capacity` (all default 1 / 1, operator 2026-11-10) and outputs them
 for the compute stack. Raise a `max_capacity` there, never in the compute stack. (The CMS must stay at max 1 until C16.)
 The site runs as THREE services (GKOIBuilder SPEC-SITE-ROLES-V1, 2026-12-18): `cms` (the front end), `cms-api` (bounds in
-edge-alb `services["cms-api"]`) and `cms-worker` (no target group: compute `worker_capacity["cms-worker"]`, max 1 by
+va-edge-alb `services["cms-api"]`) and `cms-worker` (no target group: va-compute `worker_capacity["cms-worker"]`, max 1 by
 design) — the staged switch, the door check, the release rule and the cost are `docs/runbooks/SITE-ROLES-PROD-SWITCH.md`.
 
 **The origin-live lock (edge-alb).** The engine edge's nginx (`mikaido/infra/nginx/edge-live-origin-on.conf.template`)
@@ -172,7 +185,7 @@ Roll-out (each step is safe on its own; nothing is refused before step 5):
    c https://origin-labs.gkoi.com$B                               # → 403 text/plain
    c https://origin-www.gkoi.com/api/v1/app-updates/check         # → 403 text/plain            (not part of the door)
    c https://gkoi.com/                                            # → 301
-   c https://engine.gkoi.com/healthz                              # → 200                       (direct, by design)
+   c https://engine.gkoi.com/api/v1/healthz                       # → 200                       (direct, by design; /healthz answers 404 from outside)
    c https://files.gkoi.com/api/v1/healthz                        # → 200                       (direct, by design)
    c -X POST https://origin-www.gkoi.com/api/v1/downloads/gkoi-live/macos   # → the APP's 401 application/json (the door: no key)
    c https://origin-www.gkoi.com/api/v1/app-updates/tool/info     # → 200 application/json      (the door)
@@ -185,6 +198,7 @@ forwards back as they were before the lock; the role needs `elasticloadbalancing
 only `Describe*` — the operator / an AWS MCP sign-in runs these). The FIRST call alone restores `www.gkoi.com`:
 
 ```
+export AWS_REGION=us-east-1    # the load balancer's region since 2026-12-23
 L=$(aws elbv2 describe-listeners --load-balancer-arn "$(aws elbv2 describe-load-balancers --names gkoi-prod2-alb \
       --query 'LoadBalancers[0].LoadBalancerArn' --output text)" --query 'Listeners[?Port==`443`].ListenerArn | [0]' --output text)
 arn() { aws elbv2 describe-rules --listener-arn "$L" --query "Rules[?Priority=='$1'].RuleArn | [0]" --output text; }
@@ -227,6 +241,11 @@ the lock (it does not know the secret), which is the point of the header over a 
 
 ## Apply order
 
+The control plane today, from nothing: `network` → `va-network` → `va-secrets` (then fill the values) → `va-data` → `registry` → `va-edge-alb` →
+`va-observability` → `va-compute` → `va-ops`, `stats`, `va-stats`; then `observability`, `media`, `game`. This order is derived from which
+stack reads which (2026-12-24); it was never run as one sequence `[unverified]`. A normal release applies `va-compute` and, for the
+boxes, `media` / `game`. **The list below is the order of the first build in us-west-2 (2026-11): history.**
+
 1. `network`
 2. `edge-alb` (needs network; the ACM validation waits for DNS — a few minutes)
 3. `data` (needs network)
@@ -246,7 +265,10 @@ the lock (it does not know the secret), which is the point of the header over a 
 
 Each stack: `plan`, read the summary, then `apply` (which re-plans and applies exactly that saved plan).
 
-## How the orchestrator runs a stack (from this box, which has no AWS credentials of its own)
+## How the orchestrator runs a stack
+
+Today: `tools/gkoi-infra-run <stack> plan|apply` from the clean worktree `gkoi-infra-va` (`tools/README.md`). It does the steps below,
+which are what happens underneath.
 
 ```bash
 cd ~/Development/mikaido/gkoi-infra
@@ -271,6 +293,8 @@ counts and addresses, then deleted).
 
 ## Cost-bearing resources per stack (us-west-2 list prices from memory — verify with the pricing data)
 
+Written in 2026-11 for the first build. The control plane's rows now stand for the `va-` stacks in us-east-1. Not re-priced.
+
 | Stack | Monthly floor | Items |
 |---|---|---|
 | `network` | **~$170** | NAT gateway ~$33 + $0.045/GB processed; its public IPv4 ~$3.6; interface endpoints 9 × 2 AZs × ~$7.3 ≈ **$131** + $0.01/GB; flow-log ingestion $0.50/GB (+ storage); inter-region peering $0.02/GB each way. Free: VPCs, subnets, IGW, S3 gateway endpoints, routes, peering connections. |
@@ -292,10 +316,10 @@ Cheaper knobs if wanted: endpoints in one AZ only (~−$65), drop flow logs to `
    actions must name a topic in the alarm's own region).
 2. In `modules/regions/main.tf` set `<key>.enabled = true` (a brand-new region also needs a provider alias + module
    blocks in network / registry / observability, and in media / game for its boxes).
-3. Apply `network` (VPC + peering to usw2 + routes), `registry` (replication destination + creation template; ECR
+3. Apply `network` (the VPC), `va-network` (the peering to the home VPC and its routes), `registry` (replication destination + creation template; ECR
    replicates only NEW pushes — `aws ecr start-replication-backfill` copies what is already there), `observability`,
-   then `data` (Valkey from the new CIDR) and `edge-alb` (the internal ALB from the new CIDR): both read network's
-   `edge_cidrs`, so they need no edit, only a re-apply.
+   then `va-data` (Valkey from the new CIDR) and `va-edge-alb` (the internal ALB from the new CIDR): both read `va-network`'s
+   `edge_cidrs`.
 
 ## Things to know before the first apply
 
@@ -333,6 +357,8 @@ Cheaper knobs if wanted: endpoints in one AZ only (~−$65), drop flow logs to `
   its SG. (The old shared Valkey and its `valkey_peer_cidrs` were retired on 2026-12-18.)
 
 ## 1.1.8 release (P7)
+
+> **Historical** (the stopped release of 2026-11/12, on the old us-west-2 stacks). Not a procedure for today.
 
 The infra half of the 1.1.8 stopped release (GKOIBuilder_AI `docs/runbooks/PROD-118-STOPPED-RELEASE-DRAFT.md` §0e items
 1–2 and §0b "DELETED RECORDINGS"; `PROD-CUTOVER-FILE-SERVER-REBUILD-DRAFT.md` §0 P7). Code only until the stop: prod is
@@ -401,7 +427,11 @@ key absent, bootstrap answers 404) and the runbook's §4.1a step 5 is skipped. T
 port-forward to fm-api, or a source-IP rule on the ALB — is an AFTER-RELEASE decision, and the address is set ONLY
 together with that route, in the same change.
 
-## The compute stack (`envs/prod2/compute`)
+## The compute stack (`envs/prod2/va-compute`)
+
+> Written for the old `compute` stack in us-west-2 (removed 2026-12-24). `va-compute` is its us-east-1 successor with the same
+> services, task shapes and roles. Different today: the secrets are created by `va-secrets`; images come from the **us-east-1**
+> registry replica; min / max come from `va-edge-alb`; the site is three services; `fm-web` is off. Prices are us-west-2's of 2026-11.
 
 ECS Fargate (amd64, platform 1.4.0) in the home VPC's private subnets, every task in the SG `gkoi-prod2-ecs-tasks`, no
 public IP (ECR, logs, Secrets Manager, SSM through the interface endpoints; S3 through the gateway endpoint; the rest via
@@ -425,18 +455,18 @@ until C16 is proven on two tasks.
 
 `envs/prod2/releases/<repo>.json` (written by `tools/gkoi-release`, committed) pins each image by digest; the stack reads
 every file there, and `-var 'images={...}'` (a tag or `sha256:…` per name) overrides one. A task runs
-`<account>.dkr.ecr.us-west-2.amazonaws.com/gkoi/<name>@sha256:…` (or `:<tag>`). Until every needed image resolves, the
+`<account>.dkr.ecr.us-east-1.amazonaws.com/gkoi/<name>@sha256:…` (or `:<tag>`). Until every needed image resolves, the
 plan STOPS naming the missing ones (`terraform_data.preflight`); it also stops when the registry stack has no repository
 for one (today: `engine-edge`), when a container references a secret the stack does not create, and while an env value
 is still `__SET_ME__`. A release = commit the new `releases/<repo>.json`, run the migrator (below), then `compute` apply.
 
 ### Secrets: fill before the first task
 
-The stack creates each `gkoi/prod2/<app>/<NAME>` EMPTY (no version — no value is ever in Terraform state); the
+`va-secrets` creates each `gkoi/prod2/<app>/<NAME>` EMPTY (no version — no value is ever in Terraform state); the
 `secrets_to_fill` output lists them. A task whose secret has no value does not start. Fill each once:
 
 ```
-aws secretsmanager put-secret-value --secret-id gkoi/prod2/engine/VAULT_MASTER_KEY --secret-string file://value.txt
+aws secretsmanager put-secret-value --region us-east-1 --secret-id gkoi/prod2/engine/VAULT_MASTER_KEY --secret-string file://value.txt
 ```
 
 (from a file you delete afterwards, never on a command line that lands in shell history). One value shared by two apps is
@@ -473,7 +503,7 @@ lock). Same image and env as the service, and that app's OWN network — compute
 without which the migrator cannot reach the app's own instance (SPEC-PROD-NO-CROSSOVER-V1):
 
 ```
-aws ecs run-task --cluster gkoi-prod2 --launch-type FARGATE --task-definition gkoi-prod2-engine-migrate \
+aws ecs run-task --region us-east-1 --cluster gkoi-prod2 --launch-type FARGATE --task-definition gkoi-prod2-engine-migrate \
   --network-configuration 'awsvpcConfiguration={subnets=[…],securityGroups=[…],assignPublicIp=DISABLED}'   # output run_task_network_by_app.engine
 aws ecs wait tasks-stopped …; check the container's exitCode = 0 (and its log /gkoi/prod2/ecs/engine-migrate)
 # then: compute apply with the new release (the service rolls, surging to 2)
@@ -508,7 +538,7 @@ needs it (`PGSSLROOTCERT`). Bake the RDS global bundle into the three images, th
 ### fm-web
 
 The FM admin console is reached through the site's admin mount (`/admin/files-api/**` → the FM API), so nothing routes to
-fm-web, and its nginx proxies `/api/` to `fm-api:3200` through Docker's resolver `127.0.0.11` — neither exists on Fargate.
+fm-web (off: `fm_web_enabled = false`), and its nginx proxies `/api/` to `fm-api:3200` through Docker's resolver `127.0.0.11` — neither exists on Fargate.
 It runs (min 1, ~$9/month) only because the target group exists; `fm_web_enabled = false` removes it.
 
 ### Monthly cost at min 1 (us-west-2 Fargate Linux/x86 list: $0.04048 per vCPU-hour, $0.004445 per GB-hour, 730 h)
