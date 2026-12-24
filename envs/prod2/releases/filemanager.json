@@ -1,22 +1,22 @@
 {
-  "built_at": "2026-12-16T00:32:14Z",
-  "codebuild_build_id": "gkoi-build-filemanager:21b1048b-060e-4fc2-ad50-714da2fac10b",
-  "commit": "ba5983cb97765a09813b2725f929e15de8575d74",
+  "built_at": "2026-12-23T10:28:36Z",
+  "codebuild_build_id": "gkoi-build-filemanager:02d3cef8-a935-4ebe-9ad7-c77bd7c4d281",
+  "commit": "3c5c4079c9f1f7dc24a850a87a79594eb0d5a1f0",
   "images": {
     "fm-api": {
-      "digest": "sha256:e9be8598db5f996a54875e55953e2b93036a689ef193020c4130ed96330bbe63",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-api@sha256:e9be8598db5f996a54875e55953e2b93036a689ef193020c4130ed96330bbe63"
+      "digest": "sha256:542403caadee014152fbfb18fd0854aee111ffedbd2512ebdd22a2172ea642ce",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-api@sha256:542403caadee014152fbfb18fd0854aee111ffedbd2512ebdd22a2172ea642ce"
     },
     "fm-web": {
-      "digest": "sha256:16f82b81738c6730dba35ac4ca2b41b979888f4d8a7e0bb17a497069ddb5f101",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-web@sha256:16f82b81738c6730dba35ac4ca2b41b979888f4d8a7e0bb17a497069ddb5f101"
+      "digest": "sha256:e6f7b1d56a477509492c46318b8674558567bb958279cbeca716a3fb14e675a0",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-web@sha256:e6f7b1d56a477509492c46318b8674558567bb958279cbeca716a3fb14e675a0"
     },
     "fm-worker": {
-      "digest": "sha256:82f848486567d52f6990030ed48f2b0d24f7515b5633d8e2b6b58a17c3d4a0df",
-      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-worker@sha256:82f848486567d52f6990030ed48f2b0d24f7515b5633d8e2b6b58a17c3d4a0df"
+      "digest": "sha256:1b2e9943e09489550a9503db63a42212b7203fd712757e94850a3bed7023a184",
+      "image": "127214190346.dkr.ecr.us-west-2.amazonaws.com/gkoi/fm-worker@sha256:1b2e9943e09489550a9503db63a42212b7203fd712757e94850a3bed7023a184"
     }
   },
   "repo": "filemanager",
-  "source_sha256": "09b944f2dbb72b9d512ad4de32d1f50f5f2bb009b8d2ffe0a43cc9200326c9b1",
-  "tag": "gkoi-2026.12.16-1"
+  "source_sha256": "fb6d647b13806c84b590b2deaf38f4db6a22bccc221dee4e8c3d1ffbfa686723",
+  "tag": "gkoi-2026.12.23-1"
 }
