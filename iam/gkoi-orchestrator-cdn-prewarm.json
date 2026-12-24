@@ -2,16 +2,10 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ReadTheDownloadSigningKeyOnly",
+      "Sid": "CdnPrewarmSignWithFmKey",
       "Effect": "Allow",
       "Action": "secretsmanager:GetSecretValue",
       "Resource": "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/fm/CDN_PRIVATE_KEY_B64-*"
-    },
-    {
-      "Sid": "ReadTheKeyPairId",
-      "Effect": "Allow",
-      "Action": "ecs:DescribeTaskDefinition",
-      "Resource": "*"
     }
   ]
 }
