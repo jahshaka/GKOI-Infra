@@ -1,5 +1,5 @@
 # The names of envs/prod2/data's outputs, so the copied stacks read them unchanged (its two bucket outputs stay there),
-# plus what va-stats and va-move need.
+# plus what va-stats needs.
 
 # --- The CMS content disk ----------------------------------------------------------------------------------------
 
@@ -20,11 +20,11 @@ output "efs_cms_content_access_point_arn" {
 }
 
 output "efs_security_group_id" {
-  description = "The CMS disk's group (va-move adds its temporary copy rule to it)."
+  description = "The CMS disk's group."
   value       = aws_security_group.efs.id
 }
 
-# --- statd's buffer disk (va-stats mounts it and adds NFS from statd's group; va-move fills it) ---------------------
+# --- statd's buffer disk (va-stats mounts it and adds NFS from statd's group) --------------------------------------
 
 output "stats_efs_id" {
   value = aws_efs_file_system.stats.id

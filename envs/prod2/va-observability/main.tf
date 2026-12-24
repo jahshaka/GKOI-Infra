@@ -46,8 +46,7 @@ locals {
 }
 
 # --- log groups -----------------------------------------------------------------------------------------------
-# Not here, because another stack owns them: engine-edge (va-compute), statd / stats-app (va-stats), ops-psql (va-ops),
-# move-* (va-secrets, va-move).
+# Not here, because another stack owns them: engine-edge (va-compute), statd / stats-app (va-stats), ops-psql (va-ops).
 
 module "logs" {
   source            = "../../../modules/region-log-groups"

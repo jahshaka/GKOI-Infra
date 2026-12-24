@@ -92,8 +92,8 @@ variable "secret_recovery_days" {
 variable "products" {
   description = <<-EOT
     One entry per product store: cms, engine, fm and stats. The committed default CREATES all four; create = false removes
-    one. A created store is EMPTY: the master is db_master_username with an RDS-managed password; the products' databases
-    are copied in by the va-move stack. Sizes are fixed in main.tf (db.t4g.small Multi-AZ, cache.t4g.small with one
+    one. A created store is EMPTY: the master is db_master_username with an RDS-managed password; a new product's
+    database is made or copied in by hand. Sizes are fixed in main.tf (db.t4g.small Multi-AZ, cache.t4g.small with one
     replica); stats gets no Valkey. admit = the product task SG key (cms, engine, fm) or "none"; null = the product own
     (stats: none); admit may name only that own key or "none", never another product.
     deletion_protection (default true) counts once control-home.json says use1; before that every store is unprotected.

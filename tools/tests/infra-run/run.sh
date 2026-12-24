@@ -43,7 +43,7 @@ cp "$T" "$R/tools/gkoi-infra-run"; cp "$D/../../lib/gkoi-tools.sh" "$R/tools/lib
 printf 'version: 0.2\n' > "$R/buildspec.yml"
 printf '.terraform/\n' > "$R/.gitignore"
 touch "$R/envs/loadtest/main.tf" "$R/envs/prod2/network/main.tf"
-for s in compute va-data va-move; do mkdir -p "$R/envs/prod2/$s"; touch "$R/envs/prod2/$s/main.tf"; done
+for s in compute va-data va-compute; do mkdir -p "$R/envs/prod2/$s"; touch "$R/envs/prod2/$s/main.tf"; done
 HOMEF="$R/envs/prod2/control-home.json"
 printf '{"home":"usw2","idle_boot":[],"hold":[]}\n' > "$HOMEF"
 if ! { git -C "$R" init -q && git -C "$R" add -A && git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qm fixture; }; then
@@ -102,19 +102,21 @@ expect "  … ALLOW_DESTROY=yes in start-build.json" 0 $? "yes" "$(envval ALLOW_
 commit_home '{"home":"use1"}'
 dry va-data destroy --allow-destroy --yes
 expect "va-data destroy with home=use1 refused" 1 "$rc" "says home=use1, not usw2; refusing to destroy va-data" "$out"
-dry va-move destroy --allow-destroy --yes
-expect "va-move destroy with home=use1 + flag accepted" 0 "$rc" "TF_STACK=va-move TF_ACTION=destroy ALLOW_DESTROY=yes" "$out"
-dry va-move destroy --yes
-expect "va-move destroy without --allow-destroy refused" 1 "$rc" "destroy needs --allow-destroy" "$out"
+dry va-data destroy --yes
+expect "va-data destroy with home=use1 refused without the flag too" 1 "$rc" "says home=use1, not usw2; refusing to destroy va-data" "$out"
+dry va-compute destroy --allow-destroy --yes
+expect "va-compute destroy with home=use1 refused (no va-* stack is excepted)" 1 "$rc" "says home=use1, not usw2; refusing to destroy va-compute" "$out"
+dry va-gone apply --allow-destroy --yes
+expect "a stack with no directory is refused" 1 "$rc" "no stack envs/prod2/va-gone" "$out"
 for content in 'not json' '{"home":"usw2"} x' '{}' '{"home":""}'; do
   commit_home "$content"
-  for s in va-data va-move; do
+  for s in va-data va-compute; do
     dry "$s" destroy --allow-destroy --yes
     expect "$s destroy refused when control-home.json is '$content'" 1 "$rc" "cannot read home from envs/prod2/control-home.json" "$out"
   done
 done
 commit_home
-for s in va-data va-move; do
+for s in va-data va-compute; do
   dry "$s" destroy --allow-destroy --yes
   expect "$s destroy refused without a control-home.json" 1 "$rc" "cannot read home from envs/prod2/control-home.json" "$out"
 done

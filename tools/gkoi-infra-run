@@ -8,7 +8,7 @@
 #   <stack>          a directory under envs/prod2/ with a main.tf (network, edge-alb, data, registry, observability, …),
 #                    or `loadtest` = envs/loadtest (the throwaway Q14 load-test env); no other path
 #   destroy          loadtest and the va-* stacks ONLY, and only with --allow-destroy (committed code, like apply).
-#                    A va-* stack only while envs/prod2/control-home.json says home = usw2; va-move at any home
+#                    A va-* stack only while envs/prod2/control-home.json says home = usw2
 #   --worktree       plan only: zip the working tree (tracked + untracked, minus .gitignore'd) instead of HEAD
 #   --allow-destroy  apply / destroy: pass ALLOW_DESTROY=yes (the runner refuses a plan that deletes/replaces without it)
 #   --yes            apply / destroy without the interactive confirmation
@@ -70,7 +70,7 @@ if [ "$ACTION" = destroy ]; then
     [[ "$STACK" == va-* ]] || die "destroy is for the loadtest and va-* stacks only (any other prod2 stack deletes through apply --allow-destroy)"
     CONTROL_HOME="$(jq -er '.home | strings' "$GKOI_INFRA/envs/prod2/control-home.json" 2>/dev/null)" && [ -n "$CONTROL_HOME" ] \
       || die "cannot read home from envs/prod2/control-home.json; refusing to destroy $STACK"
-    [ "$STACK" = va-move ] || [ "$CONTROL_HOME" = usw2 ] \
+    [ "$CONTROL_HOME" = usw2 ] \
       || die "control-home.json says home=$CONTROL_HOME, not usw2; refusing to destroy $STACK"
   fi
   [ "$ALLOW_DESTROY" = 1 ] || die "destroy needs --allow-destroy (the runner refuses it without ALLOW_DESTROY=yes)"

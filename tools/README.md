@@ -11,7 +11,6 @@ says so: `{"home":"use1","idle_boot":[],"hold":[]}`. The step-by-step release is
 | `media` `game` | the boxes of the five regions. The game boxes read their keys in us-east-1 (`secrets_region`) since 2026-12-24; the image registry they come from starts in us-west-2 |
 | `network` `data` `stats` `observability` | trimmed on 2026-12-24 to what is still live: the five media / game networks · two us-west-2 buckets · the stats image repositories, CloudFront and DNS · the box log groups and the streaming dashboard. Not part of a normal release |
 | `compute` `edge-alb` `ops` `rehearsal` `db-restore` | **empty shells.** What they held in us-west-2 was removed on 2026-12-24 (SPEC-PROD-OREGON-REMOVAL-V1). Only `removed` blocks are left; never apply them |
-| `va-move` | destroyed on 2026-12-24. **Never apply it:** its code is still here and would make the move's tasks again |
 
 CodeBuild, the build bucket and every Terraform state stay in us-west-2, whatever the home is (`lib/gkoi-tools.sh`:
 `GKOI_BUILD_REGION` / `GKOI_HOME_REGION`).
@@ -118,7 +117,7 @@ tools/gkoi-infra-run va-compute apply --allow-destroy --yes    # ALLOW_DESTROY=y
 
 With home = `use1` the runner still asks us-west-2 whether the old services are stopped before an apply of `compute`, `data` or
 `stats` (`tools/tf-run.sh`). The old cluster is deleted, which counts as stopped, so that guard does not stop you: check the
-stack name yourself. `destroy` of a `va-*` stack is refused while home = `use1`, except `va-move`.
+stack name yourself. `destroy` of a `va-*` stack is refused while home = `use1`.
 
 It zips the repo (`git archive HEAD`, or `--worktree`: tracked + untracked minus `.gitignore`, so `.terraform/` and
 state never go), uploads it to `gkoi-infra/source.zip`, starts `gkoi-infra-runner` with `TF_STACK`, `TF_ACTION`

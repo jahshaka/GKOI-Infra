@@ -1,10 +1,9 @@
 # statd's buffer: its OWN EFS file system (not the CMS one), encrypted, private subnets, backups OFF (the buffer is
 # transient — the database is the record and is backed up), an access point at uid/gid 1000, mode 0700 (the image's user
-# `statd`). Copied from envs/prod2/stats/stack (main.tf, network.tf); it lives HERE, not in va-stats, so that the disk
-# copy (va-move) has a target before va-stats exists. The file system policy names the access point, so both are here.
+# `statd`). Copied from envs/prod2/stats/stack (main.tf, network.tf); it lives HERE, not in va-stats: the disk had to
+# exist before va-stats, for the move's copy. The file system policy names the access point, so both are here.
 #
-# Its security group is created with NO rule: va-stats adds NFS from statd's group (it owns that group), va-move its own
-# temporary one for the copy.
+# Its security group is created with NO rule: va-stats adds NFS from statd's group (it owns that group).
 
 resource "aws_efs_file_system" "stats" {
   creation_token   = "gkoi-prod2-stats"

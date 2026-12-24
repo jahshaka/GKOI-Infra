@@ -3,7 +3,7 @@
 # OWN Postgres 16 and Valkey (modules/product-store; stats has no Valkey) and the CMS content disk. The stats disk is in
 # stats-efs.tf. The names are those of us-west-2: they are regional.
 #
-# Everything is created EMPTY and filled by the va-move stack's copy tasks. While envs/prod2/control-home.json says usw2
+# Everything is created EMPTY (the move's copy tasks filled it on 2026-12-23). While envs/prod2/control-home.json says usw2
 # the stack can be destroyed (no deletion protection, secrets deleted at once); at use1 it is protected.
 
 data "terraform_remote_state" "network" {
