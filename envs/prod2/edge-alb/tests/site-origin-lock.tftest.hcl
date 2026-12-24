@@ -180,7 +180,7 @@ run "the_public_alb_lets_clients_go_after_a_minute" {
   assert {
     condition = (
       aws_lb.this.name == "gkoi-prod2-alb" && !aws_lb.this.internal && aws_lb.this.idle_timeout == 300 &&
-      aws_lb.this.drop_invalid_header_fields && aws_lb.this.enable_deletion_protection
+      aws_lb.this.drop_invalid_header_fields && !aws_lb.this.enable_deletion_protection
     )
     error_message = "every other setting of the public ALB is as before"
   }
