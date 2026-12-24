@@ -1,6 +1,6 @@
 # stats.gkoi.com = a CloudFront distribution (the kit's production design, DEPLOY.md §6) whose ONE origin is
-# stats-origin.gkoi.com on the public ALB, locked by X-Origin-Verify. Why CloudFront: statd trusts the client's address
-# only from ONE header set by a trusted peer (CloudFront-Viewer-Address; it refuses X-Forwarded-For, a list a client can
+# stats-origin.gkoi.com on the public ALB in us-east-1 (its rules 500–509: va-stats), locked by X-Origin-Verify.
+# Why CloudFront: statd trusts the client's address only from ONE header set by a trusted peer (CloudFront-Viewer-Address; it refuses X-Forwarded-For, a list a client can
 # prepend to) and an ALB cannot strip a forged header — CloudFront overwrites its own CloudFront-Viewer-* headers.
 #
 # No redirects (the GKOI Live contract): viewer_protocol_policy = "https-only" on every behaviour (plain http is
@@ -8,7 +8,7 @@
 # is its 404 (rules 505 / 500). The viewer's Host header is NOT forwarded: CloudFront sends the origin's own name, which the
 # ALB rules match.
 #
-# stats-admin.gkoi.com is NOT here: it goes straight to the ALB (alb.tf 506/507/509).
+# stats-admin.gkoi.com is NOT behind it: it goes straight to the ALB (va-stats alb.tf 506/507/509).
 
 # Every statd behaviour uses the MANAGED origin request policy AllViewerExceptHostHeader (CloudFront developer guide,
 # "Use managed origin request policies"): every viewer header EXCEPT Host (so Authorization — GKOI Live's client key —,
@@ -29,7 +29,16 @@ locals {
     healthz = "/healthz" # the prod proof and monitoring: GET (rule 504). CloudFront's smallest method set is GET + HEAD;
     #                       a HEAD reaches the ALB and gets rule 505's 404 (statd itself answers HEAD 404 too)
   }
-  cf_origin_id = "stats-origin"
+  cf_origin_id  = "stats-origin"
+  origin_header = "X-Origin-Verify"
+}
+
+# The origin lock's value: made here, 64 characters of [A-Za-z0-9] (an ALB condition value is at most 128). It lands in this
+# stack's encrypted state; va-stats reads it (output origin_lock) for its listener rules. Rotation: README "Rotating the
+# origin header".
+resource "random_password" "origin_verify" {
+  length  = 64
+  special = false
 }
 
 # --- the certificate (us-east-1, as CloudFront requires) ----------------------------------------------------------
@@ -129,8 +138,8 @@ resource "aws_cloudfront_distribution" "stats" {
 
   tags = { Name = "gkoi-prod2-stats" }
 
-  # The origin name must resolve before CloudFront can reach it (and its ALB certificate must be attached).
-  depends_on = [aws_route53_record.alb_host, aws_lb_listener_certificate.stats]
+  # The origin name must resolve before CloudFront can reach it.
+  depends_on = [aws_route53_record.alb_host]
 }
 
 # =================================================================================================================

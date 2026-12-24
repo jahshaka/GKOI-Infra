@@ -1,65 +1,11 @@
 # The stats stack's body (envs/prod2/stats/main.tf calls it with count = stage == "full"). Descriptions: ../variables.tf.
 
-variable "account_id" {
-  type = string
-}
-
-variable "net" {
-  description = "The network stack's outputs."
-  type        = any
-}
-
-variable "edge" {
-  description = "The edge-alb stack's outputs."
-  type        = any
-}
-
 variable "alb_target" {
-  description = "The public load balancer stats-origin + stats-admin point at: the one of the home in control-home.json."
+  description = "The public load balancer stats-origin + stats-admin point at (va-edge-alb's)."
   type = object({
     dns_name = string
     zone_id  = string
   })
-}
-
-variable "data" {
-  description = "The data stack's outputs."
-  type        = any
-}
-
-variable "compute" {
-  description = "The compute stack's outputs."
-  type        = any
-}
-
-variable "repos" {
-  description = "statd / stats-app → { name, url, arn } (the root's ECR repositories)."
-  type = map(object({
-    name = string
-    url  = string
-    arn  = string
-  }))
-}
-
-variable "parked" {
-  type = bool
-}
-
-variable "app_parked" {
-  type = bool
-}
-
-
-variable "statd_image_tag" {
-  type = string
-}
-
-variable "stats_app_image_tag" {
-  type = string
-}
-
-variable "postgres_image_tag" {
-  type = string
 }
 
 variable "zone_name" {
@@ -80,49 +26,6 @@ variable "admin_host" {
 
 variable "statd_regions" {
   type = list(string)
-}
-
-variable "statd_regions_staged" {
-  description = "Regions whose MATCHD_KEY secret exists (empty until filled) but statd does not read yet (the root variable says why)."
-  type        = list(string)
-  default     = []
-}
-
-variable "statd_origins" {
-  type = list(string)
-}
-
-variable "statd_identity" {
-  type = object({
-    jwks_url       = string
-    issuer         = string
-    audience       = string
-    default_region = string
-  })
-}
-
-variable "statd_buffer_mb" {
-  type = object({
-    matchd    = number
-    page      = number
-    gkoi_live = number
-  })
-}
-
-variable "gkoi_live_enabled" {
-  type = bool
-}
-
-variable "statd_desired_count" {
-  type = number
-}
-
-variable "stats_admin_user" {
-  type = string
-}
-
-variable "log_retention_days" {
-  type = number
 }
 
 variable "price_class" {
