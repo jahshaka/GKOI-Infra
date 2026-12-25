@@ -328,6 +328,41 @@ run "archive_env_and_grants" {
   }
 }
 
+run "public_cdn_purge_env_and_grant" {
+  command = apply
+  assert {
+    condition     = alltrue([for c in [local.fm_api, local.fm_worker] : contains([for e in c.environment : "${e.name}=${e.value}"], "PUBLIC_CDN_DISTRIBUTION_ID=E16YQ7HYLBQUPQ")])
+    error_message = "the file server's api and worker carry the same PUBLIC_CDN_DISTRIBUTION_ID"
+  }
+  assert {
+    condition = jsonencode([for s in data.aws_iam_policy_document.fm_worker_public_cdn[0].statement : { actions = s.actions, resources = s.resources }]) == jsonencode([{
+      actions   = ["cloudfront:CreateInvalidation"]
+      resources = ["arn:aws:cloudfront::127214190346:distribution/E16YQ7HYLBQUPQ"]
+    }])
+    error_message = "the purge right: CreateInvalidation on cdn.gkoi.com's distribution, nothing else"
+  }
+  assert {
+    condition = (
+      length(aws_iam_role_policy.fm_worker_public_cdn) == 1 &&
+      aws_iam_role_policy.fm_worker_public_cdn[0].role == aws_iam_role.task["fm-worker"].id &&
+      aws_iam_role.task["fm-worker"].id != aws_iam_role.task["fm-api"].id &&
+      !strcontains(jsonencode(data.aws_iam_policy_document.fm.statement), "cloudfront:")
+    )
+    error_message = "the purge right is fm-worker's alone; the policy shared with fm-api has no CloudFront action"
+  }
+}
+
+run "public_cdn_empty_means_no_grant" {
+  command = plan
+  variables {
+    fm_public_cdn_distribution_id = ""
+  }
+  assert {
+    condition     = length(aws_iam_role_policy.fm_worker_public_cdn) == 0 && local.fm_env.PUBLIC_CDN_DISTRIBUTION_ID == ""
+    error_message = "no distribution = no purge right and an empty setting"
+  }
+}
+
 run "worker_metrics_env" {
   command = apply
   assert {

@@ -406,6 +406,17 @@ variable "fm_assets_bucket" {
   default     = "gkoi-beta-files"
 }
 
+variable "fm_public_cdn_distribution_id" {
+  description = "The distribution in front of the file server's public files (cdn.gkoi.com, /public/*): PUBLIC_CDN_DISTRIBUTION_ID, and the one distribution fm-worker may purge. \"\" = no purges, no grant."
+  type        = string
+  default     = "E16YQ7HYLBQUPQ"
+  validation {
+    # The file server's own rule (apps/api/src/config.ts): it refuses to boot on anything else.
+    condition     = var.fm_public_cdn_distribution_id == "" || can(regex("^[A-Z0-9]{8,20}$", var.fm_public_cdn_distribution_id))
+    error_message = "fm_public_cdn_distribution_id: \"\" or one CloudFront distribution id (A-Z, 0-9)."
+  }
+}
+
 variable "parked_services" {
   description = <<-EOT
     The services held at 0 tasks (min = max = 0) ON TOP of what control-home.json holds. Default: none. cms-worker

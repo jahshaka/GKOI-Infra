@@ -242,6 +242,24 @@ resource "aws_iam_role_policy" "fm" {
   policy   = data.aws_iam_policy_document.fm.json
 }
 
+# SPEC-DOWNLOAD-SPEED-WINS-V1 B4.1: the purge of withdrawn public files. fm-api only records it in the database;
+# fm-worker alone sends it, so fm-worker alone has the right.
+data "aws_iam_policy_document" "fm_worker_public_cdn" {
+  count = var.fm_public_cdn_distribution_id == "" ? 0 : 1
+  statement {
+    sid       = "PublicCdnInvalidation"
+    actions   = ["cloudfront:CreateInvalidation"]
+    resources = ["arn:aws:cloudfront::${var.account_id}:distribution/${var.fm_public_cdn_distribution_id}"]
+  }
+}
+
+resource "aws_iam_role_policy" "fm_worker_public_cdn" {
+  count  = var.fm_public_cdn_distribution_id == "" ? 0 : 1
+  name   = "fm-public-cdn"
+  role   = aws_iam_role.task["fm-worker"].id
+  policy = data.aws_iam_policy_document.fm_worker_public_cdn[0].json
+}
+
 # SPEC-MEDIA-MULTI-SERVER-V1 §2.5: the engine worker's media scaler (MEDIA_SCALER=dry-run|on) sets the media ASGs'
 # desired count and terminates a drained box with decrement — every media region (resource ARN pattern; the media
 # stack names them gkoi-prod2-media-<key>). Describe* takes no resource-level permission. OFF until engine_media_scaler.

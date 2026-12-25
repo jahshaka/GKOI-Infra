@@ -533,7 +533,8 @@ name. Task roles, one per service (`/gkoi/gkoi-prod2-task-*`), all with the four
 `cms` EFS ClientMount/ClientWrite through the content access point; `engine-api` / `engine-worker` the recordings bucket(s)
 (`gkoi-beta-vods` + `engine_extra_vod_buckets`), `cloudfront:CreateInvalidation` on vod.gkoi.com's distribution,
 `cloudwatch:PutMetricData` in `GKOI/Engine` only, and (1.1.8 P7, not in rehearsal mode) List on the archive bucket
-`gkoi-prod2-vod-archive-127214190346` + Get / Put / DeleteObject on its objects; `fm-api` / `fm-worker` the assets bucket `gkoi-beta-files`; `fm-web` and
+`gkoi-prod2-vod-archive-127214190346` + Get / Put / DeleteObject on its objects; `fm-api` / `fm-worker` the assets bucket `gkoi-beta-files`;
+`fm-worker` alone also `cloudfront:CreateInvalidation` on cdn.gkoi.com's distribution (`fm_public_cdn_distribution_id`); `fm-web` and
 `migrate` (engine + FM migrators) nothing else. No task role reads Secrets Manager (ECS injects the values through the
 execution role; the apps never call it) and no KMS grant is needed (the secrets use the AWS-managed key; both buckets
 are SSE-S3).

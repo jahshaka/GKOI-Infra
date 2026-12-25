@@ -111,6 +111,8 @@ locals {
     S3_FORCE_PATH_STYLE  = "0"
     CDN_DOWNLOAD_BASE    = "https://dl.gkoi.com"
     CDN_KEY_PAIR_ID      = "K2DJ50W8CDZ68L" # from prod (2026-11-11)
+    # SPEC-DOWNLOAD-SPEED-WINS-V1 B4.1: api and worker read the same value. A file server older than B4.1 ignores it.
+    PUBLIC_CDN_DISTRIBUTION_ID = var.fm_public_cdn_distribution_id
     # Removed with 1.1.8 P7 (the rebuilt file server reads none of them): PUBLIC_BASE_URL, THUMBS_PUBLIC_BASE_URL,
     # ASSETS_ORPHAN_SWEEP_MODE, ASSETS_AUTO_SYNC_MAX_BYTES. BOOTSTRAP_ADMIN_EMAIL comes from var.fm_bootstrap_admin_email.
   }
