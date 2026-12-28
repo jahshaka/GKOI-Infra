@@ -14,7 +14,8 @@
       "Resource": [
         "arn:aws:ecs:us-east-1:127214190346:task-definition/gkoi-prod2-ops-psql-cms:*",
         "arn:aws:ecs:us-east-1:127214190346:task-definition/gkoi-prod2-ops-psql-engine:*",
-        "arn:aws:ecs:us-east-1:127214190346:task-definition/gkoi-prod2-ops-psql-fm:*"
+        "arn:aws:ecs:us-east-1:127214190346:task-definition/gkoi-prod2-ops-psql-fm:*",
+        "arn:aws:ecs:us-east-1:127214190346:task-definition/gkoi-prod2-ops-psql-stats:*"
       ],
       "Condition": {
         "ArnEquals": { "ecs:cluster": "arn:aws:ecs:us-east-1:127214190346:cluster/gkoi-prod2" }

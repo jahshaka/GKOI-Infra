@@ -2,9 +2,13 @@
 # from its own network, everything is in us-east-1, the role ends in -use1; and iam/gkoi-orchestrator-va.json, the policy
 # of the identity that starts it. Mock provider: no AWS call, no state.
 # The mocked va-compute state is exactly what this stack needs from it: cluster_name, secrets_to_fill, app_db and
-# run_task_network_by_app.
+# run_task_network_by_app. stats has its own stack: its URL from va-stats, its subnets from va-network, its password secret
+# from va-secrets, its group by name.
 
 mock_provider "aws" {
+  mock_data "aws_security_group" {
+    defaults = { id = "sg-stats-app" }
+  }
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
@@ -59,14 +63,46 @@ override_data {
   }
 }
 
+override_data {
+  target = data.terraform_remote_state.stats
+  values = {
+    outputs = {
+      app_env = { STATS_DATABASE_URL = "postgres://stats_app@gkoi-prod2-pg-stats.x.us-east-1.rds.amazonaws.com:5432/stats?sslmode=no-verify" }
+    }
+  }
+}
+override_data {
+  target = data.terraform_remote_state.network
+  values = {
+    outputs = { home_vpc_id = "vpc-home", home_private_subnet_ids = ["subnet-p1", "subnet-p2"] }
+  }
+}
+override_data {
+  target = data.terraform_remote_state.secrets
+  values = {
+    outputs = {
+      secret_arns = {
+        "gkoi/prod2/stats/DB_PASSWORD" = "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/stats/DB_PASSWORD-AbCdEf"
+        "gkoi/prod2/stats/FORWARD_KEY" = "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/stats/FORWARD_KEY-AbCdEf"
+      }
+    }
+  }
+}
+
 run "own_hosts_own_networks_in_us_east_1" {
   command = plan
+
+  assert {
+    condition     = jsonencode(sort(keys(aws_ecs_task_definition.psql))) == jsonencode(["cms", "engine", "fm", "stats"])
+    error_message = "one task per product database"
+  }
 
   assert {
     condition = alltrue([for app, want in {
       cms    = { host = "gkoi-prod2-pg-cms.x.us-east-1.rds.amazonaws.com", port = "5432", db = "aisolver_cms", role = "cms", secret = "gkoi/prod2/cms/DB_PASSWORD" }
       engine = { host = "gkoi-prod2-pg-engine.x.us-east-1.rds.amazonaws.com", port = "5432", db = "mikaido", role = "mikaido_app", secret = "gkoi/prod2/engine/POSTGRES_APP_PASSWORD" }
       fm     = { host = "gkoi-prod2-pg-fm.x.us-east-1.rds.amazonaws.com", port = "5433", db = "filemanager", role = "filemanager_app", secret = "gkoi/prod2/fm/POSTGRES_APP_PASSWORD" }
+      stats  = { host = "gkoi-prod2-pg-stats.x.us-east-1.rds.amazonaws.com", port = "5432", db = "stats", role = "stats_app", secret = "gkoi/prod2/stats/DB_PASSWORD" }
       } : alltrue([for c in jsondecode(aws_ecs_task_definition.psql[app].container_definitions) :
         { for e in c.environment : e.name => e.value }["PGHOST"] == want.host &&
         { for e in c.environment : e.name => e.value }["PGPORT"] == want.port &&
@@ -86,6 +122,20 @@ run "own_hosts_own_networks_in_us_east_1" {
     ])
     error_message = "each app's network = the subnets + [shared, its own product SG], no public IP"
   }
+  assert {
+    condition = (
+      jsonencode(jsondecode(aws_ssm_parameter.run_config.value).networks.stats) == jsonencode({ assignPublicIp = "DISABLED", securityGroups = ["sg-stats-app"], subnets = ["subnet-p1", "subnet-p2"] }) &&
+      data.aws_security_group.stats_app.name == "gkoi-prod2-stats-app" && data.aws_security_group.stats_app.vpc_id == "vpc-home"
+    )
+    error_message = "stats' network = the home private subnets + the stats app's own group only, no public IP"
+  }
+  # The execution role reads the four app passwords and no other secret.
+  assert {
+    condition = jsonencode(flatten([for s in data.aws_iam_policy_document.exec.statement : tolist(s.resources) if s.sid == "AppPasswords"])) == jsonencode(sort([
+      for n in ["cms/DB_PASSWORD", "engine/POSTGRES_APP_PASSWORD", "fm/POSTGRES_APP_PASSWORD", "stats/DB_PASSWORD"] : "arn:aws:secretsmanager:us-east-1:127214190346:secret:gkoi/prod2/${n}-AbCdEf"
+    ]))
+    error_message = "the execution role reads exactly the four app password secrets"
+  }
   # What prod-psql.sh reads: the same names as in us-west-2, so only its region changes.
   assert {
     condition = (
@@ -93,7 +143,7 @@ run "own_hosts_own_networks_in_us_east_1" {
       jsonencode(sort(keys(jsondecode(aws_ssm_parameter.run_config.value)))) == jsonencode(["cluster", "families", "log_group", "networks"]) &&
       jsondecode(aws_ssm_parameter.run_config.value).cluster == "gkoi-prod2" &&
       jsondecode(aws_ssm_parameter.run_config.value).log_group == "/gkoi/prod2/ecs/ops-psql" &&
-      jsonencode(jsondecode(aws_ssm_parameter.run_config.value).families) == jsonencode({ cms = "gkoi-prod2-ops-psql-cms", engine = "gkoi-prod2-ops-psql-engine", fm = "gkoi-prod2-ops-psql-fm" })
+      jsonencode(jsondecode(aws_ssm_parameter.run_config.value).families) == jsonencode({ cms = "gkoi-prod2-ops-psql-cms", engine = "gkoi-prod2-ops-psql-engine", fm = "gkoi-prod2-ops-psql-fm", stats = "gkoi-prod2-ops-psql-stats" })
     )
     error_message = "the run-config is not what prod-psql.sh reads"
   }
@@ -121,11 +171,25 @@ run "a_host_that_is_not_the_apps_own_is_refused" {
           cms    = { endpoint = "gkoi-prod2-pg-cms.x.us-east-1.rds.amazonaws.com", port = 5432 }
           engine = { endpoint = "gkoi-prod2-pg-engine.x.us-east-1.rds.amazonaws.com", port = 5432 }
           fm     = { endpoint = "gkoi-prod2-pg-fm.other.us-east-1.rds.amazonaws.com", port = 5433 }
+          stats  = { endpoint = "gkoi-prod2-pg-stats.x.us-east-1.rds.amazonaws.com", port = 5432 }
         }
       }
     }
   }
   expect_failures = [aws_ecs_task_definition.psql["fm"]]
+}
+
+run "a_stats_host_that_is_not_its_own_is_refused" {
+  command = plan
+  override_data {
+    target = data.terraform_remote_state.stats
+    values = {
+      outputs = {
+        app_env = { STATS_DATABASE_URL = "postgres://stats_app@gkoi-prod2-pg-cms.x.us-east-1.rds.amazonaws.com:5432/stats?sslmode=no-verify" }
+      }
+    }
+  }
+  expect_failures = [aws_ecs_task_definition.psql["stats"]]
 }
 
 run "a_us_west_2_secret_is_refused" {
@@ -180,6 +244,13 @@ run "orchestrator_policy" {
       contains(flatten([for s in jsondecode(file("${path.module}/../../../iam/gkoi-orchestrator-va.json")).Statement : s.Resource if contains(flatten([s.Action]), "iam:PassRole")]), "arn:aws:iam::127214190346:role/gkoi/${aws_iam_role.exec.name}")
     )
     error_message = "PassRole: to ECS tasks only, this stack's role included"
+  }
+  assert {
+    condition = (
+      toset(flatten([for s in jsondecode(file("${path.module}/../../../iam/gkoi-orchestrator-va.json")).Statement : s.Resource if contains(flatten([s.Action]), "ecs:RunTask")])) ==
+      toset([for t in aws_ecs_task_definition.psql : "arn:aws:ecs:us-east-1:127214190346:task-definition/${t.family}:*"])
+    )
+    error_message = "RunTask covers exactly this stack's families"
   }
   # The nine live services (a restart after a secret's value changed), in us-east-1 only.
   assert {

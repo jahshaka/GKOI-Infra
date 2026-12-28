@@ -21,5 +21,5 @@ output "image" {
 
 output "homes" {
   description = "Per app, the host its psql task uses — always that app's own instance (the plan refuses otherwise)."
-  value       = { for app in keys(var.apps) : app => { pghost = local.app_db[app].host } }
+  value       = { for app in keys(local.dbs) : app => { pghost = local.app_db[app].host } }
 }

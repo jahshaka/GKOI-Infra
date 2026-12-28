@@ -37,8 +37,8 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 
 - `gkoi-orchestrator-va.json` — two jobs, both in us-east-1 only:
   - what `scripts/session-tools/prod-psql.sh` (GKOIBuilder_AI) needs to run SQL on PROD's databases through the `va-ops` stack's
-    task: `ssm:GetParameter` on `/gkoi/prod2/ops/psql-run-config`; `ecs:RunTask` on the three
-    `gkoi-prod2-ops-psql-{cms,engine,fm}` families, only in cluster `gkoi-prod2`; `iam:PassRole` on
+    task: `ssm:GetParameter` on `/gkoi/prod2/ops/psql-run-config`; `ecs:RunTask` on the four
+    `gkoi-prod2-ops-psql-{cms,engine,fm,stats}` families, only in cluster `gkoi-prod2`; `iam:PassRole` on
     `/gkoi/gkoi-prod2-exec-ops-psql-use1` only, only to ECS tasks; `ecs:DescribeTasks` and `ecs:StopTask` in that cluster;
     `logs:GetLogEvents` on `/gkoi/prod2/ecs/ops-psql`. The SQL travels in the RunTask override; the task reads its database
     password itself, through its execution role;
@@ -47,7 +47,7 @@ aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchest
 
   Nothing else: no Secrets Manager, no ECS Exec, no S3, no DNS, no scaling limits, no `"Resource": "*"`. The `va-ops` tests pin
   this file: change the two together. Reading the `site-origin` secret is `-origin-lock`'s; `ssm:SendCommand` is in the hand-attached
-  `-sprint` policy. Size: 1,895 characters without white space (all inline policies of a role together may hold 10,240):
+  `-sprint` policy. Size: 1,976 characters without white space (all inline policies of a role together may hold 10,240):
 
 ```bash
 aws iam put-role-policy --role-name gkoi-orchestrator --policy-name gkoi-orchestrator-va \

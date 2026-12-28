@@ -2,16 +2,17 @@
 # us-east-1 from the dev box (GKOIBuilder_AI scripts/session-tools/prod-psql.sh). RDS
 # is private, so the SQL runs INSIDE the VPC as a one-off Fargate task:
 #
-#   prod-psql.sh <cms|engine|fm> [-c SQL | -f FILE | < stdin]
+#   prod-psql.sh <cms|engine|fm|stats> [-c SQL | -f FILE | < stdin]
 #     → ecs run-task gkoi-prod2-ops-psql-<app>, the SQL as a container override (gzip + base64, ≤ ~7 KB)
 #     → the task runs scripts/psql.sh: psql as the APP role (its own password secret), one transaction,
 #       read only unless WRITE=1, statement + wall-clock timeouts, the result framed + base64 in its log
 #     → the tool waits for STOPPED, reads the log stream, reassembles stdout / stderr, exits with psql's code
 #
 # One task definition per app so a container only ever holds ITS app's password (the shared execution role reads the
-# three secrets; execution-role credentials never reach a container). NO task role: the container has no AWS
+# four secrets; execution-role credentials never reach a container). NO task role: the container has no AWS
 # credentials at all. Never the RDS master. The caller needs iam/gkoi-orchestrator-va.json (repo root).
-# Regional names are those of the old us-west-2 stack `ops`; only the role, a global name, ends in -use1. Applied after va-compute.
+# Regional names are those of the old us-west-2 stack `ops`; only the role, a global name, ends in -use1. Applied after
+# va-compute and va-stats.
 
 data "terraform_remote_state" "data" {
   backend = "s3"
@@ -31,27 +32,86 @@ data "terraform_remote_state" "compute" {
   }
 }
 
+# The next three are for the stats product only: it has its own stack (va-stats), so va-compute knows nothing of it.
+data "terraform_remote_state" "stats" {
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "prod2/va-stats/terraform.tfstate"
+    region = "us-west-2"
+  }
+}
+
+data "terraform_remote_state" "network" {
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "prod2/va-network/terraform.tfstate"
+    region = "us-west-2"
+  }
+}
+
+data "terraform_remote_state" "secrets" {
+  backend = "s3"
+  config = {
+    bucket = var.state_bucket
+    key    = "prod2/va-secrets/terraform.tfstate"
+    region = "us-west-2"
+  }
+}
+
+# The stats app's own group (va-stats owns it and has no output for its id): the one the stats database admits on 5432.
+data "aws_security_group" "stats_app" {
+  name   = "gkoi-prod2-stats-app"
+  vpc_id = data.terraform_remote_state.network.outputs.home_vpc_id
+}
+
 locals {
   region    = "us-east-1"
   data      = data.terraform_remote_state.data.outputs
   compute   = data.terraform_remote_state.compute.outputs
   log_group = "/gkoi/prod2/ecs/ops-psql"
 
-  # The app password secrets' exact ARNs come from va-compute's state (a missing one fails the plan here instead of a
-  # task at run time).
-  pw_secret_arn = { for app, a in var.apps : app => local.compute.secrets_to_fill[a.pw_secret] }
+  # stats: role, host, port and database are the ones in the applied stats app's own STATS_DATABASE_URL (no password in it).
+  stats_db = regex("^postgres://(?P<role>[^:@/]+)@(?P<host>[^:/]+):(?P<port>[0-9]+)/(?P<db>[^/?]+)", data.terraform_remote_state.stats.outputs.app_env.STATS_DATABASE_URL)
+
+  # Every database this stack makes a task for → its database name and its app's ONE role.
+  dbs = merge(
+    { for app, a in var.apps : app => { db = a.db, role = a.role } },
+    { stats = { db = local.stats_db.db, role = local.stats_db.role } },
+  )
+
+  # The app password secrets' exact ARNs come from va-compute's state, stats' from va-secrets' (a missing one fails the
+  # plan here instead of a task at run time).
+  pw_secret_arn = merge(
+    { for app, a in var.apps : app => local.compute.secrets_to_fill[a.pw_secret] },
+    { stats = data.terraform_remote_state.secrets.outputs.secret_arns["gkoi/prod2/stats/DB_PASSWORD"] },
+  )
 
   # The us-east-1 replica; the registry stack's output names us-west-2.
   image = "${var.account_id}.dkr.ecr.${local.region}.amazonaws.com/gkoi/ci-postgres@${data.aws_ecr_image.postgres.image_digest}"
 
   # Each app's task reaches ITS OWN Postgres, from ITS OWN network. Both come from va-compute's applied state: app_db =
-  # the host + port the app's services use, run_task_network_by_app = [shared tasks SG, the app's product SG].
-  app_db      = { for app in keys(var.apps) : app => local.compute.app_db[app] }
-  app_network = { for app in keys(var.apps) : app => local.compute.run_task_network_by_app[app] }
+  # the host + port the app's services use, run_task_network_by_app = [shared tasks SG, the app's product SG]. stats: the
+  # stats app's host + port, its own group ONLY (never the shared one) and the private subnets its services run in.
+  app_db = merge(
+    { for app in keys(var.apps) : app => { host = local.compute.app_db[app].host, port = tostring(local.compute.app_db[app].port) } },
+    { stats = { host = local.stats_db.host, port = local.stats_db.port } },
+  )
+  app_network = merge(
+    { for app in keys(var.apps) : app => {
+      subnets        = local.compute.run_task_network_by_app[app].subnets
+      securityGroups = local.compute.run_task_network_by_app[app].securityGroups
+    } },
+    { stats = {
+      subnets        = data.terraform_remote_state.network.outputs.home_private_subnet_ids
+      securityGroups = [data.aws_security_group.stats_app.id]
+    } },
+  )
 
-  # The psql host must be the product's own NEW instance (va-data's product_db): a va-compute that pointed elsewhere
-  # makes this plan REFUSE.
-  home_expected = { for app in keys(var.apps) : app => try(local.data.product_db[app].endpoint, "UNRESOLVED-product-db-${app}") }
+  # The psql host must be the product's own NEW instance (va-data's product_db): a va-compute or va-stats that pointed
+  # elsewhere makes this plan REFUSE.
+  home_expected = { for app in keys(local.dbs) : app => try(local.data.product_db[app].endpoint, "UNRESOLVED-product-db-${app}") }
 }
 
 data "aws_ecr_image" "postgres" {
@@ -65,7 +125,7 @@ resource "aws_cloudwatch_log_group" "psql" {
 }
 
 # =================================================================================================================
-# The execution role (/gkoi/): pull the mirror, write the log, inject the three app passwords. No task role.
+# The execution role (/gkoi/): pull the mirror, write the log, inject the four app passwords. No task role.
 # =================================================================================================================
 
 data "aws_iam_policy_document" "ecs_tasks_assume" {
@@ -125,7 +185,7 @@ resource "aws_iam_role_policy" "exec" {
   lifecycle {
     precondition {
       condition     = alltrue([for a in values(local.pw_secret_arn) : startswith(a, "arn:aws:secretsmanager:${local.region}:")])
-      error_message = "va-compute's secrets_to_fill names a secret outside ${local.region}."
+      error_message = "va-compute's secrets_to_fill (stats: va-secrets' secret_arns) names a secret outside ${local.region}."
     }
   }
 }
@@ -135,7 +195,7 @@ resource "aws_iam_role_policy" "exec" {
 # =================================================================================================================
 
 resource "aws_ecs_task_definition" "psql" {
-  for_each                 = var.apps
+  for_each                 = local.dbs
   family                   = "gkoi-prod2-ops-psql-${each.key}"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
@@ -152,7 +212,7 @@ resource "aws_ecs_task_definition" "psql" {
     command    = [file("${path.module}/scripts/psql.sh")]
     environment = [for k, v in {
       PGHOST       = local.app_db[each.key].host
-      PGPORT       = tostring(local.app_db[each.key].port)
+      PGPORT       = local.app_db[each.key].port
       PGDATABASE   = each.value.db
       PGUSER       = each.value.role
       PGSSLMODE    = "require" # rds.force_ssl=1; verify-full needs the RDS CA bundle (as compute: README "TLS to RDS")
@@ -182,7 +242,7 @@ resource "aws_ecs_task_definition" "psql" {
   lifecycle {
     precondition {
       condition     = local.app_db[each.key].host == local.home_expected[each.key]
-      error_message = "ops-psql-${each.key}: va-compute's applied host for ${each.key} is ${local.app_db[each.key].host}, not ${each.key}'s own instance (${local.home_expected[each.key]}). Apply va-compute first."
+      error_message = "ops-psql-${each.key}: the applied host for ${each.key} (${each.key == "stats" ? "va-stats" : "va-compute"}) is ${local.app_db[each.key].host}, not ${each.key}'s own instance (${local.home_expected[each.key]}). Apply ${each.key == "stats" ? "va-stats" : "va-compute"} first."
     }
   }
 }

@@ -9,7 +9,8 @@ variable "state_bucket" {
 }
 
 # App → database, its ONE role and the secret holding that role's password. The SAME triples as the va-compute stack's
-# env + secrets: the ops task connects exactly as the service does — never as the RDS master.
+# env + secrets: the ops task connects exactly as the service does — never as the RDS master. stats is not here: main.tf
+# takes its database and role from va-stats' state.
 variable "apps" {
   type = map(object({
     db        = string
